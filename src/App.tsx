@@ -28,6 +28,7 @@ export default function App() {
     SAMPLE_STRUCT_JSON.governing?.uls_combo_id ?? 'LC3',
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const diagramGridRef = useRef<HTMLDivElement | null>(null);
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -127,6 +128,123 @@ export default function App() {
       ),
     ];
     downloadTextFile('struct_verification.csv', '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+  };
+
+  const build2x2PngDataUrl = async (): Promise<string | null> => {
+    const gridEl = diagramGridRef.current;
+    if (!gridEl) return null;
+    const svgs = Array.from(gridEl.querySelectorAll('svg'));
+    if (svgs.length < 4) return null;
+
+    const panelW = 760;
+    const panelH = 380;
+    const pad = 28;
+    const headerH = 52;
+    const titleH = 26;
+    const canvasW = pad * 3 + panelW * 2;
+    const canvasH = headerH + pad * 3 + (panelH + titleH) * 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 20px "IBM Plex Sans KR", sans-serif';
+    ctx.fillText(`Greenhouse 1D Structural Analysis Diagrams (${selectedComboId})`, pad, 36);
+
+    const titles = [
+      `BMD (${selectedComboId})`,
+      `SFD (${selectedComboId})`,
+      `Reactions (${selectedComboId})`,
+      `Displacement (${selectedComboId})`,
+    ];
+
+    const serializer = new XMLSerializer();
+    for (let idx = 0; idx < 4; idx++) {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const x = pad + col * (panelW + pad);
+      const y = headerH + pad + row * (panelH + titleH + pad);
+
+      ctx.fillStyle = '#1E293B';
+      ctx.font = '600 15px "IBM Plex Sans KR", sans-serif';
+      ctx.fillText(titles[idx], x, y + 16);
+
+      const svgClone = svgs[idx].cloneNode(true) as SVGSVGElement;
+      svgClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      svgClone.setAttribute('width', String(panelW));
+      svgClone.setAttribute('height', String(panelH));
+      const svgStr = serializer.serializeToString(svgClone);
+      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            ctx.fillStyle = '#F8FAFC';
+            ctx.fillRect(x, y + titleH, panelW, panelH);
+            ctx.drawImage(img, x, y + titleH, panelW, panelH);
+            ctx.strokeStyle = '#E2E8F0';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x, y + titleH, panelW, panelH);
+            resolve();
+          };
+          img.onerror = () => reject(new Error('SVG rasterization failed'));
+          img.src = url;
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    return canvas.toDataURL('image/png');
+  };
+
+  const handleDownloadPng = async () => {
+    const dataUrl = await build2x2PngDataUrl();
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'anastruct_diagrams.png';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleDownloadBundle = async () => {
+    const dataUrl = await build2x2PngDataUrl();
+    const base64Png = dataUrl ? dataUrl.replace(/^data:image\/png;base64,/, '') : null;
+    const bundle = {
+      schema: 'struct_verification_bundle_v1',
+      combo_id: selectedComboId,
+      tolerance_pct: errorThreshold,
+      rows: rows.map((r) => ({
+        조합: r.comboId,
+        조합식: r.formula,
+        'JS Ry(kN)': r.jsRy,
+        'Py Ry(kN)': r.pyRy,
+        'JS Rx(kN)': r.jsRx,
+        'Py Rx(kN)': r.pyRx,
+        'JS Mmax(kN·m)': r.jsM,
+        'Py Mmax(kN·m)': r.pyM,
+        'M 오차(%)': r.mErrPct,
+        'JS Vmax(kN)': r.jsV,
+        'Py Vmax(kN)': r.pyV,
+        'V 오차(%)': r.vErrPct,
+      })),
+      diagram_png_base64: base64Png,
+    };
+    downloadTextFile(
+      'struct_verification_bundle.json',
+      JSON.stringify(bundle, null, 2),
+      'application/json;charset=utf-8',
+    );
   };
 
   const schemaName = structData.python_solver_schema ?? '-';
@@ -436,9 +554,9 @@ export default function App() {
                 </table>
               </div>
 
-              {/* Error Threshold Banner + CSV Download */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex-1">
+              {/* Error Threshold Banner + 3-Column Download Row */}
+              <div className="space-y-3">
+                <div>
                   {exceededCombos.length > 0 ? (
                     <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2.5 text-xs text-amber-900">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -463,14 +581,32 @@ export default function App() {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadCsv}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  교차 검증표 CSV 다운로드 (UTF-8 BOM)
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={handleDownloadCsv}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    교차 검증표 CSV 다운로드 (UTF-8 BOM)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadPng()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    2×2 다이어그램 PNG 다운로드 ({selectedComboId})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadBundle()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    통합 번들 JSON 다운로드 ({selectedComboId})
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -507,7 +643,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div ref={diagramGridRef} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <DiagramCard
                     title={`BMD · 휨모멘트도 (${activeSolution.id})`}
                     subtitle={`Mmax ${activeSolution.maxM.toFixed(2)} kN·m`}

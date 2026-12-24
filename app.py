@@ -1,5 +1,7 @@
+import base64
 import hashlib
 import html
+import io
 import json
 import math
 from typing import Any
@@ -670,6 +672,162 @@ def render_diagram_card(title: str, stat_text: str, plot_fn: Any) -> None:
                 plt.close(fig)
 
 
+def build_2x2_png_bytes(
+    ss: SystemElements,
+    combo_id: str,
+    stats: dict[str, float] | None = None,
+    dpi: int = 150,
+) -> bytes | None:
+    """선택된 하중 조합의 BMD, SFD, 반력도, 변형도를 2×2 격자 PNG(dpi=150)로 합성합니다."""
+    panels = [
+        (
+            f"BMD ({combo_id})"
+            + (f"  |  Mmax {stats['max_m']:.2f} kN·m" if stats else ""),
+            ss.show_bending_moment,
+        ),
+        (
+            f"SFD ({combo_id})"
+            + (f"  |  Vmax {stats['max_v']:.2f} kN" if stats else ""),
+            ss.show_shear_force,
+        ),
+        (
+            f"Reactions ({combo_id})"
+            + (
+                f"  |  Ry {stats['max_ry']:.2f} kN, Rx {stats['max_rx']:.2f} kN"
+                if stats
+                else ""
+            ),
+            ss.show_reaction_force,
+        ),
+        (
+            f"Displacement ({combo_id})"
+            + (f"  |  max {stats['max_disp_mm']:.2f} mm" if stats else ""),
+            ss.show_displacement,
+        ),
+    ]
+
+    rendered_images: list[tuple[str, Any]] = []
+    for title, plot_fn in panels:
+        sub_fig = None
+        try:
+            # anastruct의 show_*는 자체 Figure를 생성하므로 PNG 버퍼로 안전하게 캡처 후 해제
+            sub_fig = plot_fn(figsize=(7.2, 4.0), show=False)
+            if sub_fig is not None:
+                sub_buf = io.BytesIO()
+                sub_fig.savefig(
+                    sub_buf,
+                    format="png",
+                    dpi=dpi,
+                    bbox_inches="tight",
+                    facecolor="white",
+                )
+                sub_buf.seek(0)
+                img_arr = plt.imread(sub_buf, format="png")
+                rendered_images.append((title, img_arr))
+            else:
+                rendered_images.append((title, None))
+        except Exception:
+            rendered_images.append((title, None))
+        finally:
+            if sub_fig is not None:
+                plt.close(sub_fig)
+
+    if not any(img is not None for _, img in rendered_images):
+        return None
+
+    master_fig = None
+    try:
+        master_fig, axes = plt.subplots(2, 2, figsize=(14.4, 8.6), dpi=dpi, facecolor="white")
+        master_fig.suptitle(
+            f"Greenhouse 1D Structural Analysis Diagrams ({combo_id})",
+            fontsize=13,
+            fontweight="bold",
+            color="#0f172a",
+            y=0.98,
+        )
+        for ax, (title, img_arr) in zip(axes.flat, rendered_images):
+            ax.set_facecolor("white")
+            ax.set_title(title, fontsize=10.5, fontweight="semibold", color="#1e293b", pad=6)
+            if img_arr is not None:
+                ax.imshow(img_arr)
+                ax.axis("off")
+            else:
+                ax.text(
+                    0.5,
+                    0.5,
+                    "No diagram data",
+                    ha="center",
+                    va="center",
+                    fontsize=10,
+                    color="#64748b",
+                    transform=ax.transAxes,
+                )
+                ax.set_xticks([])
+                ax.set_yticks([])
+
+        master_fig.subplots_adjust(
+            left=0.02,
+            right=0.98,
+            top=0.91,
+            bottom=0.03,
+            wspace=0.06,
+            hspace=0.14,
+        )
+        out_buf = io.BytesIO()
+        master_fig.savefig(
+            out_buf,
+            format="png",
+            dpi=dpi,
+            bbox_inches="tight",
+            facecolor="white",
+        )
+        return out_buf.getvalue()
+    except Exception:
+        return None
+    finally:
+        if master_fig is not None:
+            plt.close(master_fig)
+
+
+@st.cache_data(show_spinner=False)
+def get_cached_2x2_png(
+    file_hash: str,
+    combo_id: str,
+    _ss: SystemElements,
+    stats: dict[str, float],
+) -> bytes | None:
+    """동일 모델·하중 조합에 대한 2×2 다이어그램 PNG 바이트를 캐시합니다."""
+    _ = file_hash
+    return build_2x2_png_bytes(_ss, combo_id, stats, dpi=150)
+
+
+def build_verification_bundle_bytes(
+    df: pd.DataFrame,
+    combo_id: str,
+    tolerance_pct: float,
+    diagram_png_bytes: bytes | None,
+) -> bytes:
+    """greenhouse_feed_app9.html 연동용 통합 번들 JSON 바이트를 생성합니다."""
+    export_df = df.copy()
+    export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
+    clean_rows = [
+        {k: (None if pd.isna(v) else v) for k, v in rec.items()}
+        for rec in export_df.to_dict(orient="records")
+    ]
+    bundle = {
+        "schema": "struct_verification_bundle_v1",
+        "combo_id": combo_id,
+        "tolerance_pct": float(tolerance_pct),
+        "rows": clean_rows,
+        "diagram_png_base64": (
+            base64.b64encode(diagram_png_bytes).decode("ascii")
+            if diagram_png_bytes is not None
+            else None
+        ),
+    }
+    return json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+
 # ---------------------------------------------------------------------------
 # 테마 및 상단 바
 # ---------------------------------------------------------------------------
@@ -830,6 +988,19 @@ except Exception as exc:
     st.error(f"Python anastruct 구조해석 중 오류가 발생했습니다: {exc}")
     st.stop()
 
+# 선택 하중 조합 상태 동기화 (새 모델 로드 시 지배 ULS 조합으로 초기화)
+governing_uls = data.get("governing", {}).get("uls_combo_id", "LC3")
+combo_ids = [c[0] for c in LOAD_COMBOS]
+default_cid = governing_uls if governing_uls in combo_ids else "LC3"
+
+if st.session_state.get("active_model_hash") != file_hash:
+    st.session_state["active_model_hash"] = file_hash
+    st.session_state["selected_combo_id"] = default_cid
+elif st.session_state.get("selected_combo_id") not in combo_ids:
+    st.session_state["selected_combo_id"] = default_cid
+
+selected_cid = str(st.session_state["selected_combo_id"])
+
 # ---------------------------------------------------------------------------
 # 섹션 1: 하중 조합별 교차 검증표
 # ---------------------------------------------------------------------------
@@ -856,7 +1027,7 @@ st.dataframe(
     hide_index=True,
 )
 
-# 오차 기준 초과 점검 및 CSV 다운로드 행
+# 오차 기준 초과 점검 안내
 exceeded_messages: list[str] = []
 has_js_comparison = df["M 오차(%)"].notna().any() or df["V 오차(%)"].notna().any()
 
@@ -871,33 +1042,64 @@ for _, row in df.iterrows():
     if issues:
         exceeded_messages.append(f"**{row['조합']}** ({', '.join(issues)})")
 
-msg_col, csv_col = st.columns([3.6, 1.4], vertical_alignment="center")
-with msg_col:
-    if exceeded_messages:
-        st.warning(
-            f"허용 오차 기준({error_threshold:.1f}%)을 초과한 하중 조합이 감지되었습니다: "
-            + " · ".join(exceeded_messages)
-            + "\n\n지붕 경사 투영 하중, 부재 축방향 분산하중 처리 방식, 또는 지점 자유도(고정/핀) 일치 여부를 확인해 주세요."
-        )
-    elif has_js_comparison:
-        max_m_err = df["M 오차(%)"].dropna().max() if df["M 오차(%)"].notna().any() else 0.0
-        max_v_err = df["V 오차(%)"].dropna().max() if df["V 오차(%)"].notna().any() else 0.0
-        st.success(
-            f"모든 하중 조합이 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다. "
-            f"(최대 M 오차: {float(max_m_err):.2f}%, 최대 V 오차: {float(max_v_err):.2f}%)"
-        )
-    else:
-        st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
+if exceeded_messages:
+    st.warning(
+        f"허용 오차 기준({error_threshold:.1f}%)을 초과한 하중 조합이 감지되었습니다: "
+        + " · ".join(exceeded_messages)
+        + "\n\n지붕 경사 투영 하중, 부재 축방향 분산하중 처리 방식, 또는 지점 자유도(고정/핀) 일치 여부를 확인해 주세요."
+    )
+elif has_js_comparison:
+    max_m_err = df["M 오차(%)"].dropna().max() if df["M 오차(%)"].notna().any() else 0.0
+    max_v_err = df["V 오차(%)"].dropna().max() if df["V 오차(%)"].notna().any() else 0.0
+    st.success(
+        f"모든 하중 조합이 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다. "
+        f"(최대 M 오차: {float(max_m_err):.2f}%, 최대 V 오차: {float(max_v_err):.2f}%)"
+    )
+else:
+    st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
 
-with csv_col:
-    csv_df = df.copy()
-    csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
-    csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
+# 다운로드 영역 (3열: CSV / 2×2 PNG / 통합 번들 JSON)
+csv_df = df.copy()
+csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
+csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
+
+png_bytes = get_cached_2x2_png(
+    file_hash,
+    selected_cid,
+    solved_systems[selected_cid],
+    combo_stats[selected_cid],
+)
+bundle_bytes = build_verification_bundle_bytes(
+    df=df,
+    combo_id=selected_cid,
+    tolerance_pct=error_threshold,
+    diagram_png_bytes=png_bytes,
+)
+
+dl_csv_col, dl_png_col, dl_bundle_col = st.columns(3)
+with dl_csv_col:
     st.download_button(
         label="교차 검증표 CSV 다운로드 (UTF-8 BOM)",
         data=csv_bytes,
         file_name="struct_verification.csv",
         mime="text/csv",
+        use_container_width=True,
+    )
+with dl_png_col:
+    st.download_button(
+        label=f"2×2 다이어그램 PNG 다운로드 ({selected_cid})",
+        data=png_bytes or b"",
+        file_name="anastruct_diagrams.png",
+        mime="image/png",
+        disabled=png_bytes is None,
+        use_container_width=True,
+    )
+with dl_bundle_col:
+    st.download_button(
+        label=f"통합 번들 JSON 다운로드 ({selected_cid})",
+        data=bundle_bytes,
+        file_name="struct_verification_bundle.json",
+        mime="application/json",
         use_container_width=True,
     )
 
@@ -914,15 +1116,11 @@ with diag_head_col:
         unsafe_allow_html=True,
     )
 
-governing_uls = data.get("governing", {}).get("uls_combo_id", "LC3")
-combo_ids = [c[0] for c in LOAD_COMBOS]
-default_idx = combo_ids.index(governing_uls) if governing_uls in combo_ids else 2
-
 with diag_sel_col:
     selected_cid = st.selectbox(
         "하중 조합 선택",
         options=combo_ids,
-        index=default_idx,
+        key="selected_combo_id",
         format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
         + (" [지배 ULS]" if cid == governing_uls else ""),
     )
