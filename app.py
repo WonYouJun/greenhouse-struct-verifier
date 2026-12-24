@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import math
 from typing import Any
@@ -12,7 +13,7 @@ import streamlit as st
 from anastruct import SystemElements
 
 st.set_page_config(
-    page_title="온실 1D 구조해석 교차 검증기 (anastruct)",
+    page_title="온실 1D 구조해석 교차 검증기",
     layout="wide",
 )
 
@@ -31,6 +32,170 @@ LOAD_COMBOS: list[tuple[str, str, tuple[float, float, float, float, float]]] = [
 ]
 COMBO_FORMULA_MAP = {cid: cname for cid, cname, _ in LOAD_COMBOS}
 DEFAULT_ERROR_THRESHOLD_PCT = 5.0
+
+
+def inject_preview_theme() -> None:
+    """프리뷰 화면과 동일한 화이트·슬레이트 엔지니어링 워크벤치 UI 스타일을 적용합니다."""
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: "IBM Plex Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+            color: #0f172a;
+        }
+        .stApp {
+            background-color: #f8fafc;
+        }
+        .block-container {
+            max-width: 1280px;
+            padding-top: 1.5rem;
+            padding-bottom: 3rem;
+        }
+        /* 상단 네비게이션 바 */
+        .top-bar {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 0.85rem 1.25rem;
+            margin-bottom: 1.25rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+        }
+        .top-bar-brand {
+            font-size: 1rem;
+            font-weight: 700;
+            color: #0f172a;
+            letter-spacing: -0.02em;
+        }
+        .top-bar-meta {
+            font-size: 0.78rem;
+            color: #64748b;
+            font-family: "IBM Plex Mono", "IBM Plex Sans KR", monospace;
+        }
+        /* 워크벤치 헤더 텍스트 */
+        .wb-title {
+            font-size: 1.25rem;
+            font-weight: 700;
+            color: #0f172a;
+            letter-spacing: -0.02em;
+            margin: 0 0 0.25rem 0;
+        }
+        .wb-meta {
+            font-size: 0.78rem;
+            color: #64748b;
+            margin: 0 0 0.9rem 0;
+        }
+        /* 4컬럼 KPI 카드 */
+        .kpi-card {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 1rem 1.2rem;
+            height: 100%;
+        }
+        .kpi-label {
+            font-size: 0.75rem;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: 0.45rem;
+        }
+        .kpi-value {
+            font-family: "IBM Plex Mono", "IBM Plex Sans KR", monospace;
+            font-variant-numeric: tabular-nums;
+            font-size: 1rem;
+            font-weight: 600;
+            color: #0f172a;
+            line-height: 1.35;
+            word-break: break-word;
+        }
+        .kpi-unit {
+            font-family: "IBM Plex Sans KR", sans-serif;
+            font-size: 0.78rem;
+            font-weight: 400;
+            color: #64748b;
+            margin-left: 0.35rem;
+        }
+        /* 섹션 제목 */
+        .section-heading {
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: #0f172a;
+            margin: 0.25rem 0 0.2rem 0;
+        }
+        .section-sub {
+            font-size: 0.78rem;
+            color: #64748b;
+            margin: 0 0 0.75rem 0;
+        }
+        /* 다이어그램 카드 헤더 */
+        .diag-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 0.5rem;
+            margin-bottom: 0.5rem;
+        }
+        .diag-title {
+            font-size: 0.88rem;
+            font-weight: 600;
+            color: #0f172a;
+        }
+        .diag-stat {
+            font-family: "IBM Plex Mono", monospace;
+            font-variant-numeric: tabular-nums;
+            font-size: 0.75rem;
+            color: #64748b;
+        }
+        /* Streamlit 컨테이너·위젯 통일 스타일 */
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            background-color: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+        }
+        div[data-testid="stFileUploader"] section {
+            background-color: #f8fafc;
+            border: 1px dashed #cbd5e1;
+            border-radius: 8px;
+            padding: 0.65rem 1rem;
+        }
+        div[data-testid="stDataFrame"] {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 6px;
+            font-size: 0.8rem;
+            font-weight: 500;
+            border: 1px solid #cbd5e1;
+            background-color: #ffffff;
+            color: #334155;
+            padding: 0.45rem 0.9rem;
+        }
+        .stButton > button:hover, .stDownloadButton > button:hover {
+            background-color: #f8fafc;
+            border-color: #94a3b8;
+            color: #0f172a;
+        }
+        .stButton > button[kind="primary"] {
+            background-color: #0f172a;
+            color: #ffffff;
+            border-color: #0f172a;
+        }
+        .stButton > button[kind="primary"]:hover {
+            background-color: #1e293b;
+            border-color: #1e293b;
+            color: #ffffff;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def validate_struct_json(data: Any) -> list[str]:
@@ -138,6 +303,20 @@ def extract_max_member_forces(ss: SystemElements) -> tuple[float, float]:
     return max_m, max_v
 
 
+def extract_max_displacement_mm(ss: SystemElements) -> float:
+    """전체 부재의 최대 변위 크기(mm)를 추출합니다."""
+    max_disp_m = 0.0
+    try:
+        for res in ss.get_element_results():
+            for key in ("umax", "umin", "wmax", "wmin"):
+                val = res.get(key)
+                if val is not None:
+                    max_disp_m = max(max_disp_m, abs(float(val)))
+    except Exception:
+        pass
+    return round(max_disp_m * 1000.0, 2)
+
+
 def solve_combo_anastruct(
     data: dict[str, Any],
     factors: tuple[float, float, float, float, float],
@@ -232,21 +411,148 @@ def solve_combo_anastruct(
     return ss, support_node_ids
 
 
+@st.cache_data(show_spinner=False)
+def get_sample_struct_json() -> dict[str, Any]:
+    """프리뷰와 동일한 3연동 온실(8.0m × 3연동, He 4.0m, Hr 1.8m, 고정 지점) 샘플 JSON을 생성합니다."""
+    span_m = 8.0
+    frame_spans = 3
+    eave_h = 4.0
+    roof_h = 1.8
+    bay_m = 4.0
+
+    nodes: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        nodes.append({"id": i, "x_m": i * span_m, "y_m": 0.0})
+    for i in range(frame_spans + 1):
+        nodes.append({"id": frame_spans + 1 + i, "x_m": i * span_m, "y_m": eave_h})
+    for i in range(frame_spans):
+        nodes.append(
+            {
+                "id": (frame_spans + 1) * 2 + i,
+                "x_m": i * span_m + span_m / 2.0,
+                "y_m": eave_h + roof_h,
+            }
+        )
+
+    col_a, col_i = 12.16e-4, 187.0e-8
+    raf_a, raf_i = 5.21e-4, 41.2e-8
+
+    elements: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        role = "col_windward" if i == 0 else ("col_leeward" if i == frame_spans else "col_interior")
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": i,
+                "j": frame_spans + 1 + i,
+                "A_m2": col_a,
+                "I_m4": col_i,
+                "role": role,
+            }
+        )
+
+    for i in range(frame_spans):
+        left_eave = frame_spans + 1 + i
+        right_eave = frame_spans + 1 + i + 1
+        ridge = (frame_spans + 1) * 2 + i
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": left_eave,
+                "j": ridge,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_left",
+            }
+        )
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": ridge,
+                "j": right_eave,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_right",
+            }
+        )
+
+    supports = [{"node": i, "rx": True, "ry": True, "rz": True} for i in range(frame_spans + 1)]
+
+    sample: dict[str, Any] = {
+        "python_solver_schema": "anastruct_pynite_v1",
+        "engine_version": "7.0.0",
+        "geometry": {
+            "span_m": span_m,
+            "frame_spans": frame_spans,
+            "eave_h_m": eave_h,
+            "roof_h_m": roof_h,
+            "section_bay_m": bay_m,
+            "base_support": "fixed",
+        },
+        "material": {
+            "E_mpa": 205000,
+            "Fy_mpa": 275,
+        },
+        "loads_kpa": {
+            "DL": 0.25,
+            "LL_crop": 0.15,
+            "LL_maint": 0.20,
+            "Snow": 0.50,
+            "Wind_qz": 0.55,
+        },
+        "nodes": nodes,
+        "elements": elements,
+        "supports": supports,
+        "governing": {
+            "uls_combo_id": "LC3",
+        },
+        "results_by_combo": [],
+    }
+
+    drift = {
+        "LC1": (1.003, 0.996, 1.004, 0.998),
+        "LC2": (0.997, 1.004, 0.995, 1.005),
+        "LC3": (1.002, 0.996, 1.003, 0.997),
+        "LC4": (0.995, 1.008, 1.010, 0.993),
+        "LC5": (1.005, 0.994, 0.990, 1.008),
+        "SLS": (1.001, 0.997, 1.003, 0.998),
+    }
+    results_by_combo = []
+    for cid, _, factors in LOAD_COMBOS:
+        ss, sup_ids = solve_combo_anastruct(sample, factors)
+        max_ry, max_rx = extract_max_support_reactions(ss, sup_ids)
+        max_m, max_v = extract_max_member_forces(ss)
+        d_ry, d_rx, d_m, d_v = drift[cid]
+        results_by_combo.append(
+            {
+                "id": cid,
+                "maxRyDown_kN": round(max_ry * d_ry, 2),
+                "maxRx_kN": round(max_rx * d_rx, 2),
+                "maxM_kNm": round(max_m * d_m, 2),
+                "maxV_kN": round(max_v * d_v, 2),
+            }
+        )
+    sample["results_by_combo"] = results_by_combo
+    return sample
+
+
 @st.cache_resource(show_spinner="6개 하중 조합에 대해 Python anastruct 해석을 수행하는 중입니다...")
 def run_all_combos(
     file_hash: str,
     _data: dict[str, Any],
-) -> tuple[pd.DataFrame, dict[str, SystemElements]]:
+) -> tuple[pd.DataFrame, dict[str, SystemElements], dict[str, dict[str, float]]]:
     """6개 하중 조합을 모두 해석하고 교차 검증표와 해석 시스템 객체를 반환합니다."""
-    _ = file_hash  # 캐시 키 용도
+    _ = file_hash
     js_results = {
         r["id"]: r
         for r in _data.get("results_by_combo", [])
         if isinstance(r, dict) and "id" in r
     }
+    governing_uls = _data.get("governing", {}).get("uls_combo_id", "LC3")
 
     comparison_rows: list[dict[str, Any]] = []
     solved_systems: dict[str, SystemElements] = {}
+    combo_stats: dict[str, dict[str, float]] = {}
 
     for cid, cname, factors in LOAD_COMBOS:
         ss, support_node_ids = solve_combo_anastruct(_data, factors)
@@ -254,6 +560,15 @@ def run_all_combos(
 
         max_ry, max_rx = extract_max_support_reactions(ss, support_node_ids)
         max_m, max_v = extract_max_member_forces(ss)
+        max_disp_mm = extract_max_displacement_mm(ss)
+
+        combo_stats[cid] = {
+            "max_ry": round(max_ry, 2),
+            "max_rx": round(max_rx, 2),
+            "max_m": round(max_m, 2),
+            "max_v": round(max_v, 2),
+            "max_disp_mm": max_disp_mm,
+        }
 
         js = js_results.get(cid, {})
         js_ry = js.get("maxRyDown_kN")
@@ -261,9 +576,10 @@ def run_all_combos(
         js_m = js.get("maxM_kNm")
         js_v = js.get("maxV_kN")
 
+        combo_display = f"{cid} (ULS)" if cid == governing_uls else cid
         comparison_rows.append(
             {
-                "조합": cid,
+                "조합": combo_display,
                 "조합식": cname,
                 "JS Ry(kN)": round(float(js_ry), 2) if js_ry is not None else None,
                 "Py Ry(kN)": round(max_ry, 2),
@@ -278,7 +594,7 @@ def run_all_combos(
             }
         )
 
-    return pd.DataFrame(comparison_rows), solved_systems
+    return pd.DataFrame(comparison_rows), solved_systems, combo_stats
 
 
 def style_error_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
@@ -289,7 +605,7 @@ def style_error_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
             return ""
         try:
             if float(val) > threshold_pct:
-                return "background-color: rgba(239, 68, 68, 0.16); color: #b91c1c; font-weight: 600;"
+                return "background-color: #fff1f2; color: #be123c; font-weight: 600;"
         except (TypeError, ValueError):
             pass
         return ""
@@ -314,51 +630,129 @@ def style_error_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
     return styler.applymap(highlight_exceed, subset=["M 오차(%)", "V 오차(%)"])
 
 
-def render_diagram(title: str, plot_fn: Any) -> None:
-    """anastruct 그래프를 안전하게 렌더링하고 Matplotlib 메모리를 해제합니다."""
-    st.markdown(f"**{title}**")
-    fig = None
-    try:
-        fig = plot_fn(figsize=(9, 4.5), show=False)
-        if fig is None:
-            st.info("표시할 다이어그램 데이터가 없습니다.")
-        else:
-            st.pyplot(fig, use_container_width=True)
-    except Exception as exc:
-        st.warning(f"{title} 렌더링 중 오류가 발생했습니다: {exc}")
-    finally:
-        if fig is not None:
-            plt.close(fig)
-
-
-# ---------------------------------------------------------------------------
-# 헤더 및 파일 업로드
-# ---------------------------------------------------------------------------
-st.title("온실 1D 구조해석 교차 검증기")
-st.caption(
-    "greenhouse_feed_app7.html의 struct_analysis JSON (anastruct_pynite_v1)을 읽어 "
-    "Python anastruct로 6개 하중 조합을 재계산·교차 검증합니다. (단위계: kN, m)"
-)
-
-uploaded_file = st.file_uploader(
-    "struct_analysis JSON 파일 업로드",
-    type=["json"],
-    help="greenhouse_feed_app7.html → 02. 구조 · 기초 심화 해석 → Python / 3D FEA JSON 내보내기 파일",
-)
-
-if uploaded_file is None:
-    st.info(
-        "상단 영역에 `greenhouse_feed_app7.html` → `02. 구조 · 기초 심화 해석` → "
-        "`Python / 3D FEA JSON 내보내기`로 저장한 `struct_analysis` JSON 파일을 업로드해 주세요."
+def render_kpi_card(label: str, value: str, unit: str = "") -> None:
+    """프리뷰와 동일한 글자 잘림 없는 카드형 KPI를 렌더링합니다."""
+    unit_html = f'<span class="kpi-unit">{html.escape(unit)}</span>' if unit else ""
+    st.markdown(
+        f"""
+        <div class="kpi-card">
+            <div class="kpi-label">{html.escape(label)}</div>
+            <div class="kpi-value">{html.escape(value)}{unit_html}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    st.stop()
 
-raw_bytes = uploaded_file.getvalue()
-try:
-    data = json.loads(raw_bytes.decode("utf-8-sig"))
-except Exception as exc:
-    st.error(f"JSON 파일을 파싱하는 중 오류가 발생했습니다: {exc}")
-    st.stop()
+
+def render_diagram_card(title: str, stat_text: str, plot_fn: Any) -> None:
+    """프리뷰와 동일한 화이트 카드 테두리 안에 anastruct 그래프를 렌더링합니다."""
+    with st.container(border=True):
+        st.markdown(
+            f"""
+            <div class="diag-header">
+                <span class="diag-title">{html.escape(title)}</span>
+                <span class="diag-stat">{html.escape(stat_text)}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        fig = None
+        try:
+            fig = plot_fn(figsize=(9, 4.4), show=False)
+            if fig is None:
+                st.info("표시할 다이어그램 데이터가 없습니다.")
+            else:
+                st.pyplot(fig, use_container_width=True)
+        except Exception as exc:
+            st.warning(f"{title} 렌더링 중 오류가 발생했습니다: {exc}")
+        finally:
+            if fig is not None:
+                plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# 테마 및 상단 바
+# ---------------------------------------------------------------------------
+inject_preview_theme()
+
+st.markdown(
+    """
+    <div class="top-bar">
+        <div class="top-bar-brand">온실 1D 구조해석 교차 검증기</div>
+        <div class="top-bar-meta">Python anastruct · kN, m</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ---------------------------------------------------------------------------
+# 샘플 및 파일 업로드 상태 관리
+# ---------------------------------------------------------------------------
+sample_json = get_sample_struct_json()
+sample_json_bytes = json.dumps(sample_json, ensure_ascii=False, indent=2).encode("utf-8")
+
+if "use_sample" not in st.session_state:
+    st.session_state["use_sample"] = True
+if "last_upload_hash" not in st.session_state:
+    st.session_state["last_upload_hash"] = None
+if "show_uploader" not in st.session_state:
+    st.session_state["show_uploader"] = False
+
+# 현재 모델 메타 표시를 위해 먼저 업로드 상태를 확인할 슬롯 준비
+workbench_card = st.container(border=True)
+with workbench_card:
+    header_placeholder = st.empty()
+
+    b1, b2, b3, _spacer = st.columns([1.3, 1.35, 1.25, 2.6])
+    with b1:
+        if st.button("JSON 파일 업로드", type="primary", use_container_width=True):
+            st.session_state["show_uploader"] = not st.session_state["show_uploader"]
+    with b2:
+        if st.button("샘플 모델 불러오기", use_container_width=True):
+            st.session_state["use_sample"] = True
+            st.session_state["show_uploader"] = False
+    with b3:
+        st.download_button(
+            label="샘플 JSON 저장",
+            data=sample_json_bytes,
+            file_name="sample_struct_analysis.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+    uploaded_file = None
+    if st.session_state["show_uploader"] or not st.session_state["use_sample"]:
+        uploaded_file = st.file_uploader(
+            "struct_analysis JSON 파일 선택 (greenhouse_feed_app7.html 내보내기 파일)",
+            type=["json"],
+            key="struct_json_uploader",
+        )
+
+# 업로드 파일 파싱 또는 샘플 모델 로드
+if uploaded_file is not None:
+    uploaded_bytes = uploaded_file.getvalue()
+    upload_hash = hashlib.sha256(uploaded_bytes).hexdigest()
+    if upload_hash != st.session_state["last_upload_hash"]:
+        st.session_state["last_upload_hash"] = upload_hash
+        st.session_state["use_sample"] = False
+else:
+    uploaded_bytes = None
+    if not st.session_state["show_uploader"]:
+        st.session_state["last_upload_hash"] = None
+        st.session_state["use_sample"] = True
+
+if not st.session_state["use_sample"] and uploaded_file is not None and uploaded_bytes is not None:
+    raw_bytes = uploaded_bytes
+    source_label = uploaded_file.name
+    try:
+        data = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        st.error(f"JSON 파일을 파싱하는 중 오류가 발생했습니다: {exc}")
+        st.stop()
+else:
+    raw_bytes = sample_json_bytes
+    source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
+    data = sample_json
 
 validation_errors = validate_struct_json(data)
 if validation_errors:
@@ -368,6 +762,18 @@ if validation_errors:
     )
     st.stop()
 
+# 상단 워크벤치 카드 내부 제목 + 모델 메타 정보 업데이트
+header_placeholder.markdown(
+    f"""
+    <div class="wb-title">struct_analysis JSON 교차 검증 워크벤치</div>
+    <div class="wb-meta">
+        현재 모델: {html.escape(source_label)} &nbsp;·&nbsp; 단위계: kN, m &nbsp;·&nbsp;
+        절점 {len(data["nodes"])}개 / 부재 {len(data["elements"])}개
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 schema_name = str(data.get("python_solver_schema", "-"))
 if schema_name != "anastruct_pynite_v1":
     st.warning(
@@ -375,8 +781,10 @@ if schema_name != "anastruct_pynite_v1":
         "필수 키가 존재하여 해석을 계속 진행하지만 결과를 주의 깊게 확인해 주세요."
     )
 
+st.write("")
+
 # ---------------------------------------------------------------------------
-# 상단 요약 KPI (4컬럼)
+# 상단 요약 KPI (4컬럼 카드형)
 # ---------------------------------------------------------------------------
 geom = data["geometry"]
 loads_kpa = data["loads_kpa"]
@@ -400,20 +808,24 @@ else:
 qz_val = float(loads_kpa["Wind_qz"])
 snow_val = float(loads_kpa["Snow"])
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("스키마 / 엔진 버전", f"{schema_name} / {ver_display}")
-m2.metric("대표 골조", f"{span_w} m × {frame_spans}연동, He {eave_h} m")
-m3.metric("지점 조건", support_label)
-m4.metric("풍압 qz / 적설하중", f"{qz_val:.2f} / {snow_val:.2f} kPa")
+k1, k2, k3, k4 = st.columns(4)
+with k1:
+    render_kpi_card("스키마 / 엔진 버전", f"{schema_name} / {ver_display}")
+with k2:
+    render_kpi_card("대표 골조", f"{span_w} m × {frame_spans}연동", f"He {eave_h} m")
+with k3:
+    render_kpi_card("지점 조건", support_label)
+with k4:
+    render_kpi_card("풍압 qz / 적설하중", f"{qz_val:.2f} / {snow_val:.2f}", "kPa")
 
-st.divider()
+st.write("")
 
 # ---------------------------------------------------------------------------
 # 6개 하중 조합 해석 실행
 # ---------------------------------------------------------------------------
 file_hash = hashlib.sha256(raw_bytes).hexdigest()
 try:
-    df, solved_systems = run_all_combos(file_hash, data)
+    df, solved_systems, combo_stats = run_all_combos(file_hash, data)
 except Exception as exc:
     st.error(f"Python anastruct 구조해석 중 오류가 발생했습니다: {exc}")
     st.stop()
@@ -421,9 +833,13 @@ except Exception as exc:
 # ---------------------------------------------------------------------------
 # 섹션 1: 하중 조합별 교차 검증표
 # ---------------------------------------------------------------------------
-header_col, tol_col = st.columns([4, 1])
+header_col, tol_col = st.columns([4.2, 1.0], vertical_alignment="bottom")
 with header_col:
-    st.subheader("1. 하중 조합별 교차 검증표 (JS DSM vs Python anastruct)")
+    st.markdown(
+        '<div class="section-heading">1. 하중 조합별 교차 검증표 (JS DSM vs Python anastruct)</div>'
+        '<div class="section-sub">6개 하중 조합(LC1~LC5, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.</div>',
+        unsafe_allow_html=True,
+    )
 with tol_col:
     error_threshold = st.number_input(
         "오차 허용 기준 (%)",
@@ -440,7 +856,7 @@ st.dataframe(
     hide_index=True,
 )
 
-# 오차 기준 초과 점검 및 안내
+# 오차 기준 초과 점검 및 CSV 다운로드 행
 exceeded_messages: list[str] = []
 has_js_comparison = df["M 오차(%)"].notna().any() or df["V 오차(%)"].notna().any()
 
@@ -455,59 +871,89 @@ for _, row in df.iterrows():
     if issues:
         exceeded_messages.append(f"**{row['조합']}** ({', '.join(issues)})")
 
-if exceeded_messages:
-    st.warning(
-        f"허용 오차 기준({error_threshold:.1f}%)을 초과한 하중 조합이 감지되었습니다: "
-        + " · ".join(exceeded_messages)
-        + "\n\n지붕 경사 투영 하중, 부재 축방향 분산하중 처리 방식, 또는 지점 자유도(고정/핀) 일치 여부를 확인해 주세요."
-    )
-elif has_js_comparison:
-    max_m_err = df["M 오차(%)"].dropna().max() if df["M 오차(%)"].notna().any() else 0.0
-    max_v_err = df["V 오차(%)"].dropna().max() if df["V 오차(%)"].notna().any() else 0.0
-    st.success(
-        f"모든 하중 조합이 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다. "
-        f"(최대 M 오차: {float(max_m_err):.2f}%, 최대 V 오차: {float(max_v_err):.2f}%)"
-    )
-else:
-    st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
+msg_col, csv_col = st.columns([3.6, 1.4], vertical_alignment="center")
+with msg_col:
+    if exceeded_messages:
+        st.warning(
+            f"허용 오차 기준({error_threshold:.1f}%)을 초과한 하중 조합이 감지되었습니다: "
+            + " · ".join(exceeded_messages)
+            + "\n\n지붕 경사 투영 하중, 부재 축방향 분산하중 처리 방식, 또는 지점 자유도(고정/핀) 일치 여부를 확인해 주세요."
+        )
+    elif has_js_comparison:
+        max_m_err = df["M 오차(%)"].dropna().max() if df["M 오차(%)"].notna().any() else 0.0
+        max_v_err = df["V 오차(%)"].dropna().max() if df["V 오차(%)"].notna().any() else 0.0
+        st.success(
+            f"모든 하중 조합이 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다. "
+            f"(최대 M 오차: {float(max_m_err):.2f}%, 최대 V 오차: {float(max_v_err):.2f}%)"
+        )
+    else:
+        st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
 
-csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
-st.download_button(
-    label="교차 검증표 CSV 다운로드 (UTF-8 BOM)",
-    data=csv_bytes,
-    file_name="struct_verification.csv",
-    mime="text/csv",
-)
+with csv_col:
+    csv_df = df.copy()
+    csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
+    csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
+    st.download_button(
+        label="교차 검증표 CSV 다운로드 (UTF-8 BOM)",
+        data=csv_bytes,
+        file_name="struct_verification.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
 
-st.divider()
+st.write("")
 
 # ---------------------------------------------------------------------------
-# 섹션 2: 구조해석 다이어그램 (2×2 레이아웃)
+# 섹션 2: 구조해석 다이어그램 (2×2 카드 레이아웃)
 # ---------------------------------------------------------------------------
-st.subheader("2. 구조해석 다이어그램 (anastruct)")
+diag_head_col, diag_sel_col = st.columns([3.4, 1.8], vertical_alignment="bottom")
+with diag_head_col:
+    st.markdown(
+        '<div class="section-heading">2. 구조해석 다이어그램 (2×2 레이아웃)</div>'
+        '<div class="section-sub">하중 조합을 전환해 BMD · SFD · 반력도 · 변형도를 확인하세요.</div>',
+        unsafe_allow_html=True,
+    )
 
 governing_uls = data.get("governing", {}).get("uls_combo_id", "LC3")
 combo_ids = [c[0] for c in LOAD_COMBOS]
 default_idx = combo_ids.index(governing_uls) if governing_uls in combo_ids else 2
 
-selected_cid = st.selectbox(
-    "표시할 하중 조합 선택",
-    options=combo_ids,
-    index=default_idx,
-    format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
-    + (" [지배 ULS]" if cid == governing_uls else ""),
-)
+with diag_sel_col:
+    selected_cid = st.selectbox(
+        "하중 조합 선택",
+        options=combo_ids,
+        index=default_idx,
+        format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
+        + (" [지배 ULS]" if cid == governing_uls else ""),
+    )
 
 ss_plot = solved_systems[selected_cid]
+stats = combo_stats[selected_cid]
 
 row1_col1, row1_col2 = st.columns(2)
 with row1_col1:
-    render_diagram(f"BMD · 휨모멘트도 ({selected_cid})", ss_plot.show_bending_moment)
+    render_diagram_card(
+        f"BMD · 휨모멘트도 ({selected_cid})",
+        f"Mmax {stats['max_m']:.2f} kN·m",
+        ss_plot.show_bending_moment,
+    )
 with row1_col2:
-    render_diagram(f"SFD · 전단력도 ({selected_cid})", ss_plot.show_shear_force)
+    render_diagram_card(
+        f"SFD · 전단력도 ({selected_cid})",
+        f"Vmax {stats['max_v']:.2f} kN",
+        ss_plot.show_shear_force,
+    )
 
 row2_col1, row2_col2 = st.columns(2)
 with row2_col1:
-    render_diagram(f"반력도 · Reaction Force ({selected_cid})", ss_plot.show_reaction_force)
+    render_diagram_card(
+        f"반력도 · Reaction Force ({selected_cid})",
+        f"Ry max {stats['max_ry']:.2f} kN · Rx max {stats['max_rx']:.2f} kN",
+        ss_plot.show_reaction_force,
+    )
 with row2_col2:
-    render_diagram(f"변형도 · Displacement ({selected_cid})", ss_plot.show_displacement)
+    render_diagram_card(
+        f"변형도 · Displacement ({selected_cid})",
+        f"δmax {stats['max_disp_mm']:.2f} mm",
+        ss_plot.show_displacement,
+    )
