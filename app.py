@@ -210,6 +210,7 @@ def solve_combo_anastruct(
         elif role == "col_interior":
             qx, qy = 0.0, 0.0
         elif role in ("rafter_left", "rafter_right"):
+            # 중력하중: 전역 y축 하향 (-)
             qy = -grav_kpa * bay_s * cos_alpha
             if f_w != 0.0:
                 cp = 0.65 if role == "rafter_left" else 0.45
@@ -221,23 +222,11 @@ def solve_combo_anastruct(
                     qx += +p_norm * sin_alpha
                     qy += +p_norm * cos_alpha
 
-        ni = node_map[el["i"]]
-        nj = node_map[el["j"]]
-        length = math.hypot(nj[0] - ni[0], nj[1] - ni[1])
-        if length <= 1e-9:
-            continue
-
-        c = (nj[0] - ni[0]) / length
-        s = (nj[1] - ni[1]) / length
-
-        # 전역 분포하중 (qx, qy) -> 부재 직각(element) 및 길이 방향(parallel) 성분 분해
-        q_perp = -s * qx + c * qy
-        q_para = c * qx + s * qy
-
-        if abs(q_perp) > 1e-6:
-            ss.q_load(q=q_perp, element_id=eid, direction="element")
-        if abs(q_para) > 1e-6:
-            ss.q_load(q=q_para, element_id=eid, direction="parallel")
+        # anastruct 전역 좌표계(x, y)로 직접 부과 (변환 오류 방지)
+        if abs(qx) > 1e-6:
+            ss.q_load(q=qx, element_id=eid, direction="x")
+        if abs(qy) > 1e-6:
+            ss.q_load(q=qy, element_id=eid, direction="y")
 
     ss.solve()
     return ss, support_node_ids
