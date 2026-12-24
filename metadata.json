@@ -1,0 +1,6 @@
+{
+  "name": "온실 1D 구조해석 교차 검증기",
+  "description": "greenhouse_feed_app7.html struct_analysis JSON(anastruct_pynite_v1)의 6개 하중 조합을 교차 검증하고 Streamlit Cloud 배포용 app.py와 requirements.txt를 제공합니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
