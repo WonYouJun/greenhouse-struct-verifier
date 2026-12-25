@@ -97,6 +97,10 @@ COMBO_ASCII_MAP = {
     "LC6z": "1.2D + 1.0Ez + 1.0Lc + 0.2S (Seismic Z)",
 }
 DEFAULT_ERROR_THRESHOLD_PCT = 5.0
+ENGINE_NOTE = (
+    "이 해석은 PyNite(3D)를 기반으로 합니다. 건축 인허가(구조안전확인)가 필요한 경우 "
+    "MIDAS Gen(또는 SAP2000 등) 기반으로 한 건축구조기술사 날인이 필요합니다."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1008,23 +1012,6 @@ def build_and_solve_pynite_3d(
         max_rx = max(rx_abs_all) if rx_abs_all else 0.0
         max_rz = max(rz_abs_all) if rz_abs_all else 0.0
 
-        # 부재력 (주골조 기둥·래프터 Mmax/Vmax + 가새 축력)
-        max_m = 0.0
-        max_v = 0.0
-        max_brace_axial = 0.0
-        brace_axial_map: dict[str, float] = {}
-
-        for m_name, meta in member_meta.items():
-            mem = pn_members[m_name]
-            cat = meta["category"]
-            if cat in ("column", "rafter"):
-                max_m = max(max_m, _pn_member_max_abs_moment(mem, cid))
-                max_v = max(max_v, _pn_member_max_abs_shear(mem, cid))
-            elif cat in ("brace_wall", "brace_roof"):
-                signed_ax = _pn_member_signed_axial(mem, cid)
-                brace_axial_map[m_name] = signed_ax
-                max_brace_axial = max(max_brace_axial, abs(signed_ax))
-
         # 절점 변위 (지붕 처짐 δv, 처마 횡변위 δx, 처마 장변변위 δz)
         disp_by_node: dict[str, tuple[float, float, float]] = {}
         for n_name in node_coords:
@@ -1034,6 +1021,40 @@ def build_and_solve_pynite_3d(
                 float(nd.DY.get(cid, 0.0)),
                 float(nd.DZ.get(cid, 0.0)),
             )
+
+        # 부재력 (주골조 기둥·래프터 Mmax/Vmax + 가새 최대 인장/압축 축력 분리 산정)
+        max_m = 0.0
+        max_v = 0.0
+        max_brace_tension = 0.0
+        max_brace_compression = 0.0
+        brace_axial_map: dict[str, float] = {}
+
+        for m_name, meta in member_meta.items():
+            mem = pn_members[m_name]
+            cat = meta["category"]
+            if cat in ("column", "rafter"):
+                max_m = max(max_m, _pn_member_max_abs_moment(mem, cid))
+                max_v = max(max_v, _pn_member_max_abs_shear(mem, cid))
+            elif cat in ("brace_wall", "brace_roof"):
+                mag = _pn_member_max_abs_axial(mem, cid)
+                # 절점 변위 신장량(delta_L = (u_j - u_i) · dir_vec)으로 PyNite 버전과 무관하게 인장(+)/압축(-) 확정
+                pi = node_coords[meta["i"]]
+                pj = node_coords[meta["j"]]
+                ui = disp_by_node[meta["i"]]
+                uj = disp_by_node[meta["j"]]
+                lx, ly, lz = pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]
+                mem_len = math.sqrt(lx * lx + ly * ly + lz * lz)
+                delta_l = (
+                    ((uj[0] - ui[0]) * lx + (uj[1] - ui[1]) * ly + (uj[2] - ui[2]) * lz) / mem_len
+                    if mem_len > 1e-9
+                    else 0.0
+                )
+                if delta_l >= 0.0:
+                    brace_axial_map[m_name] = +mag
+                    max_brace_tension = max(max_brace_tension, mag)
+                else:
+                    brace_axial_map[m_name] = -mag
+                    max_brace_compression = max(max_brace_compression, mag)
 
         roof_dv_mm = max(
             (abs(disp_by_node[n][1]) * 1000.0 for n in (ridge_nodes + eave_nodes)),
@@ -1060,7 +1081,9 @@ def build_and_solve_pynite_3d(
             "roof_dv_mm": round(roof_dv_mm, 2),
             "eave_dx_mm": round(eave_dx_mm, 2),
             "eave_dz_mm": round(eave_dz_mm, 2),
-            "brace_axial_max_kn": round(max_brace_axial, 2),
+            "brace_tension_max_kn": round(max_brace_tension, 2),
+            "brace_compression_max_kn": round(max_brace_compression, 2),
+            "brace_axial_max_kn": round(max(max_brace_tension, max_brace_compression), 2),
             "rxn_by_node": rxn_by_node,
             "disp_by_node": disp_by_node,
             "brace_axial_map": brace_axial_map,
@@ -1202,12 +1225,13 @@ def get_sample_struct_json() -> dict[str, Any]:
 def build_tables(
     data: dict[str, Any],
     result_main: dict[str, Any],
+    result_braced: dict[str, Any] | None,
     result_unbraced: dict[str, Any] | None,
     bracing_enabled: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    1) 3D 상세 결과표(full_3d_df)
-    2) JS 1D DSM vs PyNite 3D 교차 검증표(cross_df — CSV 호환 컬럼 포함)
+    1) 3D 상세 결과표(full_3d_df: 반력, 양압, 처짐, 가새 최대 인장/압축 축력)
+    2) JS 1D DSM vs PyNite 3D 교차 검증표(cross_df: CSV 호환 컬럼 + 브레이싱 ON/OFF 비교)
     를 생성합니다.
     """
     js_map = {
@@ -1222,18 +1246,25 @@ def build_tables(
 
     for cid, formula, _, include_in_csv in LOAD_COMBOS_3D:
         res = result_main["combo_results"][cid]
-        unb = result_unbraced["combo_results"][cid] if result_unbraced is not None else None
+        res_on = result_braced["combo_results"][cid] if result_braced is not None else None
+        res_off = result_unbraced["combo_results"][cid] if result_unbraced is not None else None
 
-        # 처마 횡변위 감소율(%) = (OFF - ON) / OFF * 100
+        # 브레이싱 ON vs OFF 처마 횡변위 감소율(%) = (OFF - ON) / OFF * 100
         drift_red_x: float | None = None
         drift_red_z: float | None = None
-        unb_dx: float | None = None
-        if bracing_enabled and unb is not None:
-            unb_dx = unb["eave_dx_mm"]
-            if unb["eave_dx_mm"] > 1e-6:
-                drift_red_x = round((unb["eave_dx_mm"] - res["eave_dx_mm"]) / unb["eave_dx_mm"] * 100.0, 1)
-            if unb["eave_dz_mm"] > 1e-6:
-                drift_red_z = round((unb["eave_dz_mm"] - res["eave_dz_mm"]) / unb["eave_dz_mm"] * 100.0, 1)
+        on_dx: float | None = res_on["eave_dx_mm"] if res_on is not None else None
+        off_dx: float | None = res_off["eave_dx_mm"] if res_off is not None else None
+        if res_on is not None and res_off is not None:
+            if res_off["eave_dx_mm"] > 1e-6:
+                drift_red_x = round(
+                    (res_off["eave_dx_mm"] - res_on["eave_dx_mm"]) / res_off["eave_dx_mm"] * 100.0,
+                    1,
+                )
+            if res_off["eave_dz_mm"] > 1e-6:
+                drift_red_z = round(
+                    (res_off["eave_dz_mm"] - res_on["eave_dz_mm"]) / res_off["eave_dz_mm"] * 100.0,
+                    1,
+                )
 
         combo_label = f"{cid} (ULS)" if cid == governing_uls else cid
 
@@ -1250,7 +1281,8 @@ def build_tables(
                 "지붕 δv(mm)": res["roof_dv_mm"],
                 "처마 δx(mm)": res["eave_dx_mm"],
                 "처마 δz(mm)": res["eave_dz_mm"],
-                "가새 최대축력(kN)": res["brace_axial_max_kn"] if bracing_enabled else None,
+                "가새 인장(kN)": res["brace_tension_max_kn"] if bracing_enabled else None,
+                "가새 압축(kN)": res["brace_compression_max_kn"] if bracing_enabled else None,
             }
         )
 
@@ -1276,7 +1308,8 @@ def build_tables(
                     "Py Vmax(kN)": res["v_max_kn"],
                     "V 오차(%)": safe_rel_error_pct(res["v_max_kn"], js_v),
                     "처마 δx(mm)": res["eave_dx_mm"],
-                    "OFF δx(mm)": unb_dx,
+                    "ON δx(mm)": on_dx,
+                    "OFF δx(mm)": off_dx,
                     "횡변위 감소율(%)": drift_red_x,
                     "장변변위 감소율(%)": drift_red_z,
                 }
@@ -1455,7 +1488,8 @@ def build_3d_diagram_png_bytes(
             if cat.startswith("brace_"):
                 orig_brace_segs.append([p0, p1])
                 ax_val = brace_ax_map.get(m_name, 0.0)
-                if ax_val < 0:
+                # +값: 인장(Tension, 초록), -값: 압축(Compression, 주황)
+                if ax_val >= 0.0:
                     def_brace_tens_segs.append([q0, q1])
                 else:
                     def_brace_comp_segs.append([q0, q1])
@@ -1495,8 +1529,9 @@ def build_3d_diagram_png_bytes(
         ax1.plot([], [], [], color="#94a3b8", linestyle="--", linewidth=1.0, label="Undeflected")
         ax1.plot([], [], [], color="#1d4ed8", linewidth=2.0, label="Deformed Frame")
         if orig_brace_segs:
-            ax1.plot([], [], [], color="#059669", linewidth=1.4, label="X-Brace (T/C)")
-        ax1.legend(loc="upper left", fontsize=8, frameon=True, facecolor="white", edgecolor="#e2e8f0")
+            ax1.plot([], [], [], color="#059669", linewidth=1.4, label="Brace Tension (+)")
+            ax1.plot([], [], [], color="#d97706", linewidth=1.4, label="Brace Comp. (-)")
+        ax1.legend(loc="upper left", fontsize=7.8, frameon=True, facecolor="white", edgecolor="#e2e8f0")
 
         ax1.set_title(
             f"Deformed 3D Shape (x{scale_factor:.1f}) | dv={res['roof_dv_mm']:.1f}mm, dx={res['eave_dx_mm']:.1f}mm, dz={res['eave_dz_mm']:.1f}mm",
@@ -1640,7 +1675,7 @@ def build_bundle_json_bytes(
     combo_id: str,
     tolerance_pct: float,
     diagram_png_bytes: bytes | None,
-    params_3d: dict[str, Any],
+    pynite_3d_meta: dict[str, Any],
 ) -> bytes:
     """greenhouse_feed_app의 'Python 검증 번들/이미지 불러오기' 호환 번들 JSON을 생성합니다."""
     export_df = cross_df[CSV_EXPORT_COLUMNS].copy()
@@ -1668,7 +1703,8 @@ def build_bundle_json_bytes(
         "solver": f"PyNiteFEA 3D ({PYNITE_IMPORT_NAME})",
         "combo_id": combo_id,
         "tolerance_pct": float(tolerance_pct),
-        "params_3d": params_3d,
+        "pynite_3d_meta": pynite_3d_meta,
+        "engine_note": ENGINE_NOTE,
         "rows": clean_rows,
         "rows_3d": clean_rows_3d,
         # greenhouse_feed_app 호환 키 (diagram_image & diagram_png_base64 동시 제공)
@@ -1847,7 +1883,7 @@ params = extract_model_parameters(data)
 file_hash = hashlib.sha256(raw_bytes).hexdigest()
 params_key = tuple(sorted(params.items()))
 
-# 3D 해석 실행 (메인 모델 + 비교용 브레이싱 OFF 모델)
+# 3D 해석 실행 (메인 모델 + 브레이싱 ON vs OFF 비교 모델)
 try:
     result_main = run_cached_3d_analysis(
         file_hash=file_hash,
@@ -1860,19 +1896,33 @@ try:
         seismic_cs=seismic_cs,
         include_eave_chord=include_eave_chord,
     )
-    result_unbraced = None
-    if compare_bracing and bracing_enabled:
-        result_unbraced = run_cached_3d_analysis(
-            file_hash=file_hash,
-            params_key=params_key,
-            _params=params,
-            n_bays_z=n_bays_z,
-            bracing_enabled=False,
-            bracing_area_cm2=bracing_area_cm2,
-            valley_snow_factor=valley_snow_factor,
-            seismic_cs=seismic_cs,
-            include_eave_chord=include_eave_chord,
-        )
+    result_braced = result_main if bracing_enabled else None
+    result_unbraced = result_main if not bracing_enabled else None
+    if compare_bracing:
+        if result_braced is None:
+            result_braced = run_cached_3d_analysis(
+                file_hash=file_hash,
+                params_key=params_key,
+                _params=params,
+                n_bays_z=n_bays_z,
+                bracing_enabled=True,
+                bracing_area_cm2=bracing_area_cm2,
+                valley_snow_factor=valley_snow_factor,
+                seismic_cs=seismic_cs,
+                include_eave_chord=include_eave_chord,
+            )
+        if result_unbraced is None:
+            result_unbraced = run_cached_3d_analysis(
+                file_hash=file_hash,
+                params_key=params_key,
+                _params=params,
+                n_bays_z=n_bays_z,
+                bracing_enabled=False,
+                bracing_area_cm2=bracing_area_cm2,
+                valley_snow_factor=valley_snow_factor,
+                seismic_cs=seismic_cs,
+                include_eave_chord=include_eave_chord,
+            )
 except Exception as exc:
     st.error(f"PyNite 3D 구조해석 중 오류가 발생했습니다: {exc}")
     st.stop()
@@ -1956,6 +2006,7 @@ st.write("")
 full_3d_df, cross_df = build_tables(
     data=data,
     result_main=result_main,
+    result_braced=result_braced,
     result_unbraced=result_unbraced,
     bracing_enabled=bracing_enabled,
 )
@@ -1983,8 +2034,8 @@ with tol_col:
     )
 
 display_cross_cols = list(CSV_EXPORT_COLUMNS) + ["처마 δx(mm)"]
-if compare_bracing and bracing_enabled:
-    display_cross_cols += ["OFF δx(mm)", "횡변위 감소율(%)"]
+if compare_bracing and result_braced is not None and result_unbraced is not None:
+    display_cross_cols += ["ON δx(mm)", "OFF δx(mm)", "횡변위 감소율(%)"]
 
 st.dataframe(
     style_cross_dataframe(cross_df[display_cross_cols], error_threshold),
@@ -1992,19 +2043,61 @@ st.dataframe(
     hide_index=True,
 )
 
-# 브레이싱 ON vs OFF 횡변위 저감 요약 배너
-if compare_bracing and bracing_enabled and result_unbraced is not None:
-    wx_on = result_main["combo_results"]["LC4"]["eave_dx_mm"]
+# 브레이싱 ON vs OFF 비교 요약 카드 (처마 횡변위 감소율 % + 가새 최대 인장/압축 축력)
+if compare_bracing and result_braced is not None and result_unbraced is not None:
+    wx_on = result_braced["combo_results"]["LC4"]["eave_dx_mm"]
     wx_off = result_unbraced["combo_results"]["LC4"]["eave_dx_mm"]
-    wz_on = result_main["combo_results"]["LC4z"]["eave_dz_mm"]
+    ex_on = result_braced["combo_results"]["LC6"]["eave_dx_mm"]
+    ex_off = result_unbraced["combo_results"]["LC6"]["eave_dx_mm"]
+    wz_on = result_braced["combo_results"]["LC4z"]["eave_dz_mm"]
     wz_off = result_unbraced["combo_results"]["LC4z"]["eave_dz_mm"]
+
     red_x = ((wx_off - wx_on) / wx_off * 100.0) if wx_off > 1e-6 else 0.0
+    red_ex = ((ex_off - ex_on) / ex_off * 100.0) if ex_off > 1e-6 else 0.0
     red_z = ((wz_off - wz_on) / wz_off * 100.0) if wz_off > 1e-6 else 0.0
-    st.info(
-        f"**X-가새(브레이싱) 횡강성 보강 효과 (ON vs OFF)** — "
-        f"X방향 풍하중(`LC4`) 처마 횡변위: `{wx_off:.2f} mm → {wx_on:.2f} mm` (**{red_x:.1f}% 감소**) · "
-        f"장변 풍하중(`LC4z`) 처마 장변변위: `{wz_off:.2f} mm → {wz_on:.2f} mm` (**{red_z:.1f}% 감소**)"
+
+    env_brace_t = max(
+        (r["brace_tension_max_kn"] for r in result_braced["combo_results"].values()),
+        default=0.0,
     )
+    env_brace_c = max(
+        (r["brace_compression_max_kn"] for r in result_braced["combo_results"].values()),
+        default=0.0,
+    )
+
+    st.write("")
+    st.markdown(
+        '<div class="section-sub" style="margin-bottom:0.45rem;font-weight:600;color:#334155;">'
+        "브레이싱 ON vs OFF 비교 요약 (처마 횡변위 감소율 및 X-가새 최대 인장/압축 축력)"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    bc1, bc2, bc3, bc4 = st.columns(4)
+    with bc1:
+        render_kpi_card(
+            "X방향 풍하중 (LC4) δx 감소율",
+            f"{red_x:.1f}% 감소",
+            f"OFF {wx_off:.2f} → ON {wx_on:.2f} mm",
+        )
+    with bc2:
+        render_kpi_card(
+            "지진하중 (LC6) δx 감소율",
+            f"{red_ex:.1f}% 감소",
+            f"OFF {ex_off:.2f} → ON {ex_on:.2f} mm",
+        )
+    with bc3:
+        render_kpi_card(
+            "장변 풍하중 (LC4z) δz 감소율",
+            f"{red_z:.1f}% 감소",
+            f"OFF {wz_off:.2f} → ON {wz_on:.2f} mm",
+        )
+    with bc4:
+        render_kpi_card(
+            "X-가새 최대 축력 (전 조합 포락)",
+            f"인장 {env_brace_t:.2f} / 압축 {env_brace_c:.2f}",
+            "kN",
+        )
+    st.write("")
 
 # 오차 점검 알림
 exceeded_msgs: list[str] = []
@@ -2037,7 +2130,7 @@ st.write("")
 # ---------------------------------------------------------------------------
 st.markdown(
     '<div class="section-heading">2. 3D 입체 프레임 하중 조합별 상세 결과 (PyNiteFEA)</div>'
-    '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz) 및 X-가새 최대 축력을 출력합니다.</div>',
+    '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz) 및 X-가새 최대 인장/압축 축력을 출력합니다.</div>',
     unsafe_allow_html=True,
 )
 st.dataframe(
@@ -2106,7 +2199,7 @@ with st.container(border=True):
         f"변형 확대 배율: **×{applied_scale:.1f}** · "
         f"Mmax `{sel_res['m_max_knm']:.2f} kN·m` · Vmax `{sel_res['v_max_kn']:.2f} kN` · "
         f"δv `{sel_res['roof_dv_mm']:.2f} mm` · δx `{sel_res['eave_dx_mm']:.2f} mm` · "
-        f"가새 최대축력 `{sel_res['brace_axial_max_kn']:.2f} kN`"
+        f"가새 인장 `{sel_res['brace_tension_max_kn']:.2f} kN` / 압축 `{sel_res['brace_compression_max_kn']:.2f} kN`"
     )
     if diagram_png_bytes is not None:
         st.image(diagram_png_bytes, use_container_width=True)
@@ -2120,18 +2213,28 @@ st.write("")
 # ---------------------------------------------------------------------------
 st.markdown(
     '<div class="section-heading">4. greenhouse_feed_app 역연동 파일 내보내기</div>'
-    '<div class="section-sub">교차 검증표 CSV, 3D 변형도/반력도 PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON을 다운로드합니다.</div>',
+    '<div class="section-sub">교차 검증표 CSV, 3D 변형도/반력도 PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON(pynite_3d_meta · engine_note 포함)을 다운로드합니다.</div>',
     unsafe_allow_html=True,
 )
 
 csv_bytes = build_csv_bytes(cross_df)
-params_3d_meta = {
+pynite_3d_meta = {
     "n_bays_z": n_bays_z,
     "bracing_enabled": bracing_enabled,
     "bracing_area_cm2": bracing_area_cm2,
     "valley_snow_factor": valley_snow_factor,
     "seismic_cs": seismic_cs,
     "include_eave_chord": include_eave_chord,
+    "span_m": params["span_m"],
+    "section_bay_m": params["section_bay_m"],
+    "eave_h_m": params["eave_h_m"],
+    "roof_h_m": params["roof_h_m"],
+    "truss_height_m": params["truss_height_m"],
+    "frame_spans": params["frame_spans"],
+    "base_support": params["base_support"],
+    "n_nodes": result_main["n_nodes"],
+    "n_members": result_main["n_members"],
+    "n_braces": result_main["n_braces"],
 }
 bundle_json_bytes = build_bundle_json_bytes(
     cross_df=cross_df,
@@ -2139,7 +2242,7 @@ bundle_json_bytes = build_bundle_json_bytes(
     combo_id=selected_combo,
     tolerance_pct=error_threshold,
     diagram_png_bytes=diagram_png_bytes,
-    params_3d=params_3d_meta,
+    pynite_3d_meta=pynite_3d_meta,
 )
 
 d1, d2, d3 = st.columns(3)
@@ -2170,16 +2273,13 @@ with d3:
     )
 
 # ---------------------------------------------------------------------------
-# 하단 면책 및 인허가 안내 문구
+# 하단 엔진 및 건축 인허가 안내 문구 (engine_note 동일)
 # ---------------------------------------------------------------------------
 st.markdown(
-    """
+    f"""
     <div class="disclaimer-box">
-        <strong>[해석 범위 및 건축 인허가 안내]</strong><br/>
-        본 해석은 <strong>개념설계 및 FEED 단계의 3D 입체 프레임 구조 검증</strong>을 목적으로 수행됩니다.
-        건축 인허가용 <strong>세움터 제출 도서</strong>로 활용하기 위해서는 반드시
-        <strong>건축구조기술사의 최종 검토·날인</strong>과 함께 접합부(거셋플레이트·볼트·용접부) 국부응력,
-        기초 지내력·인발 앵커 및 부재 좌굴에 대한 상세 구조검토가 별도로 수행되어야 합니다.
+        <strong>[해석 엔진 및 건축 인허가 안내]</strong><br/>
+        {html.escape(ENGINE_NOTE)}
     </div>
     """,
     unsafe_allow_html=True,
