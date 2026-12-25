@@ -1,4 +1,7 @@
 streamlit>=1.35.0
 anastruct>=1.7.1
+PyniteFEA>=1.0.0
+numpy>=1.26.0
 pandas>=2.0.0
 matplotlib>=3.8.0
+plotly>=5.20.0

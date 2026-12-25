@@ -40,13 +40,15 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+PLOTLY_IMPORT_ERROR: str | None = None
 try:
     import plotly.graph_objects as go
 
     PLOTLY_AVAILABLE = True
-except ImportError:
+except ImportError as exc:
     go = None
     PLOTLY_AVAILABLE = False
+    PLOTLY_IMPORT_ERROR = str(exc)
 
 # ---------------------------------------------------------------------------
 # PyNite / Pynite 버전 호환 임포트 처리
@@ -2505,16 +2507,11 @@ with st.container(border=True):
         st.error("Matplotlib 3D 변형도/반력도 PNG 생성 중 오류가 발생했습니다. 아래 오류 내역을 확인해 주세요.")
         st.code(diagram_err_tb, language="text")
 
-    if PLOTLY_AVAILABLE:
-        tab_png, tab_plotly = st.tabs(
-            ["2-패널 정적 PNG (Matplotlib · 다운로드 기준)", "인터랙티브 3D 뷰어 (Plotly · 회전/확대)"]
-        )
-        with tab_png:
-            if diagram_png_bytes is not None:
-                st.image(diagram_png_bytes, use_container_width=True)
-            else:
-                st.warning("PNG 이미지가 생성되지 않았습니다. 우측 '인터랙티브 3D 뷰어 (Plotly)' 탭에서 3D 형상을 확인해 주세요.")
-        with tab_plotly:
+    tab_plotly, tab_png = st.tabs(
+        ["인터랙티브 3D 뷰어 (Plotly · 회전/확대)", "2-패널 정적 PNG (Matplotlib · 다운로드 기준)"]
+    )
+    with tab_plotly:
+        if PLOTLY_AVAILABLE:
             try:
                 plotly_fig = build_plotly_3d_figure(result_main, selected_combo, applied_scale)
                 if plotly_fig is not None:
@@ -2522,14 +2519,18 @@ with st.container(border=True):
             except Exception:
                 st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
                 st.code(traceback.format_exc(), language="text")
-    else:
+        else:
+            st.warning(
+                "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
+                f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
+                "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
+            )
+
+    with tab_png:
         if diagram_png_bytes is not None:
             st.image(diagram_png_bytes, use_container_width=True)
         elif not diagram_err_tb:
             st.warning("3D 변형도/반력도 PNG를 생성하지 못했습니다.")
-        st.caption(
-            "참고: `requirements.txt`에 `plotly>=5.20.0`을 추가하면 마우스 회전·확대가 가능한 인터랙티브 3D 뷰어 탭이 자동으로 활성화됩니다."
-        )
 
 st.write("")
 
