@@ -12,6 +12,7 @@ PyniteFEA>=1.0.0
 numpy>=1.26.0
 pandas>=2.0.0
 matplotlib>=3.8.0
+plotly>=5.20.0
 
 실행 방법:
     streamlit run app_pynite_3d.py
@@ -25,16 +26,27 @@ import html
 import io
 import json
 import math
+import traceback
 from typing import Any
 
 import matplotlib
 
 matplotlib.use("Agg")
+from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  # 구버전 Matplotlib projection="3d" 등록 보장
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
 import pandas as pd
 import streamlit as st
+
+try:
+    import plotly.graph_objects as go
+
+    PLOTLY_AVAILABLE = True
+except ImportError:
+    go = None
+    PLOTLY_AVAILABLE = False
 
 # ---------------------------------------------------------------------------
 # PyNite / Pynite 버전 호환 임포트 처리
@@ -1388,11 +1400,34 @@ def style_cross_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Matplotlib 3D 시각화 (원형 프레임 vs 변형 형상 + 반력 화살표)
+# Matplotlib 3D 시각화 (원형 프레임 vs 변형 형상 + 반력 화살표) & Plotly 3D 뷰어
 # ---------------------------------------------------------------------------
+def _compute_3d_scale_factor(
+    node_coords: dict[str, tuple[float, float, float]],
+    disp_map: dict[str, tuple[float, float, float]],
+    manual_scale: float | None = None,
+) -> float:
+    """3D 변형도 자동 확대 배율을 산정합니다."""
+    pts_x = np.array([c[0] for c in node_coords.values()], dtype=float)
+    pts_y = np.array([c[2] for c in node_coords.values()], dtype=float)
+    pts_z = np.array([c[1] for c in node_coords.values()], dtype=float)
+    char_dim = max(float(np.ptp(pts_x)), float(np.ptp(pts_y)), float(np.ptp(pts_z)), 1.0)
+
+    max_disp_m = max(
+        (math.sqrt(dx * dx + dy * dy + dz * dz) for dx, dy, dz in disp_map.values()),
+        default=0.0,
+    )
+    if manual_scale is not None and manual_scale > 0:
+        return float(manual_scale)
+    if max_disp_m > 1e-7:
+        raw_scale = (0.09 * char_dim) / max_disp_m
+        return float(np.clip(raw_scale, 5.0, 400.0))
+    return 1.0
+
+
 def _set_equal_3d_bounds(ax: Any, xs: np.ndarray, ys: np.ndarray, zs: np.ndarray) -> None:
-    """Matplotlib 3D 축을 실제 비율에 가깝게 유지합니다 (플롯 좌표: X=스팬, Y=장변 Z, Z=높이 Y)."""
-    x_mid, y_mid, z_mid = float(np.mean(xs)), float(np.mean(ys)), float(np.mean(zs))
+    """Matplotlib 3D 축 범위를 설정하고 set_box_aspect()를 구/신버전 안전하게 적용합니다."""
+    x_mid, y_mid = float(np.mean(xs)), float(np.mean(ys))
     x_span = max(float(np.ptp(xs)), 1.0)
     y_span = max(float(np.ptp(ys)), 1.0)
     z_span = max(float(np.ptp(zs)), 1.0)
@@ -1402,7 +1437,82 @@ def _set_equal_3d_bounds(ax: Any, xs: np.ndarray, ys: np.ndarray, zs: np.ndarray
     ax.set_ylim(y_mid - pad_xy, y_mid + pad_xy)
     ax.set_zlim(-max(z_span * 0.35, 1.5), max(float(np.max(zs)) * 1.35, 4.0))
     if hasattr(ax, "set_box_aspect"):
-        ax.set_box_aspect((max_xy, max_xy, max(z_span * 1.45, max_xy * 0.42)))
+        try:
+            ax.set_box_aspect((max_xy, max_xy, max(z_span * 1.45, max_xy * 0.42)))
+        except Exception:
+            pass
+
+
+def _add_3d_segments(
+    ax: Any,
+    segs: list[list[tuple[float, float, float]]],
+    color: str,
+    linewidth: float,
+    linestyle: str = "-",
+    alpha: float = 0.9,
+) -> None:
+    """Line3DCollection으로 3D 선분을 추가하고, Matplotlib 버전 오류 시 ax.plot으로 안전 대체합니다."""
+    if not segs:
+        return
+    try:
+        coll = Line3DCollection(
+            segs,
+            colors=color,
+            linewidths=linewidth,
+            linestyles=linestyle,
+            alpha=alpha,
+        )
+        ax.add_collection3d(coll)
+    except Exception:
+        for p0, p1 in segs:
+            ax.plot(
+                [p0[0], p1[0]],
+                [p0[1], p1[1]],
+                [p0[2], p1[2]],
+                color=color,
+                linewidth=linewidth,
+                linestyle=linestyle,
+                alpha=alpha,
+            )
+
+
+def _draw_3d_arrow(
+    ax: Any,
+    x: float,
+    y: float,
+    z: float,
+    u: float,
+    v: float,
+    w: float,
+    color: str,
+    linewidth: float,
+    arrow_length_ratio: float = 0.25,
+) -> None:
+    """ax.quiver()로 3D 화살표를 그리고 실패 시 단순 3D 선분(ax.plot) + 마커로 대체합니다."""
+    try:
+        ax.quiver(
+            x,
+            y,
+            z,
+            u,
+            v,
+            w,
+            color=color,
+            linewidth=linewidth,
+            arrow_length_ratio=arrow_length_ratio,
+        )
+    except Exception:
+        ax.plot(
+            [x, x + u],
+            [y, y + v],
+            [z, z + w],
+            color=color,
+            linewidth=linewidth,
+        )
+        try:
+            ax.scatter([x + u], [y + v], [z + w], color=color, marker="o", s=14)
+        except Exception:
+            pass
 
 
 def build_3d_diagram_png_bytes(
@@ -1412,12 +1522,13 @@ def build_3d_diagram_png_bytes(
     azim: float = -58.0,
     manual_scale: float | None = None,
     dpi: int = 150,
-) -> tuple[bytes | None, float]:
+) -> tuple[bytes | None, float, str | None]:
     """
     선택된 하중 조합에 대해:
       - 좌측: 원형 3D 프레임(회색 점선) vs 변형된 3D 형상(실선, 확대 배율 자동) + 가새 축력 표시
       - 우측: 지점 반력 3D 화살표 (압축/인발 색상 구분) 및 주요 수치 요약
-    를 2-패널 PNG 바이트로 렌더링합니다. (Linux 한글 폰트 깨짐 방지를 위해 ASCII 라벨 사용)
+    를 2-패널 PNG 바이트로 렌더링합니다.
+    실패 시 예외를 숨기지 않고 (None, scale_factor, traceback_str)을 반환합니다.
     """
     node_coords: dict[str, tuple[float, float, float]] = result_3d["node_coords"]
     member_meta: dict[str, dict[str, Any]] = result_3d["member_meta"]
@@ -1431,20 +1542,7 @@ def build_3d_diagram_png_bytes(
     pts_x = np.array([c[0] for c in node_coords.values()], dtype=float)
     pts_y = np.array([c[2] for c in node_coords.values()], dtype=float)
     pts_z = np.array([c[1] for c in node_coords.values()], dtype=float)
-    char_dim = max(float(np.ptp(pts_x)), float(np.ptp(pts_y)), float(np.ptp(pts_z)), 1.0)
-
-    max_disp_m = max(
-        (math.sqrt(dx * dx + dy * dy + dz * dz) for dx, dy, dz in disp_map.values()),
-        default=0.0,
-    )
-    if manual_scale is not None and manual_scale > 0:
-        scale_factor = float(manual_scale)
-    elif max_disp_m > 1e-7:
-        # 최대 변위가 전체 모델 대표 치수의 ~9%로 보이도록 자동 배율 산정
-        raw_scale = (0.09 * char_dim) / max_disp_m
-        scale_factor = float(np.clip(raw_scale, 5.0, 400.0))
-    else:
-        scale_factor = 1.0
+    scale_factor = _compute_3d_scale_factor(node_coords, disp_map, manual_scale)
 
     def _orig_pt(n_name: str) -> tuple[float, float, float]:
         x, y, z = node_coords[n_name]
@@ -1471,13 +1569,13 @@ def build_3d_diagram_png_bytes(
         )
 
         # ----- Panel 1: Undeflected (gray dashed) vs Deformed (solid) -----
-        orig_frame_segs = []
-        orig_brace_segs = []
-        def_col_segs = []
-        def_raf_segs = []
-        def_tie_segs = []
-        def_brace_tens_segs = []
-        def_brace_comp_segs = []
+        orig_frame_segs: list[list[tuple[float, float, float]]] = []
+        orig_brace_segs: list[list[tuple[float, float, float]]] = []
+        def_col_segs: list[list[tuple[float, float, float]]] = []
+        def_raf_segs: list[list[tuple[float, float, float]]] = []
+        def_tie_segs: list[list[tuple[float, float, float]]] = []
+        def_brace_tens_segs: list[list[tuple[float, float, float]]] = []
+        def_brace_comp_segs: list[list[tuple[float, float, float]]] = []
 
         for m_name, meta in member_meta.items():
             ni, nj = meta["i"], meta["j"]
@@ -1488,7 +1586,6 @@ def build_3d_diagram_png_bytes(
             if cat.startswith("brace_"):
                 orig_brace_segs.append([p0, p1])
                 ax_val = brace_ax_map.get(m_name, 0.0)
-                # +값: 인장(Tension, 초록), -값: 압축(Compression, 주황)
                 if ax_val >= 0.0:
                     def_brace_tens_segs.append([q0, q1])
                 else:
@@ -1502,36 +1599,35 @@ def build_3d_diagram_png_bytes(
                 else:
                     def_tie_segs.append([q0, q1])
 
-        if orig_frame_segs:
-            ax1.add_collection3d(
-                Line3DCollection(orig_frame_segs, colors="#94a3b8", linewidths=0.9, linestyles="--", alpha=0.75)
-            )
-        if orig_brace_segs:
-            ax1.add_collection3d(
-                Line3DCollection(orig_brace_segs, colors="#cbd5e1", linewidths=0.65, linestyles=":", alpha=0.65)
-            )
-        if def_tie_segs:
-            ax1.add_collection3d(Line3DCollection(def_tie_segs, colors="#64748b", linewidths=1.2, alpha=0.9))
-        if def_col_segs:
-            ax1.add_collection3d(Line3DCollection(def_col_segs, colors="#0f172a", linewidths=2.0, alpha=0.95))
-        if def_raf_segs:
-            ax1.add_collection3d(Line3DCollection(def_raf_segs, colors="#1d4ed8", linewidths=2.1, alpha=0.95))
-        if def_brace_tens_segs:
-            ax1.add_collection3d(Line3DCollection(def_brace_tens_segs, colors="#059669", linewidths=1.35, alpha=0.9))
-        if def_brace_comp_segs:
-            ax1.add_collection3d(Line3DCollection(def_brace_comp_segs, colors="#d97706", linewidths=1.35, alpha=0.9))
+        _add_3d_segments(ax1, orig_frame_segs, "#94a3b8", 0.9, "--", 0.75)
+        _add_3d_segments(ax1, orig_brace_segs, "#cbd5e1", 0.65, ":", 0.65)
+        _add_3d_segments(ax1, def_tie_segs, "#64748b", 1.2, "-", 0.90)
+        _add_3d_segments(ax1, def_col_segs, "#0f172a", 2.0, "-", 0.95)
+        _add_3d_segments(ax1, def_raf_segs, "#1d4ed8", 2.1, "-", 0.95)
+        _add_3d_segments(ax1, def_brace_tens_segs, "#059669", 1.35, "-", 0.90)
+        _add_3d_segments(ax1, def_brace_comp_segs, "#d97706", 1.35, "-", 0.90)
 
         # 지점 마커
         sup_pts = np.array([_orig_pt(n) for n in support_nodes], dtype=float)
-        ax1.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#dc2626", marker="^", s=34, zorder=5)
+        if len(sup_pts) > 0:
+            ax1.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#dc2626", marker="^", s=34, zorder=5)
 
-        # 범례용 더미 핸들
-        ax1.plot([], [], [], color="#94a3b8", linestyle="--", linewidth=1.0, label="Undeflected")
-        ax1.plot([], [], [], color="#1d4ed8", linewidth=2.0, label="Deformed Frame")
+        # 빈 3D plot([], [], []) 대신 안전한 2D Line2D 프록시 핸들로 범례 구성
+        legend_handles_1 = [
+            Line2D([0], [0], color="#94a3b8", linestyle="--", linewidth=1.1, label="Undeflected"),
+            Line2D([0], [0], color="#1d4ed8", linewidth=2.0, label="Deformed Frame"),
+        ]
         if orig_brace_segs:
-            ax1.plot([], [], [], color="#059669", linewidth=1.4, label="Brace Tension (+)")
-            ax1.plot([], [], [], color="#d97706", linewidth=1.4, label="Brace Comp. (-)")
-        ax1.legend(loc="upper left", fontsize=7.8, frameon=True, facecolor="white", edgecolor="#e2e8f0")
+            legend_handles_1.append(Line2D([0], [0], color="#059669", linewidth=1.5, label="Brace Tension (+)"))
+            legend_handles_1.append(Line2D([0], [0], color="#d97706", linewidth=1.5, label="Brace Comp. (-)"))
+        ax1.legend(
+            handles=legend_handles_1,
+            loc="upper left",
+            fontsize=7.8,
+            frameon=True,
+            facecolor="white",
+            edgecolor="#e2e8f0",
+        )
 
         ax1.set_title(
             f"Deformed 3D Shape (x{scale_factor:.1f}) | dv={res['roof_dv_mm']:.1f}mm, dx={res['eave_dx_mm']:.1f}mm, dz={res['eave_dz_mm']:.1f}mm",
@@ -1547,15 +1643,10 @@ def build_3d_diagram_png_bytes(
         _set_equal_3d_bounds(ax1, pts_x, pts_y, pts_z)
 
         # ----- Panel 2: Support Reaction Arrows (3D) -----
-        if orig_frame_segs:
-            ax2.add_collection3d(
-                Line3DCollection(orig_frame_segs, colors="#cbd5e1", linewidths=1.0, alpha=0.85)
-            )
-        if orig_brace_segs:
-            ax2.add_collection3d(
-                Line3DCollection(orig_brace_segs, colors="#e2e8f0", linewidths=0.7, linestyles=":", alpha=0.7)
-            )
-        ax2.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#0f172a", marker="s", s=26, zorder=5)
+        _add_3d_segments(ax2, orig_frame_segs, "#cbd5e1", 1.0, "-", 0.85)
+        _add_3d_segments(ax2, orig_brace_segs, "#e2e8f0", 0.7, ":", 0.70)
+        if len(sup_pts) > 0:
+            ax2.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#0f172a", marker="s", s=26, zorder=5)
 
         max_rxn_mag = max(
             (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
@@ -1570,8 +1661,8 @@ def build_3d_diagram_png_bytes(
             if abs(fy) > 0.05:
                 v_len = fy * arrow_unit
                 v_color = "#dc2626" if fy < 0 else "#0284c7"
-                # 화살표 끝점이 지점에 맞닿도록 배치
-                ax2.quiver(
+                _draw_3d_arrow(
+                    ax2,
                     px,
                     py_plot,
                     pz_plot - v_len,
@@ -1583,9 +1674,9 @@ def build_3d_diagram_png_bytes(
                     arrow_length_ratio=0.25,
                 )
             # 수평 반력 화살표 (Rx, Rz)
-            horiz_mag = math.hypot(fx, fz)
-            if horiz_mag > 0.05:
-                ax2.quiver(
+            if math.hypot(fx, fz) > 0.05:
+                _draw_3d_arrow(
+                    ax2,
                     px,
                     py_plot,
                     pz_plot,
@@ -1596,22 +1687,33 @@ def build_3d_diagram_png_bytes(
                     linewidth=1.4,
                     arrow_length_ratio=0.28,
                 )
-            # 주요 지점 Ry 수치 주석 (과밀 방지를 위해 양 끝단 및 중앙 프레임만 표시)
             if abs(fy) >= max_rxn_mag * 0.35 or fy < -0.5:
-                ax2.text(
-                    px,
-                    py_plot,
-                    pz_plot - max(0.45, abs(fy) * arrow_unit * 0.45),
-                    f"{fy:.1f}",
-                    fontsize=7.2,
-                    color="#b91c1c" if fy < 0 else "#0369a1",
-                    ha="center",
-                )
+                try:
+                    ax2.text(
+                        px,
+                        py_plot,
+                        pz_plot - max(0.45, abs(fy) * arrow_unit * 0.45),
+                        f"{fy:.1f}",
+                        fontsize=7.2,
+                        color="#b91c1c" if fy < 0 else "#0369a1",
+                        ha="center",
+                    )
+                except Exception:
+                    pass
 
-        ax2.plot([], [], [], color="#0284c7", linewidth=1.8, label="Ry Compression (+)")
-        ax2.plot([], [], [], color="#dc2626", linewidth=1.8, label="Ry Uplift (-)")
-        ax2.plot([], [], [], color="#7c3aed", linewidth=1.5, label="Horizontal Rx / Rz")
-        ax2.legend(loc="upper left", fontsize=8, frameon=True, facecolor="white", edgecolor="#e2e8f0")
+        legend_handles_2 = [
+            Line2D([0], [0], color="#0284c7", linewidth=1.8, label="Ry Compression (+)"),
+            Line2D([0], [0], color="#dc2626", linewidth=1.8, label="Ry Uplift (-)"),
+            Line2D([0], [0], color="#7c3aed", linewidth=1.5, label="Horizontal Rx / Rz"),
+        ]
+        ax2.legend(
+            handles=legend_handles_2,
+            loc="upper left",
+            fontsize=8,
+            frameon=True,
+            facecolor="white",
+            edgecolor="#e2e8f0",
+        )
 
         ax2.set_title(
             f"Support Reactions (kN) | Ry={res['ry_max_kn']:.2f}, Ry_min={res['ry_min_kn']:.2f}, Rx={res['rx_max_kn']:.2f}, Rz={res['rz_max_kn']:.2f}",
@@ -1628,19 +1730,216 @@ def build_3d_diagram_png_bytes(
 
         for ax in (ax1, ax2):
             ax.tick_params(labelsize=7.5, colors="#475569")
-            ax.xaxis.pane.set_facecolor((0.98, 0.99, 1.0, 0.6))
-            ax.yaxis.pane.set_facecolor((0.98, 0.99, 1.0, 0.6))
-            ax.zaxis.pane.set_facecolor((0.95, 0.97, 0.99, 0.7))
+            for axis_name, rgba in (
+                ("xaxis", (0.98, 0.99, 1.0, 0.6)),
+                ("yaxis", (0.98, 0.99, 1.0, 0.6)),
+                ("zaxis", (0.95, 0.97, 0.99, 0.7)),
+            ):
+                try:
+                    getattr(ax, axis_name).pane.set_facecolor(rgba)
+                except Exception:
+                    pass
 
         fig.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.05, wspace=0.06)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
-        return buf.getvalue(), scale_factor
+        return buf.getvalue(), scale_factor, None
     except Exception:
-        return None, scale_factor
+        return None, scale_factor, traceback.format_exc()
     finally:
         if fig is not None:
             plt.close(fig)
+
+
+def build_plotly_3d_figure(
+    result_3d: dict[str, Any],
+    combo_id: str,
+    scale_factor: float,
+) -> Any:
+    """마우스 회전·확대 가능한 Plotly 3D 인터랙티브 변형도 및 반력 벡터 뷰어를 생성합니다."""
+    if not PLOTLY_AVAILABLE or go is None:
+        return None
+
+    node_coords: dict[str, tuple[float, float, float]] = result_3d["node_coords"]
+    member_meta: dict[str, dict[str, Any]] = result_3d["member_meta"]
+    support_nodes: list[str] = result_3d["support_nodes"]
+    res = result_3d["combo_results"][combo_id]
+    disp_map: dict[str, tuple[float, float, float]] = res["disp_by_node"]
+    rxn_map: dict[str, tuple[float, float, float]] = res["rxn_by_node"]
+    brace_ax_map: dict[str, float] = res["brace_axial_map"]
+
+    def _orig_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        return (x, z, y)
+
+    def _def_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
+        return (x + dx * scale_factor, z + dz * scale_factor, y + dy * scale_factor)
+
+    def _flatten_segs(
+        segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+    ) -> tuple[list[float | None], list[float | None], list[float | None]]:
+        xs: list[float | None] = []
+        ys: list[float | None] = []
+        zs: list[float | None] = []
+        for p0, p1 in segs:
+            xs.extend([p0[0], p1[0], None])
+            ys.extend([p0[1], p1[1], None])
+            zs.extend([p0[2], p1[2], None])
+        return xs, ys, zs
+
+    orig_frame: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_col: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_raf: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_tie: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_bt: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_bc: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+    for m_name, meta in member_meta.items():
+        p0, p1 = _orig_pt(meta["i"]), _orig_pt(meta["j"])
+        q0, q1 = _def_pt(meta["i"]), _def_pt(meta["j"])
+        cat = meta["category"]
+        if cat.startswith("brace_"):
+            if brace_ax_map.get(m_name, 0.0) >= 0.0:
+                def_bt.append((q0, q1))
+            else:
+                def_bc.append((q0, q1))
+        else:
+            orig_frame.append((p0, p1))
+            if cat == "column":
+                def_col.append((q0, q1))
+            elif cat == "rafter":
+                def_raf.append((q0, q1))
+            else:
+                def_tie.append((q0, q1))
+
+    fig = go.Figure()
+
+    def _add_trace_segs(
+        segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+        name: str,
+        color: str,
+        width: float,
+        dash: str = "solid",
+        opacity: float = 0.95,
+    ) -> None:
+        if not segs:
+            return
+        xs, ys, zs = _flatten_segs(segs)
+        fig.add_trace(
+            go.Scatter3d(
+                x=xs,
+                y=ys,
+                z=zs,
+                mode="lines",
+                name=name,
+                line=dict(color=color, width=width, dash=dash),
+                opacity=opacity,
+                hoverinfo="skip",
+            )
+        )
+
+    _add_trace_segs(orig_frame, "원형 프레임 (Undeflected)", "#94a3b8", 2.0, dash="dash", opacity=0.65)
+    _add_trace_segs(def_tie, "장변 타이빔/퍼린", "#64748b", 3.0)
+    _add_trace_segs(def_col, "변형 기둥", "#0f172a", 4.5)
+    _add_trace_segs(def_raf, "변형 래프터", "#1d4ed8", 4.5)
+    _add_trace_segs(def_bt, "X-가새 인장 (+)", "#059669", 3.2)
+    _add_trace_segs(def_bc, "X-가새 압축 (-)", "#d97706", 3.2)
+
+    # 지점 마커 + 반력 툴팁
+    sup_x, sup_y, sup_z, sup_text = [], [], [], []
+    rxn_comp_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    rxn_uplift_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    rxn_horiz_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+    pts_z_all = [c[1] for c in node_coords.values()]
+    z_height = max((max(pts_z_all) - min(pts_z_all)) if pts_z_all else 4.0, 1.0)
+    max_rxn_mag = max(
+        (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
+        default=1.0,
+    )
+    arrow_unit = max(z_height * 0.38, 1.2) / max(max_rxn_mag, 1e-6)
+
+    for n_name in support_nodes:
+        px, py_p, pz_p = _orig_pt(n_name)
+        fx, fy, fz = rxn_map[n_name]
+        sup_x.append(px)
+        sup_y.append(py_p)
+        sup_z.append(pz_p)
+        sup_text.append(
+            f"<b>{n_name}</b><br>Ry={fy:.2f} kN<br>Rx={fx:.2f} kN<br>Rz={fz:.2f} kN"
+        )
+        if abs(fy) > 0.05:
+            v_len = fy * arrow_unit
+            seg = ((px, py_p, pz_p - v_len), (px, py_p, pz_p))
+            if fy < 0:
+                rxn_uplift_segs.append(seg)
+            else:
+                rxn_comp_segs.append(seg)
+        if math.hypot(fx, fz) > 0.05:
+            rxn_horiz_segs.append(((px, py_p, pz_p), (px + fx * arrow_unit, py_p + fz * arrow_unit, pz_p)))
+
+    _add_trace_segs(rxn_comp_segs, "수직 반력 Ry (+)", "#0284c7", 5.0)
+    _add_trace_segs(rxn_uplift_segs, "양압 인발 Ry (-)", "#dc2626", 5.0)
+    _add_trace_segs(rxn_horiz_segs, "수평 반력 Rx/Rz", "#7c3aed", 4.0)
+
+    fig.add_trace(
+        go.Scatter3d(
+            x=sup_x,
+            y=sup_y,
+            z=sup_z,
+            mode="markers",
+            name="지점 (Supports)",
+            marker=dict(size=5, color="#dc2626", symbol="diamond"),
+            text=sup_text,
+            hovertemplate="%{text}<extra></extra>",
+        )
+    )
+
+    # 주요 처마·마루 절점 변위 툴팁
+    def_node_x, def_node_y, def_node_z, def_node_text = [], [], [], []
+    for n_name in result_3d["eave_nodes"] + result_3d["ridge_nodes"]:
+        qx, qy, qz = _def_pt(n_name)
+        dx, dy, dz = disp_map[n_name]
+        def_node_x.append(qx)
+        def_node_y.append(qy)
+        def_node_z.append(qz)
+        def_node_text.append(
+            f"<b>{n_name}</b><br>dx={dx*1000:.2f} mm<br>dy={dy*1000:.2f} mm<br>dz={dz*1000:.2f} mm"
+        )
+    fig.add_trace(
+        go.Scatter3d(
+            x=def_node_x,
+            y=def_node_y,
+            z=def_node_z,
+            mode="markers",
+            name="처마·마루 절점",
+            marker=dict(size=3.2, color="#1d4ed8"),
+            text=def_node_text,
+            hovertemplate="%{text}<extra></extra>",
+        )
+    )
+
+    fig.update_layout(
+        title=dict(
+            text=f"PyNite 3D 인터랙티브 변형도 · 반력도 ({combo_id}, ×{scale_factor:.1f})",
+            font=dict(size=14, color="#0f172a"),
+        ),
+        height=560,
+        margin=dict(l=0, r=0, t=42, b=0),
+        paper_bgcolor="white",
+        legend=dict(orientation="h", yanchor="bottom", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+        scene=dict(
+            xaxis=dict(title="Span X (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
+            yaxis=dict(title="Bay Z (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
+            zaxis=dict(title="Height Y (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            aspectmode="data",
+            camera=dict(eye=dict(x=1.45, y=-1.55, z=0.85)),
+        ),
+    )
+    return fig
+
 
 
 # ---------------------------------------------------------------------------
@@ -2183,7 +2482,7 @@ with ctrl4:
         else float(st.number_input("수동 배율", min_value=1.0, max_value=500.0, value=40.0, step=5.0))
     )
 
-diagram_png_bytes, applied_scale = build_3d_diagram_png_bytes(
+diagram_png_bytes, applied_scale, diagram_err_tb = build_3d_diagram_png_bytes(
     result_3d=result_main,
     combo_id=selected_combo,
     elev=view_elev,
@@ -2201,10 +2500,36 @@ with st.container(border=True):
         f"δv `{sel_res['roof_dv_mm']:.2f} mm` · δx `{sel_res['eave_dx_mm']:.2f} mm` · "
         f"가새 인장 `{sel_res['brace_tension_max_kn']:.2f} kN` / 압축 `{sel_res['brace_compression_max_kn']:.2f} kN`"
     )
-    if diagram_png_bytes is not None:
-        st.image(diagram_png_bytes, use_container_width=True)
+
+    if diagram_err_tb:
+        st.error("Matplotlib 3D 변형도/반력도 PNG 생성 중 오류가 발생했습니다. 아래 오류 내역을 확인해 주세요.")
+        st.code(diagram_err_tb, language="text")
+
+    if PLOTLY_AVAILABLE:
+        tab_png, tab_plotly = st.tabs(
+            ["2-패널 정적 PNG (Matplotlib · 다운로드 기준)", "인터랙티브 3D 뷰어 (Plotly · 회전/확대)"]
+        )
+        with tab_png:
+            if diagram_png_bytes is not None:
+                st.image(diagram_png_bytes, use_container_width=True)
+            else:
+                st.warning("PNG 이미지가 생성되지 않았습니다. 우측 '인터랙티브 3D 뷰어 (Plotly)' 탭에서 3D 형상을 확인해 주세요.")
+        with tab_plotly:
+            try:
+                plotly_fig = build_plotly_3d_figure(result_main, selected_combo, applied_scale)
+                if plotly_fig is not None:
+                    st.plotly_chart(plotly_fig, use_container_width=True)
+            except Exception:
+                st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
+                st.code(traceback.format_exc(), language="text")
     else:
-        st.warning("3D 변형도/반력도 PNG를 생성하지 못했습니다.")
+        if diagram_png_bytes is not None:
+            st.image(diagram_png_bytes, use_container_width=True)
+        elif not diagram_err_tb:
+            st.warning("3D 변형도/반력도 PNG를 생성하지 못했습니다.")
+        st.caption(
+            "참고: `requirements.txt`에 `plotly>=5.20.0`을 추가하면 마우스 회전·확대가 가능한 인터랙티브 3D 뷰어 탭이 자동으로 활성화됩니다."
+        )
 
 st.write("")
 
