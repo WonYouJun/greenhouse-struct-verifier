@@ -4,6 +4,7 @@ import html
 import io
 import json
 import math
+import os
 from typing import Any
 
 import matplotlib
@@ -13,6 +14,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 from anastruct import SystemElements
+from PIL import Image, ImageDraw, ImageFont
 
 st.set_page_config(
     page_title="온실 1D 구조해석 교차 검증기",
@@ -33,6 +35,14 @@ LOAD_COMBOS: list[tuple[str, str, tuple[float, float, float, float, float]]] = [
     ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6W", (1.0, 1.0, 0.0, 1.0, 0.6)),
 ]
 COMBO_FORMULA_MAP = {cid: cname for cid, cname, _ in LOAD_COMBOS}
+COMBO_PNG_FORMULA_MAP = {
+    "LC1": "1.4D",
+    "LC2": "1.2D + 1.6(Lc+Lm) + 0.5S",
+    "LC3": "1.2D + 1.6S + 1.0Lc",
+    "LC4": "1.2D + 1.3W + 1.0Lc + 0.5S",
+    "LC5": "0.9D + 1.3W (Uplift/Overturning)",
+    "SLS": "1.0D + 1.0Lc + 1.0S + 0.6W",
+}
 DEFAULT_ERROR_THRESHOLD_PCT = 5.0
 
 
@@ -801,13 +811,169 @@ def get_cached_2x2_png(
     return build_2x2_png_bytes(_ss, combo_id, stats, dpi=150)
 
 
+def _load_pil_font(size: int, bold: bool = False) -> Any:
+    """Matplotlib 내장 DejaVuSans 폰트를 우선 로드해 Linux 환경에서도 선명한 라벨을 렌더링합니다."""
+    font_name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    candidates = [
+        os.path.join(matplotlib.get_data_path(), "fonts", "ttf", font_name),
+        font_name,
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def build_combined_combo_png_bytes(
+    file_hash: str,
+    selected_combos: list[str],
+    solved_systems: dict[str, SystemElements],
+    combo_stats: dict[str, dict[str, float]],
+) -> bytes | None:
+    """선택된 하중 조합들의 2×2 다이어그램 PNG를 PIL.Image로 단일 통합 PNG로 합성합니다."""
+    valid_combos = [cid for cid in selected_combos if cid in solved_systems]
+    if not valid_combos:
+        return None
+
+    # 1개 선택: 기존 2×2 단일 PNG 그대로 반환
+    if len(valid_combos) == 1:
+        cid = valid_combos[0]
+        return get_cached_2x2_png(file_hash, cid, solved_systems[cid], combo_stats[cid])
+
+    cell_payloads: list[tuple[str, bytes]] = []
+    for cid in valid_combos:
+        png_data = get_cached_2x2_png(file_hash, cid, solved_systems[cid], combo_stats[cid])
+        if png_data is not None:
+            cell_payloads.append((cid, png_data))
+
+    if not cell_payloads:
+        return None
+    if len(cell_payloads) == 1:
+        return cell_payloads[0][1]
+
+    n_cells = len(cell_payloads)
+    # 2개: 1행 2열, 3~4개: 2×2 그리드, 5개 이상: 2열 N행 그리드
+    cols = 2
+    rows = math.ceil(n_cells / cols)
+
+    opened_images: list[tuple[str, Image.Image]] = []
+    canvas: Image.Image | None = None
+    try:
+        resample_filter = getattr(Image, "Resampling", Image).LANCZOS
+        for cid, png_data in cell_payloads:
+            with io.BytesIO(png_data) as buf:
+                img = Image.open(buf).convert("RGB")
+                opened_images.append((cid, img))
+
+        # 셀 가로·세로 크기를 통일해 비율 왜곡 없이 깔끔한 격자 구성
+        target_cell_w = min(max(im.width for _, im in opened_images), 1600)
+        scaled_cells: list[tuple[str, Image.Image]] = []
+        max_cell_h = 0
+        for cid, im in opened_images:
+            if im.width != target_cell_w:
+                new_h = max(1, int(round(im.height * (target_cell_w / im.width))))
+                resized = im.resize((target_cell_w, new_h), resample_filter)
+                im.close()
+                im = resized
+            max_cell_h = max(max_cell_h, im.height)
+            scaled_cells.append((cid, im))
+        opened_images = scaled_cells
+
+        outer_pad = 36
+        gap_x = 28
+        gap_y = 28
+        cell_header_h = 54
+        cell_inner_pad = 12
+        top_banner_h = 64
+
+        box_w = target_cell_w + cell_inner_pad * 2
+        box_h = cell_header_h + max_cell_h + cell_inner_pad * 2
+
+        canvas_w = outer_pad * 2 + cols * box_w + (cols - 1) * gap_x
+        canvas_h = top_banner_h + outer_pad * 2 + rows * box_h + (rows - 1) * gap_y
+
+        canvas = Image.new("RGB", (canvas_w, canvas_h), "#FFFFFF")
+        draw = ImageDraw.Draw(canvas)
+
+        banner_font = _load_pil_font(26, bold=True)
+        cell_font = _load_pil_font(20, bold=True)
+        sub_font = _load_pil_font(17, bold=False)
+
+        combo_summary = ", ".join(cid for cid, _ in opened_images)
+        draw.text(
+            (outer_pad, 24),
+            f"Greenhouse 1D Structural Multi-Combo Diagrams ({combo_summary})",
+            fill="#0F172A",
+            font=banner_font,
+        )
+
+        for idx, (cid, im) in enumerate(opened_images):
+            r = idx // cols
+            c = idx % cols
+            x0 = outer_pad + c * (box_w + gap_x)
+            y0 = top_banner_h + outer_pad + r * (box_h + gap_y)
+            x1 = x0 + box_w
+            y1 = y0 + box_h
+
+            # 셀 카드 배경·헤더·테두리
+            draw.rectangle([x0, y0, x1, y1], fill="#FFFFFF", outline="#CBD5E1", width=2)
+            draw.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + cell_header_h], fill="#F8FAFC")
+            draw.line([x0 + 1, y0 + cell_header_h, x1 - 1, y0 + cell_header_h], fill="#E2E8F0", width=2)
+
+            formula_text = COMBO_PNG_FORMULA_MAP.get(cid, COMBO_FORMULA_MAP.get(cid, ""))
+            draw.text((x0 + 16, y0 + 14), f"{cid}", fill="#0F172A", font=cell_font)
+            draw.text((x0 + 82, y0 + 16), f"|  {formula_text}", fill="#475569", font=sub_font)
+
+            # 다이어그램 이미지 중앙 배치
+            paste_x = x0 + cell_inner_pad + (target_cell_w - im.width) // 2
+            paste_y = y0 + cell_header_h + cell_inner_pad + (max_cell_h - im.height) // 2
+            canvas.paste(im, (paste_x, paste_y))
+
+        out_buf = io.BytesIO()
+        canvas.save(out_buf, format="PNG", optimize=True)
+        return out_buf.getvalue()
+    except Exception:
+        return None
+    finally:
+        for _, im in opened_images:
+            try:
+                im.close()
+            except Exception:
+                pass
+        if canvas is not None:
+            try:
+                canvas.close()
+            except Exception:
+                pass
+
+
+@st.cache_data(show_spinner=False)
+def get_cached_combined_png(
+    file_hash: str,
+    selected_combos_key: tuple[str, ...],
+    _solved_systems: dict[str, SystemElements],
+    combo_stats: dict[str, dict[str, float]],
+) -> bytes | None:
+    """동일 모델·다중 조합 선택에 대한 통합 PNG 바이트를 캐시합니다."""
+    return build_combined_combo_png_bytes(
+        file_hash=file_hash,
+        selected_combos=list(selected_combos_key),
+        solved_systems=_solved_systems,
+        combo_stats=combo_stats,
+    )
+
+
 def build_verification_bundle_bytes(
     df: pd.DataFrame,
     combo_id: str,
+    selected_combos: list[str],
     tolerance_pct: float,
     diagram_png_bytes: bytes | None,
+    combined_diagram_png_bytes: bytes | None,
 ) -> bytes:
-    """greenhouse_feed_app9.html 연동용 통합 번들 JSON 바이트를 생성합니다."""
+    """greenhouse_feed_app10.html 연동용 통합 번들 JSON 바이트를 생성합니다."""
     export_df = df.copy()
     export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
     clean_rows = [
@@ -817,11 +983,17 @@ def build_verification_bundle_bytes(
     bundle = {
         "schema": "struct_verification_bundle_v1",
         "combo_id": combo_id,
+        "selected_combos": list(selected_combos),
         "tolerance_pct": float(tolerance_pct),
         "rows": clean_rows,
         "diagram_png_base64": (
             base64.b64encode(diagram_png_bytes).decode("ascii")
             if diagram_png_bytes is not None
+            else None
+        ),
+        "combined_diagram_png_base64": (
+            base64.b64encode(combined_diagram_png_bytes).decode("ascii")
+            if combined_diagram_png_bytes is not None
             else None
         ),
     }
@@ -1027,11 +1199,24 @@ st.dataframe(
     hide_index=True,
 )
 
-# 오차 기준 초과 점검 안내
+# 오차 기준 초과 및 NG 조합 점검 안내
 exceeded_messages: list[str] = []
+exceeded_combo_ids: list[str] = []
 has_js_comparison = df["M 오차(%)"].notna().any() or df["V 오차(%)"].notna().any()
 
+ng_combo_ids_from_json = {
+    str(r.get("id"))
+    for r in data.get("results_by_combo", [])
+    if isinstance(r, dict)
+    and (
+        str(r.get("status", "")).upper() == "NG"
+        or str(r.get("judge", "")).upper() == "NG"
+        or r.get("ok") is False
+    )
+}
+
 for _, row in df.iterrows():
+    raw_cid = str(row["조합"]).replace(" (ULS)", "")
     m_err = row["M 오차(%)"]
     v_err = row["V 오차(%)"]
     issues: list[str] = []
@@ -1041,6 +1226,14 @@ for _, row in df.iterrows():
         issues.append(f"V 오차 {float(v_err):.2f}%")
     if issues:
         exceeded_messages.append(f"**{row['조합']}** ({', '.join(issues)})")
+        if raw_cid in combo_ids and raw_cid not in exceeded_combo_ids:
+            exceeded_combo_ids.append(raw_cid)
+
+default_multi_combos = [
+    cid for cid in combo_ids if cid in exceeded_combo_ids or cid in ng_combo_ids_from_json
+]
+if not default_multi_combos:
+    default_multi_combos = [selected_cid]
 
 if exceeded_messages:
     st.warning(
@@ -1058,7 +1251,54 @@ elif has_js_comparison:
 else:
     st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
 
-# 다운로드 영역 (3열: CSV / 2×2 PNG / 통합 번들 JSON)
+# 다중 하중 조합 통합 PNG 선택 UI (NG/오차 초과 조합 자동 기본 선택)
+multi_sync_key = (file_hash, round(float(error_threshold), 2))
+if st.session_state.get("multi_sync_key") != multi_sync_key:
+    st.session_state["multi_sync_key"] = multi_sync_key
+    st.session_state["multi_selected_combos"] = default_multi_combos
+
+with st.container(border=True):
+    ms_col, multi_dl_col = st.columns([3.4, 1.4], vertical_alignment="bottom")
+    with ms_col:
+        multi_selected_combos = st.multiselect(
+            "다중 조합 통합 PNG 내보내기 대상 선택 (2개 이상 비교 가능)",
+            options=combo_ids,
+            key="multi_selected_combos",
+            format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
+            + (" [오차 초과]" if cid in exceeded_combo_ids else "")
+            + (" [NG]" if cid in ng_combo_ids_from_json else ""),
+        )
+
+    combined_png_bytes = (
+        get_cached_combined_png(
+            file_hash,
+            tuple(multi_selected_combos),
+            solved_systems,
+            combo_stats,
+        )
+        if multi_selected_combos
+        else None
+    )
+
+    with multi_dl_col:
+        multi_btn_label = (
+            f"통합 PNG 다운로드 ({len(multi_selected_combos)}개 조합)"
+            if multi_selected_combos
+            else "통합 PNG 다운로드 (조합 선택)"
+        )
+        st.download_button(
+            label=multi_btn_label,
+            data=combined_png_bytes or b"",
+            file_name="anastruct_diagrams_multi.png",
+            mime="image/png",
+            disabled=combined_png_bytes is None,
+            use_container_width=True,
+        )
+
+    if not multi_selected_combos:
+        st.caption("통합 PNG를 생성하려면 비교할 하중 조합을 1개 이상 선택해 주세요.")
+
+# 기존 다운로드 영역 (3열: CSV / 단일 2×2 PNG / 통합 번들 JSON)
 csv_df = df.copy()
 csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
 csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
@@ -1072,8 +1312,10 @@ png_bytes = get_cached_2x2_png(
 bundle_bytes = build_verification_bundle_bytes(
     df=df,
     combo_id=selected_cid,
+    selected_combos=multi_selected_combos,
     tolerance_pct=error_threshold,
     diagram_png_bytes=png_bytes,
+    combined_diagram_png_bytes=combined_png_bytes,
 )
 
 dl_csv_col, dl_png_col, dl_bundle_col = st.columns(3)

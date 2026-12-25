@@ -1,4 +1,4 @@
-import { type ChangeEvent, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, FileJson, Upload } from 'lucide-react';
 import appPySource from '../app.py?raw';
 import { DeployCodePanel, downloadTextFile } from './components/DeployCodePanel';
@@ -27,6 +27,9 @@ export default function App() {
   const [selectedComboId, setSelectedComboId] = useState<string>(
     SAMPLE_STRUCT_JSON.governing?.uls_combo_id ?? 'LC3',
   );
+  const [multiSelectedCombos, setMultiSelectedCombos] = useState<string[]>([
+    SAMPLE_STRUCT_JSON.governing?.uls_combo_id ?? 'LC3',
+  ]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const diagramGridRef = useRef<HTMLDivElement | null>(null);
 
@@ -90,6 +93,21 @@ export default function App() {
         (r.vErrPct !== null && r.vErrPct > errorThreshold),
     );
   }, [rows, errorThreshold]);
+
+  useEffect(() => {
+    const exceededIds = exceededCombos.map((c) => c.comboId);
+    if (exceededIds.length > 0) {
+      setMultiSelectedCombos(exceededIds);
+    } else {
+      setMultiSelectedCombos([selectedComboId]);
+    }
+  }, [structData, errorThreshold, exceededCombos, selectedComboId]);
+
+  const toggleMultiCombo = (cid: string) => {
+    setMultiSelectedCombos((prev) =>
+      prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],
+    );
+  };
 
   const hasJsComparison = rows.some((r) => r.mErrPct !== null || r.vErrPct !== null);
 
@@ -217,12 +235,109 @@ export default function App() {
     document.body.removeChild(a);
   };
 
+  const buildCombinedMultiPngDataUrl = async (combos: string[]): Promise<string | null> => {
+    if (combos.length === 0) return null;
+    if (combos.length === 1 && combos[0] === selectedComboId) {
+      return build2x2PngDataUrl();
+    }
+    const baseDataUrl = await build2x2PngDataUrl();
+    if (!baseDataUrl) return null;
+
+    const cols = 2;
+    const gridRows = Math.ceil(combos.length / cols);
+    const cellW = 720;
+    const cellH = 420;
+    const headerH = 44;
+    const topBannerH = 56;
+    const pad = 28;
+    const gap = 24;
+
+    const canvasW = pad * 2 + cols * cellW + (cols - 1) * gap;
+    const canvasH = topBannerH + pad * 2 + gridRows * (cellH + headerH) + (gridRows - 1) * gap;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 20px "IBM Plex Sans KR", sans-serif';
+    ctx.fillText(
+      `Greenhouse 1D Structural Multi-Combo Diagrams (${combos.join(', ')})`,
+      pad,
+      36,
+    );
+
+    const previewImg = await new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = baseDataUrl;
+    });
+
+    combos.forEach((cid, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const x = pad + c * (cellW + gap);
+      const y = topBannerH + pad + r * (cellH + headerH + gap);
+      const comboDef = LOAD_COMBOS.find((item) => item.id === cid);
+      const sol = solved.result?.solutions[cid];
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(x, y, cellW, cellH + headerH);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(x, y, cellW, headerH);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x, y, cellW, cellH + headerH);
+      ctx.beginPath();
+      ctx.moveTo(x, y + headerH);
+      ctx.lineTo(x + cellW, y + headerH);
+      ctx.stroke();
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 16px "IBM Plex Mono", monospace';
+      ctx.fillText(`${cid}  |  ${comboDef?.formula ?? ''}`, x + 14, y + 28);
+
+      if (cid === selectedComboId && previewImg) {
+        ctx.drawImage(previewImg, x + 8, y + headerH + 8, cellW - 16, cellH - 16);
+      } else if (sol) {
+        ctx.fillStyle = '#475569';
+        ctx.font = '14px "IBM Plex Mono", monospace';
+        ctx.fillText(`Ry max: ${sol.maxRy.toFixed(2)} kN   Rx max: ${sol.maxRx.toFixed(2)} kN`, x + 20, y + headerH + 46);
+        ctx.fillText(`Mmax:   ${sol.maxM.toFixed(2)} kN·m   Vmax:   ${sol.maxV.toFixed(2)} kN`, x + 20, y + headerH + 74);
+        ctx.fillText(`δmax:   ${sol.maxDispMm.toFixed(2)} mm`, x + 20, y + headerH + 102);
+      }
+    });
+
+    return canvas.toDataURL('image/png');
+  };
+
+  const handleDownloadMultiPng = async () => {
+    const dataUrl = await buildCombinedMultiPngDataUrl(multiSelectedCombos);
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'anastruct_diagrams_multi.png';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const handleDownloadBundle = async () => {
     const dataUrl = await build2x2PngDataUrl();
     const base64Png = dataUrl ? dataUrl.replace(/^data:image\/png;base64,/, '') : null;
+    const multiDataUrl = await buildCombinedMultiPngDataUrl(multiSelectedCombos);
+    const combinedBase64Png = multiDataUrl
+      ? multiDataUrl.replace(/^data:image\/png;base64,/, '')
+      : null;
     const bundle = {
       schema: 'struct_verification_bundle_v1',
       combo_id: selectedComboId,
+      selected_combos: multiSelectedCombos,
       tolerance_pct: errorThreshold,
       rows: rows.map((r) => ({
         조합: r.comboId,
@@ -239,6 +354,7 @@ export default function App() {
         'V 오차(%)': r.vErrPct,
       })),
       diagram_png_base64: base64Png,
+      combined_diagram_png_base64: combinedBase64Png,
     };
     downloadTextFile(
       'struct_verification_bundle.json',
@@ -579,6 +695,43 @@ export default function App() {
                       JSON에 JS 비교 결과(results_by_combo)가 없어 재계산 결과만 표시합니다.
                     </p>
                   )}
+                </div>
+
+                {/* Multi-combo PNG selector card */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-slate-700">
+                      다중 조합 통합 PNG 내보내기 대상 선택 (2개 이상 비교 가능)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {LOAD_COMBOS.map((c) => {
+                        const active = multiSelectedCombos.includes(c.id);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => toggleMultiCombo(c.id)}
+                            className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {c.id}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={multiSelectedCombos.length === 0}
+                    onClick={() => void handleDownloadMultiPng()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    통합 PNG 다운로드 ({multiSelectedCombos.length}개 조합)
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
