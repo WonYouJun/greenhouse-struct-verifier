@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import html
 import importlib
 import io
@@ -3676,9 +3677,106 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     )
 
 
+def _resolve_admin_password() -> tuple[str | None, str]:
+    """
+    Streamlit Secrets(`APP_PASSWORD`)를 우선 조회하고,
+    로컬 테스트 환경에서는 환경변수 `APP_PASSWORD`를 Fallback으로 반환합니다.
+    """
+    try:
+        secret_pw = st.secrets.get("APP_PASSWORD")
+        if secret_pw is not None and str(secret_pw).strip():
+            return str(secret_pw), "secrets"
+    except Exception:
+        pass
+
+    env_pw = os.environ.get("APP_PASSWORD")
+    if env_pw is not None and str(env_pw).strip():
+        return str(env_pw), "env"
+
+    return None, "missing"
+
+
+def require_admin_login() -> None:
+    """
+    관리자 전용 로그인 게이트.
+    미인증 상태에서는 비밀번호 입력과 로그인 버튼만 표시하고 st.stop()으로
+    하단 해석 UI·사이드바·다운로드 기능을 완전히 차단합니다.
+    """
+    if st.session_state.get("authenticated", False):
+        return
+
+    inject_workbench_theme()
+    expected_pw, _source = _resolve_admin_password()
+
+    st.write("")
+    st.write("")
+    _left, center_col, _right = st.columns([1.2, 1.8, 1.2])
+    with center_col:
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div style="font-size:1.12rem;font-weight:700;color:#0f172a;margin-bottom:0.25rem;">
+                    관리자 전용 로그인
+                </div>
+                <div style="font-size:0.8rem;color:#64748b;margin-bottom:0.9rem;">
+                    온실 1D / 3D 구조해석 교차 검증기 접근을 위해 관리자 비밀번호를 입력해 주세요.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            if expected_pw is None:
+                st.warning(
+                    "관리자 비밀번호(`APP_PASSWORD`)가 설정되어 있지 않습니다.\n\n"
+                    "- **Streamlit Cloud**: 앱 Settings → Secrets에 `APP_PASSWORD = \"비밀번호\"`를 등록해 주세요.\n"
+                    "- **로컬 실행**: `.streamlit/secrets.toml`에 `APP_PASSWORD`를 설정하거나 "
+                    "환경변수 `APP_PASSWORD`를 지정한 뒤 다시 실행해 주세요."
+                )
+                st.stop()
+
+            with st.form("admin_login_form", clear_on_submit=False):
+                entered_pw = st.text_input(
+                    "관리자 비밀번호",
+                    type="password",
+                    placeholder="비밀번호를 입력하세요",
+                    key="admin_login_password_input",
+                )
+                submitted = st.form_submit_button(
+                    "로그인",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if submitted:
+                if hmac.compare_digest(
+                    entered_pw.encode("utf-8"),
+                    expected_pw.encode("utf-8"),
+                ):
+                    st.session_state["authenticated"] = True
+                    st.session_state.pop("admin_login_password_input", None)
+                    st.rerun()
+                else:
+                    st.error("비밀번호가 올바르지 않습니다. 다시 확인해 주세요.")
+
+    st.stop()
+
+
+def render_sidebar_logout() -> None:
+    """로그인 완료 후 좌측 사이드바 상단에 관리자 로그아웃 버튼을 표시합니다."""
+    with st.sidebar:
+        st.caption("관리자 인증됨")
+        if st.button("로그아웃", key="btn_admin_logout", use_container_width=True):
+            st.session_state["authenticated"] = False
+            st.session_state.pop("admin_login_password_input", None)
+            st.rerun()
+        st.divider()
+
+
 def run_unified_app() -> None:
     """1D(anastruct) / 3D(PyNiteFEA) 통합 교차 검증기 메인 진입점(app.py)입니다."""
+    require_admin_login()
     inject_workbench_theme()
+    render_sidebar_logout()
 
     mode_1d = "1D 평면 골조 검증 (anastruct)"
     mode_3d = "3D 입체 프레임 검증 (PyNiteFEA 3D)"
@@ -3739,8 +3837,11 @@ def run_unified_app() -> None:
 
 
 if __name__ == "__main__":
+    _is_authenticated = bool(st.session_state.get("authenticated", False))
     st.set_page_config(
         page_title="온실 1D / 3D 구조해석 교차 검증기",
         layout="wide",
+        initial_sidebar_state="expanded" if _is_authenticated else "collapsed",
     )
+    require_admin_login()
     run_unified_app()
