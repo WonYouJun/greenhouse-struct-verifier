@@ -56,8 +56,11 @@ export function DeployCodePanel() {
             Streamlit Cloud 배포 파일 (1D anastruct / 3D PyNiteFEA)
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            1D 검증용 <code className="font-mono text-slate-800">app.py</code> 또는 3D 입체 프레임 검증용{' '}
-            <code className="font-mono text-slate-800">app_pynite_3d.py</code>를 GitHub 저장소 루트에 커밋해 배포하세요.
+            <code className="font-mono text-slate-800">app.py</code>,{' '}
+            <code className="font-mono text-slate-800">app_pynite_3d.py</code>,{' '}
+            <code className="font-mono text-slate-800">requirements.txt</code> 3개 파일을 함께 저장소 루트에
+            커밋하면, Streamlit Cloud 기본 진입점(<code className="font-mono text-slate-800">app.py</code>) 상단에서
+            1D(anastruct) / 3D(PyNiteFEA) 모드를 바로 전환해 실행할 수 있습니다.
           </p>
         </div>
 

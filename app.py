@@ -1,10 +1,12 @@
 import base64
 import hashlib
 import html
+import importlib
 import io
 import json
 import math
 import os
+import traceback
 from typing import Any
 
 import matplotlib
@@ -13,11 +15,17 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
-from anastruct import SystemElements
 from PIL import Image, ImageDraw, ImageFont
 
+ANASTRUCT_IMPORT_ERROR: str | None = None
+try:
+    from anastruct import SystemElements
+except ImportError as exc:
+    SystemElements = None
+    ANASTRUCT_IMPORT_ERROR = str(exc)
+
 st.set_page_config(
-    page_title="온실 1D 구조해석 교차 검증기",
+    page_title="온실 1D / 3D 구조해석 교차 검증기",
     layout="wide",
 )
 
@@ -1001,9 +1009,74 @@ def build_verification_bundle_bytes(
 
 
 # ---------------------------------------------------------------------------
-# 테마 및 상단 바
+# 테마 및 1D / 3D 해석 모드 전환기
 # ---------------------------------------------------------------------------
 inject_preview_theme()
+
+MODE_1D = "1D 평면 골조 검증 (anastruct)"
+MODE_3D = "3D 입체 프레임 검증 (PyNiteFEA 3D)"
+_PYNITE_3D_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_pynite_3d.py")
+_HAS_PYNITE_3D_FILE = os.path.isfile(_PYNITE_3D_FILE)
+
+_q_mode = ""
+try:
+    _raw_mode = st.query_params.get("mode", "")
+    _q_mode = str(_raw_mode[0] if isinstance(_raw_mode, list) else _raw_mode).strip().lower()
+except Exception:
+    _q_mode = ""
+
+if _q_mode == "1d":
+    _default_mode_idx = 0
+elif _q_mode == "3d":
+    _default_mode_idx = 1
+else:
+    _default_mode_idx = 1 if _HAS_PYNITE_3D_FILE else 0
+
+with st.container(border=True):
+    _m_col1, _m_col2 = st.columns([2.4, 2.6], vertical_alignment="center")
+    with _m_col1:
+        st.markdown(
+            '<div style="font-size:0.86rem;font-weight:700;color:#0f172a;">해석 엔진 모드 전환</div>'
+            '<div style="font-size:0.74rem;color:#64748b;">1D 평면 골조(anastruct)와 3D 입체 프레임(PyNiteFEA) 검증기를 전환합니다.</div>',
+            unsafe_allow_html=True,
+        )
+    with _m_col2:
+        selected_engine_mode = st.radio(
+            "해석 엔진 모드",
+            options=[MODE_1D, MODE_3D],
+            index=_default_mode_idx,
+            horizontal=True,
+            label_visibility="collapsed",
+            key="greenhouse_engine_mode_selector",
+        )
+
+if selected_engine_mode == MODE_3D:
+    if not _HAS_PYNITE_3D_FILE:
+        st.error(
+            "`app_pynite_3d.py` 파일을 찾을 수 없습니다.\n\n"
+            "GitHub 저장소 루트에 `app.py`, `app_pynite_3d.py`, `requirements.txt`를 함께 커밋한 뒤 재배포해 주세요."
+        )
+        st.stop()
+    try:
+        _mod_3d = importlib.import_module("app_pynite_3d")
+        if hasattr(_mod_3d, "run_pynite_3d_app"):
+            _mod_3d.run_pynite_3d_app(embedded=True)
+        else:
+            st.error(
+                "`app_pynite_3d.py`에 `run_pynite_3d_app()` 진입 함수가 없습니다. 최신 `app_pynite_3d.py`로 업데이트해 주세요."
+            )
+    except Exception:
+        st.error("3D 입체 프레임 검증기(`app_pynite_3d.py`) 실행 중 오류가 발생했습니다.")
+        st.code(traceback.format_exc(), language="text")
+    st.stop()
+
+if SystemElements is None:
+    st.error(
+        "1D 해석에 필요한 `anastruct` 라이브러리가 설치되어 있지 않습니다.\n\n"
+        f"- 오류 상세: `{ANASTRUCT_IMPORT_ERROR}`\n"
+        "- 해결 방법: `requirements.txt`에 `anastruct>=1.7.1`을 추가하거나 상단에서 **3D 입체 프레임 검증 (PyNiteFEA 3D)** 모드를 선택해 주세요."
+    )
+    st.stop()
 
 st.markdown(
     """
