@@ -3683,21 +3683,40 @@ def make_member_solid(FreeCAD: Any, Part: Any, p1: Any, p2: Any, sec_info: dict[
     if abs(u.dot(bay_axis)) < 0.96:
         # 횡방향 프레임 부재(기둥·래프터·트러스): 단면 높이 h를 프레임 평면 내에 정렬
         v = bay_axis.cross(u)
-        v.normalize()
-        w = u.cross(v)
-        w.normalize()
-    else:
-        # 장변 타이빔/퍼린(Z축 방향): 단면 높이 h를 수직 방향으로 정렬
-        v = up_axis.sub(u.multiply(u.dot(up_axis)))
+        if v.Length < 1e-6:
+            v = up_axis.cross(u)
         if v.Length < 1e-6:
             v = span_axis.cross(u)
-        v.normalize()
+        if v.Length < 1e-6:
+            v = FreeCAD.Vector(1.0, 0.0, 0.0)
+        else:
+            v.normalize()
         w = u.cross(v)
-        w.normalize()
+        if w.Length < 1e-6:
+            w = FreeCAD.Vector(0.0, 1.0, 0.0)
+        else:
+            w.normalize()
+    else:
+        # 장변 타이빔/퍼린(Z축 방향): 단면 높이 h를 수직 방향으로 정렬
+        # (주의: FreeCAD Vector.multiply()는 in-place 변경이므로 새 Vector로 투영 계산)
+        dot_up = u.dot(up_axis)
+        proj_up = FreeCAD.Vector(u.x * dot_up, u.y * dot_up, u.z * dot_up)
+        v = up_axis.sub(proj_up)
+        if v.Length < 1e-6:
+            v = span_axis.cross(u)
+        if v.Length < 1e-6:
+            v = FreeCAD.Vector(0.0, 1.0, 0.0)
+        else:
+            v.normalize()
+        w = u.cross(v)
+        if w.Length < 1e-6:
+            w = FreeCAD.Vector(1.0, 0.0, 0.0)
+        else:
+            w.normalize()
 
     def _rect_face(hh: float, bb: float) -> Any:
-        dh = v.multiply(hh / 2.0)
-        db = w.multiply(bb / 2.0)
+        dh = FreeCAD.Vector(v.x * (hh / 2.0), v.y * (hh / 2.0), v.z * (hh / 2.0))
+        db = FreeCAD.Vector(w.x * (bb / 2.0), w.y * (bb / 2.0), w.z * (bb / 2.0))
         c1 = p1.add(dh).add(db)
         c2 = p1.add(dh).sub(db)
         c3 = p1.sub(dh).sub(db)
@@ -3719,7 +3738,7 @@ def make_member_solid(FreeCAD: Any, Part: Any, p1: Any, p2: Any, sec_info: dict[
 
 def generate_freecad_model(
     cfg: dict[str, Any],
-    out_dir: str,
+    out_dir: str = r"C:\\temp_freecad",
     export_ifc: bool = False,
     z_up: bool = False,
 ) -> None:
@@ -3841,8 +3860,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--out-dir",
         dest="out_dir",
-        default=".",
-        help="greenhouse_frame.step / greenhouse_frame.dxf 저장 폴더 (기본값: 현재 폴더)",
+        default=r"C:\\temp_freecad",
+        help=r"greenhouse_frame.step / greenhouse_frame.dxf 저장 폴더 (기본값: C:\\temp_freecad)",
     )
     parser.add_argument(
         "--export-ifc",
