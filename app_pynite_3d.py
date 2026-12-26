@@ -26,6 +26,7 @@ import html
 import io
 import json
 import math
+import os
 import traceback
 from typing import Any
 
@@ -39,6 +40,16 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
 import pandas as pd
 import streamlit as st
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+
+    PIL_AVAILABLE = True
+except ImportError:
+    Image = None
+    ImageDraw = None
+    ImageFont = None
+    PIL_AVAILABLE = False
 
 PLOTLY_IMPORT_ERROR: str | None = None
 try:
@@ -1944,6 +1955,141 @@ def build_plotly_3d_figure(
 
 
 
+def _load_pil_font(size: int, bold: bool = False) -> Any:
+    """Matplotlib 내장 DejaVuSans 폰트를 우선 로드해 Linux 환경에서도 선명한 라벨을 렌더링합니다."""
+    if not PIL_AVAILABLE or ImageFont is None:
+        return None
+    font_name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    candidates = [
+        os.path.join(matplotlib.get_data_path(), "fonts", "ttf", font_name),
+        font_name,
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def build_combined_3d_png_bytes(
+    combo_png_items: list[tuple[str, bytes, float]],
+    result_3d: dict[str, Any],
+    cols: int = 2,
+) -> tuple[bytes | None, str | None]:
+    """
+    선택된 여러 하중 조합의 3D 변형도/반력도 PNG 바이트를 PIL.Image로
+    1열 또는 2열 N행 단일 격자 이미지(pynite_3d_diagrams_multi.png)로 합성합니다.
+    """
+    if not combo_png_items:
+        return None, None
+    if len(combo_png_items) == 1:
+        return combo_png_items[0][1], None
+    if not PIL_AVAILABLE or Image is None or ImageDraw is None:
+        return None, "Pillow(PIL) 패키지를 불러올 수 없어 통합 PNG를 생성할 수 없습니다."
+
+    n_items = len(combo_png_items)
+    grid_cols = 1 if cols <= 1 else min(2, n_items)
+    grid_rows = math.ceil(n_items / grid_cols)
+
+    opened_cells: list[tuple[str, float, Any]] = []
+    canvas = None
+    try:
+        resample_filter = getattr(Image, "Resampling", Image).LANCZOS
+        for cid, png_bytes, scale_val in combo_png_items:
+            with io.BytesIO(png_bytes) as buf:
+                im = Image.open(buf).convert("RGB")
+                opened_cells.append((cid, scale_val, im))
+
+        target_w = min(max(im.width for _, _, im in opened_cells), 1600)
+        scaled_cells: list[tuple[str, float, Any]] = []
+        max_h = 0
+        for cid, scale_val, im in opened_cells:
+            if im.width != target_w:
+                new_h = max(1, int(round(im.height * (target_w / im.width))))
+                resized = im.resize((target_w, new_h), resample_filter)
+                im.close()
+                im = resized
+            max_h = max(max_h, im.height)
+            scaled_cells.append((cid, scale_val, im))
+        opened_cells = scaled_cells
+
+        outer_pad = 36
+        gap_x = 28
+        gap_y = 28
+        top_banner_h = 66
+        cell_header_h = 62
+        cell_inner_pad = 12
+
+        box_w = target_w + cell_inner_pad * 2
+        box_h = cell_header_h + max_h + cell_inner_pad * 2
+        canvas_w = outer_pad * 2 + grid_cols * box_w + (grid_cols - 1) * gap_x
+        canvas_h = top_banner_h + outer_pad * 2 + grid_rows * box_h + (grid_rows - 1) * gap_y
+
+        canvas = Image.new("RGB", (canvas_w, canvas_h), "#FFFFFF")
+        draw = ImageDraw.Draw(canvas)
+
+        banner_font = _load_pil_font(26, bold=True)
+        cell_title_font = _load_pil_font(20, bold=True)
+        cell_sub_font = _load_pil_font(15, bold=False)
+
+        combo_list_str = ", ".join(cid for cid, _, _ in opened_cells)
+        draw.text(
+            (outer_pad, 24),
+            f"PyNite 3D Multi-Combo Diagrams ({combo_list_str})",
+            fill="#0F172A",
+            font=banner_font,
+        )
+
+        for idx, (cid, scale_val, im) in enumerate(opened_cells):
+            r = idx // grid_cols
+            c = idx % grid_cols
+            x0 = outer_pad + c * (box_w + gap_x)
+            y0 = top_banner_h + outer_pad + r * (box_h + gap_y)
+            x1 = x0 + box_w
+            y1 = y0 + box_h
+
+            draw.rectangle([x0, y0, x1, y1], fill="#FFFFFF", outline="#CBD5E1", width=2)
+            draw.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + cell_header_h], fill="#F8FAFC")
+            draw.line([x0 + 1, y0 + cell_header_h, x1 - 1, y0 + cell_header_h], fill="#E2E8F0", width=2)
+
+            res = result_3d["combo_results"][cid]
+            formula_ascii = COMBO_ASCII_MAP.get(cid, cid)
+            draw.text(
+                (x0 + 16, y0 + 8),
+                f"{cid}  |  {formula_ascii}  (x{scale_val:.1f})",
+                fill="#0F172A",
+                font=cell_title_font,
+            )
+            stats_line = (
+                f"Mmax {res['m_max_knm']:.2f} kNm | Vmax {res['v_max_kn']:.2f} kN | "
+                f"Ry_min {res['ry_min_kn']:.2f} kN | dv {res['roof_dv_mm']:.1f} mm | "
+                f"dx {res['eave_dx_mm']:.1f} mm | Brace T/C {res['brace_tension_max_kn']:.1f}/{res['brace_compression_max_kn']:.1f} kN"
+            )
+            draw.text((x0 + 16, y0 + 36), stats_line, fill="#475569", font=cell_sub_font)
+
+            paste_x = x0 + cell_inner_pad + (target_w - im.width) // 2
+            paste_y = y0 + cell_header_h + cell_inner_pad + (max_h - im.height) // 2
+            canvas.paste(im, (paste_x, paste_y))
+
+        out_buf = io.BytesIO()
+        canvas.save(out_buf, format="PNG", optimize=True)
+        return out_buf.getvalue(), None
+    except Exception:
+        return None, traceback.format_exc()
+    finally:
+        for _, _, im in opened_cells:
+            try:
+                im.close()
+            except Exception:
+                pass
+        if canvas is not None:
+            try:
+                canvas.close()
+            except Exception:
+                pass
+
+
 # ---------------------------------------------------------------------------
 # greenhouse_feed_app 역연동 출력 생성 (CSV / 번들 JSON)
 # ---------------------------------------------------------------------------
@@ -1974,8 +2120,10 @@ def build_bundle_json_bytes(
     cross_df: pd.DataFrame,
     full_3d_df: pd.DataFrame,
     combo_id: str,
+    selected_combos: list[str],
     tolerance_pct: float,
     diagram_png_bytes: bytes | None,
+    combined_diagram_png_bytes: bytes | None,
     pynite_3d_meta: dict[str, Any],
 ) -> bytes:
     """greenhouse_feed_app의 'Python 검증 번들/이미지 불러오기' 호환 번들 JSON을 생성합니다."""
@@ -1998,11 +2146,17 @@ def build_bundle_json_bytes(
         if diagram_png_bytes is not None
         else None
     )
+    b64_multi_png = (
+        base64.b64encode(combined_diagram_png_bytes).decode("ascii")
+        if combined_diagram_png_bytes is not None
+        else None
+    )
 
     bundle = {
         "schema": "struct_verification_bundle_v1",
         "solver": f"PyNiteFEA 3D ({PYNITE_IMPORT_NAME})",
         "combo_id": combo_id,
+        "selected_combos": list(selected_combos),
         "tolerance_pct": float(tolerance_pct),
         "pynite_3d_meta": pynite_3d_meta,
         "engine_note": ENGINE_NOTE,
@@ -2011,6 +2165,7 @@ def build_bundle_json_bytes(
         # greenhouse_feed_app 호환 키 (diagram_image & diagram_png_base64 동시 제공)
         "diagram_image": b64_png,
         "diagram_png_base64": b64_png,
+        "combined_diagram_png_base64": b64_multi_png,
     }
     return json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
@@ -2451,11 +2606,11 @@ if lc5_ry_min < -0.05:
 st.write("")
 
 # ---------------------------------------------------------------------------
-# 섹션 3: 3D 변형도 및 반력도 시각화 (Matplotlib 3D)
+# 섹션 3: 3D 변형도 및 반력도 다중 조합 비교 시각화 (Matplotlib 3D 그리드 + Plotly 3D)
 # ---------------------------------------------------------------------------
 st.markdown(
-    '<div class="section-heading">3. 3D 변형 형상 및 지점 반력 시각화</div>'
-    '<div class="section-sub">원형 프레임(회색 점선)과 변형된 3D 입체 형상(실선, 자동 확대 배율), 그리고 지배 조합의 3D 지점 반력 화살표를 렌더링합니다.</div>',
+    '<div class="section-heading">3. 3D 변형 형상 및 지점 반력 시각화 (다중 하중 조합 동시 비교)</div>'
+    '<div class="section-sub">여러 하중 조합의 원형 프레임(회색 점선) vs 변형 3D 형상(실선) 및 지점 반력 화살표를 동일한 시점·배율 기준으로 나란히 비교합니다.</div>',
     unsafe_allow_html=True,
 )
 
@@ -2463,14 +2618,32 @@ combo_ids_all = [c[0] for c in LOAD_COMBOS_3D]
 governing_uls = str(data.get("governing", {}).get("uls_combo_id", "LC3"))
 default_combo = governing_uls if governing_uls in combo_ids_all else "LC3"
 
-ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([2.4, 1.1, 1.1, 1.2])
+preferred_defaults = [cid for cid in ("LC3", "LC4", "LC5", "LC6") if cid in combo_ids_all]
+default_multi_combos = preferred_defaults if preferred_defaults else [default_combo]
+
+selected_combos = st.multiselect(
+    "비교할 하중 조합 선택 (다중 선택 가능)",
+    options=combo_ids_all,
+    default=default_multi_combos,
+    format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
+    + (" [지배 ULS]" if cid == governing_uls else ""),
+)
+
+# 공통 시점·배율 및 단일 번들/PNG 기준 조합 컨트롤
+ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1.6, 1.0, 1.0, 1.1, 1.1])
 with ctrl1:
-    selected_combo = st.selectbox(
-        "시각화 및 번들 기준 하중 조합",
-        options=combo_ids_all,
-        index=combo_ids_all.index(default_combo),
-        format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
-        + (" [지배 ULS]" if cid == governing_uls else ""),
+    primary_options = selected_combos if selected_combos else combo_ids_all
+    primary_default_idx = (
+        0
+        if selected_combos
+        else (primary_options.index(default_combo) if default_combo in primary_options else 0)
+    )
+    primary_combo = st.selectbox(
+        "단일 PNG · 번들 기준 조합",
+        options=primary_options,
+        index=primary_default_idx,
+        format_func=lambda cid: f"{cid}" + (" [ULS]" if cid == governing_uls else ""),
+        help="단일 pynite_3d_diagrams.png 및 struct_verification_bundle.json의 대표 이미지 기준 조합입니다.",
     )
 with ctrl2:
     view_elev = float(st.slider("시점 고도각 (Elev)", min_value=5, max_value=75, value=24, step=1))
@@ -2483,63 +2656,125 @@ with ctrl4:
         if auto_scale
         else float(st.number_input("수동 배율", min_value=1.0, max_value=500.0, value=40.0, step=5.0))
     )
+with ctrl5:
+    multi_png_layout = st.radio(
+        "통합 PNG 배치",
+        options=["2열 그리드", "1열 세로"],
+        index=0,
+        horizontal=False,
+    )
 
-diagram_png_bytes, applied_scale, diagram_err_tb = build_3d_diagram_png_bytes(
+# 선택된 조합(및 기준 조합)에 대해 3D PNG 렌더링 수행
+rendered_map: dict[str, tuple[bytes | None, float, str | None]] = {}
+combos_to_render = list(dict.fromkeys((selected_combos or []) + [primary_combo]))
+for cid in combos_to_render:
+    rendered_map[cid] = build_3d_diagram_png_bytes(
+        result_3d=result_main,
+        combo_id=cid,
+        elev=view_elev,
+        azim=view_azim,
+        manual_scale=manual_scale_val,
+        dpi=150,
+    )
+
+diagram_png_bytes, primary_scale, primary_err_tb = rendered_map[primary_combo]
+
+combo_png_items: list[tuple[str, bytes, float]] = [
+    (cid, rendered_map[cid][0], rendered_map[cid][1])
+    for cid in selected_combos
+    if rendered_map[cid][0] is not None
+]
+multi_grid_cols = 2 if multi_png_layout == "2열 그리드" else 1
+combined_3d_png_bytes, combined_3d_err_tb = build_combined_3d_png_bytes(
+    combo_png_items=combo_png_items,
     result_3d=result_main,
-    combo_id=selected_combo,
-    elev=view_elev,
-    azim=view_azim,
-    manual_scale=manual_scale_val,
-    dpi=150,
+    cols=multi_grid_cols,
 )
 
-with st.container(border=True):
-    sel_res = result_main["combo_results"][selected_combo]
-    st.caption(
-        f"선택 조합: **{selected_combo}** ({COMBO_FORMULA_MAP[selected_combo]}) · "
-        f"변형 확대 배율: **×{applied_scale:.1f}** · "
-        f"Mmax `{sel_res['m_max_knm']:.2f} kN·m` · Vmax `{sel_res['v_max_kn']:.2f} kN` · "
-        f"δv `{sel_res['roof_dv_mm']:.2f} mm` · δx `{sel_res['eave_dx_mm']:.2f} mm` · "
-        f"가새 인장 `{sel_res['brace_tension_max_kn']:.2f} kN` / 압축 `{sel_res['brace_compression_max_kn']:.2f} kN`"
-    )
+tab_grid, tab_plotly = st.tabs(
+    [
+        f"다중 조합 3D 비교 그리드 (Matplotlib · {len(selected_combos)}개)",
+        "인터랙티브 3D 뷰어 (Plotly · 회전/확대)",
+    ]
+)
 
-    if diagram_err_tb:
-        st.error("Matplotlib 3D 변형도/반력도 PNG 생성 중 오류가 발생했습니다. 아래 오류 내역을 확인해 주세요.")
-        st.code(diagram_err_tb, language="text")
+with tab_grid:
+    if not selected_combos:
+        st.info("상단에서 비교할 하중 조합을 1개 이상 선택해 주세요.")
+    else:
+        n_cols = 1 if len(selected_combos) == 1 else 2
+        for row_start in range(0, len(selected_combos), n_cols):
+            row_combos = selected_combos[row_start : row_start + n_cols]
+            cols = st.columns(n_cols) if n_cols > 1 else [st.container()]
+            for col_slot, cid in zip(cols, row_combos):
+                png_b, sc_val, err_tb = rendered_map[cid]
+                c_res = result_main["combo_results"][cid]
+                uls_tag = " [지배 ULS]" if cid == governing_uls else ""
+                with col_slot:
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**{cid}** · {COMBO_FORMULA_MAP[cid]}{uls_tag} "
+                            f"&nbsp;·&nbsp; 확대 배율 **×{sc_val:.1f}**"
+                        )
+                        st.caption(
+                            f"Mmax `{c_res['m_max_knm']:.2f} kN·m` · Vmax `{c_res['v_max_kn']:.2f} kN` · "
+                            f"Ry_min `{c_res['ry_min_kn']:.2f} kN` · "
+                            f"δv `{c_res['roof_dv_mm']:.2f} mm` · δx `{c_res['eave_dx_mm']:.2f} mm` · "
+                            f"가새 최대축력 `{c_res['brace_axial_max_kn']:.2f} kN` "
+                            f"(인장 `{c_res['brace_tension_max_kn']:.2f}` / 압축 `{c_res['brace_compression_max_kn']:.2f}`)"
+                        )
+                        if err_tb:
+                            st.error(f"{cid} Matplotlib 3D PNG 생성 중 오류가 발생했습니다.")
+                            st.code(err_tb, language="text")
+                        elif png_b is not None:
+                            st.image(png_b, use_container_width=True)
+                        else:
+                            st.warning(f"{cid} 3D 이미지를 생성하지 못했습니다.")
 
-    tab_plotly, tab_png = st.tabs(
-        ["인터랙티브 3D 뷰어 (Plotly · 회전/확대)", "2-패널 정적 PNG (Matplotlib · 다운로드 기준)"]
-    )
-    with tab_plotly:
-        if PLOTLY_AVAILABLE:
-            try:
-                plotly_fig = build_plotly_3d_figure(result_main, selected_combo, applied_scale)
-                if plotly_fig is not None:
-                    st.plotly_chart(plotly_fig, use_container_width=True)
-            except Exception:
-                st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
-                st.code(traceback.format_exc(), language="text")
-        else:
-            st.warning(
-                "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
-                f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
-                "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
-            )
+with tab_plotly:
+    if PLOTLY_AVAILABLE:
+        plotly_target_opts = selected_combos if selected_combos else [primary_combo]
+        plotly_cid = st.selectbox(
+            "인터랙티브 3D 뷰어 표시 조합",
+            options=plotly_target_opts,
+            index=0,
+            key="plotly_3d_combo_selector",
+            format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}",
+        )
+        p_res = result_main["combo_results"][plotly_cid]
+        p_scale = rendered_map[plotly_cid][1]
+        st.caption(
+            f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
+            f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
+            f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
+            f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
+        )
+        try:
+            plotly_fig = build_plotly_3d_figure(result_main, plotly_cid, p_scale)
+            if plotly_fig is not None:
+                st.plotly_chart(plotly_fig, use_container_width=True)
+        except Exception:
+            st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
+            st.code(traceback.format_exc(), language="text")
+    else:
+        st.warning(
+            "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
+            f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
+            "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
+        )
 
-    with tab_png:
-        if diagram_png_bytes is not None:
-            st.image(diagram_png_bytes, use_container_width=True)
-        elif not diagram_err_tb:
-            st.warning("3D 변형도/반력도 PNG를 생성하지 못했습니다.")
+if combined_3d_err_tb:
+    st.error("다중 조합 통합 PNG 합성 중 오류가 발생했습니다.")
+    st.code(combined_3d_err_tb, language="text")
 
 st.write("")
 
 # ---------------------------------------------------------------------------
-# 섹션 4: greenhouse_feed_app 역연동 다운로드 (3열: CSV / 3D PNG / 번들 JSON)
+# 섹션 4: greenhouse_feed_app 역연동 다운로드 (4열: CSV / 단일 PNG / 다중 통합 PNG / 번들 JSON)
 # ---------------------------------------------------------------------------
 st.markdown(
     '<div class="section-heading">4. greenhouse_feed_app 역연동 파일 내보내기</div>'
-    '<div class="section-sub">교차 검증표 CSV, 3D 변형도/반력도 PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON(pynite_3d_meta · engine_note 포함)을 다운로드합니다.</div>',
+    '<div class="section-sub">교차 검증표 CSV, 단일 3D PNG, 선택된 다중 조합 통합 3D PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON을 다운로드합니다.</div>',
     unsafe_allow_html=True,
 )
 
@@ -2565,16 +2800,18 @@ pynite_3d_meta = {
 bundle_json_bytes = build_bundle_json_bytes(
     cross_df=cross_df,
     full_3d_df=full_3d_df,
-    combo_id=selected_combo,
+    combo_id=primary_combo,
+    selected_combos=selected_combos if selected_combos else [primary_combo],
     tolerance_pct=error_threshold,
     diagram_png_bytes=diagram_png_bytes,
+    combined_diagram_png_bytes=combined_3d_png_bytes,
     pynite_3d_meta=pynite_3d_meta,
 )
 
-d1, d2, d3 = st.columns(3)
+d1, d2, d3, d4 = st.columns(4)
 with d1:
     st.download_button(
-        label="교차 검증표 CSV 다운로드 (struct_verification.csv)",
+        label="교차 검증표 CSV",
         data=csv_bytes,
         file_name="struct_verification.csv",
         mime="text/csv",
@@ -2582,7 +2819,7 @@ with d1:
     )
 with d2:
     st.download_button(
-        label=f"3D 변형도/반력도 PNG ({selected_combo})",
+        label=f"단일 3D PNG ({primary_combo})",
         data=diagram_png_bytes or b"",
         file_name="pynite_3d_diagrams.png",
         mime="image/png",
@@ -2591,7 +2828,16 @@ with d2:
     )
 with d3:
     st.download_button(
-        label="통합 번들 JSON 다운로드 (struct_verification_bundle.json)",
+        label=f"다중 통합 3D PNG ({len(combo_png_items)}개)",
+        data=combined_3d_png_bytes or b"",
+        file_name="pynite_3d_diagrams_multi.png",
+        mime="image/png",
+        disabled=combined_3d_png_bytes is None,
+        use_container_width=True,
+    )
+with d4:
+    st.download_button(
+        label=f"통합 번들 JSON ({primary_combo})",
         data=bundle_json_bytes,
         file_name="struct_verification_bundle.json",
         mime="application/json",
