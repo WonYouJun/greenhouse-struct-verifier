@@ -30,6 +30,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import traceback
 from typing import Any
@@ -331,6 +332,85 @@ def validate_struct_json(data: Any) -> list[str]:
     return errors
 
 
+DEFAULT_TRUSS_WEB_SPEC = "SHS 25x25x2.3t"
+
+
+def parse_truss_web_section(
+    spec_raw: Any,
+    default_spec: str = DEFAULT_TRUSS_WEB_SPEC,
+) -> tuple[float, float, str]:
+    """
+    입력 JSON의 `arch_truss_web_spec`(예: 'SHS 25x25x2.3t', 'RHS 30x20x2.0t', 'CHS 25.4x2.0t')
+    에서 등가 단면적 A(m²), 단면2차모멘트 I(m⁴), 표시 라벨을 계산합니다.
+    파싱 불가 또는 누락 시 기본값 SHS 25x25x2.3t (A ≈ 2.09 cm²)를 적용합니다.
+    """
+    # 기본 SHS 25x25x2.3t 계산값
+    def _shs_props(b_mm: float, h_mm: float, t_mm: float) -> tuple[float, float]:
+        bi = max(b_mm - 2.0 * t_mm, 0.0)
+        hi = max(h_mm - 2.0 * t_mm, 0.0)
+        a_m2 = max((b_mm * h_mm - bi * hi) * 1e-6, 0.25e-4)
+        i_m4 = max(((b_mm * (h_mm**3) - bi * (hi**3)) / 12.0) * 1e-12, 1.0e-8)
+        return a_m2, i_m4
+
+    def _chs_props(d_mm: float, t_mm: float) -> tuple[float, float]:
+        di = max(d_mm - 2.0 * t_mm, 0.0)
+        a_m2 = max((math.pi / 4.0) * (d_mm**2 - di**2) * 1e-6, 0.25e-4)
+        i_m4 = max((math.pi / 64.0) * (d_mm**4 - di**4) * 1e-12, 1.0e-8)
+        return a_m2, i_m4
+
+    def_a, def_i = _shs_props(25.0, 25.0, 2.3)
+
+    if isinstance(spec_raw, dict):
+        label = str(spec_raw.get("spec") or spec_raw.get("name") or default_spec).strip() or default_spec
+        if spec_raw.get("A_m2") is not None:
+            try:
+                a_v = float(spec_raw["A_m2"])
+                i_v = float(spec_raw.get("I_m4") or def_i)
+                if math.isfinite(a_v) and a_v > 0:
+                    return max(a_v, 0.25e-4), max(i_v, 1.0e-8), label
+            except (TypeError, ValueError):
+                pass
+        if spec_raw.get("A_cm2") is not None:
+            try:
+                a_v = float(spec_raw["A_cm2"]) * 1e-4
+                if math.isfinite(a_v) and a_v > 0:
+                    return max(a_v, 0.25e-4), def_i, label
+            except (TypeError, ValueError):
+                pass
+        spec_raw = label
+
+    if isinstance(spec_raw, (int, float)) and not isinstance(spec_raw, bool):
+        val = float(spec_raw)
+        if math.isfinite(val) and val > 0:
+            # 0.05 초과면 cm², 이하면 m²로 해석
+            a_m2 = val * 1e-4 if val > 0.05 else val
+            return max(a_m2, 0.25e-4), def_i, f"A={a_m2*1e4:.2f}cm²"
+        return def_a, def_i, default_spec
+
+    spec_str = str(spec_raw or "").strip()
+    if not spec_str:
+        return def_a, def_i, default_spec
+
+    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", spec_str)]
+    upper = spec_str.upper()
+
+    if len(nums) >= 3:
+        b_mm, h_mm, t_mm = nums[0], nums[1], nums[2]
+        if b_mm > 0 and h_mm > 0 and t_mm > 0:
+            a_m2, i_m4 = _shs_props(b_mm, h_mm, t_mm)
+            return a_m2, i_m4, spec_str
+    elif len(nums) == 2:
+        d_or_b, t_mm = nums[0], nums[1]
+        if d_or_b > 0 and t_mm > 0:
+            if any(tok in upper for tok in ("SHS", "RHS", "BOX", "□")):
+                a_m2, i_m4 = _shs_props(d_or_b, d_or_b, t_mm)
+            else:
+                a_m2, i_m4 = _chs_props(d_or_b, t_mm)
+            return a_m2, i_m4, spec_str
+
+    return def_a, def_i, spec_str
+
+
 def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
     """업로드된 struct_analysis JSON에서 치수·단면·하중·지점 정보를 정규화해 추출합니다."""
     geom = data["geometry"]
@@ -370,6 +450,7 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
     raf_a, raf_i = 5.21e-4, 41.2e-8
 
     sections_obj = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    truss_obj = data.get("truss") if isinstance(data.get("truss"), dict) else {}
     if isinstance(sections_obj.get("column"), dict):
         col_a = float(sections_obj["column"].get("A_m2", col_a))
         col_i = float(sections_obj["column"].get("I_m4", col_i))
@@ -389,6 +470,21 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
             raf_a = float(el["A_m2"])
             raf_i = float(el["I_m4"])
             break
+
+    # 트러스 사재 단면 (arch_truss_web_spec 우선, 없으면 기본 SHS 25x25x2.3t)
+    raw_web_spec: Any = None
+    for cand_spec in (
+        data.get("arch_truss_web_spec"),
+        geom.get("arch_truss_web_spec"),
+        sections_obj.get("arch_truss_web_spec"),
+        sections_obj.get("truss_web"),
+        truss_obj.get("arch_truss_web_spec"),
+        truss_obj.get("web_spec"),
+    ):
+        if cand_spec is not None and str(cand_spec).strip() != "":
+            raw_web_spec = cand_spec
+            break
+    truss_web_a, truss_web_i, truss_web_spec_label = parse_truss_web_section(raw_web_spec)
 
     seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
     json_seismic_cs = 0.08
@@ -422,6 +518,9 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
         "col_I_m4": col_i,
         "raf_A_m2": raf_a,
         "raf_I_m4": raf_i,
+        "truss_web_A_m2": truss_web_a,
+        "truss_web_I_m4": truss_web_i,
+        "arch_truss_web_spec": truss_web_spec_label,
         "DL": float(loads["DL"]),
         "LL_crop": float(loads["LL_crop"]),
         "LL_maint": float(loads["LL_maint"]),
@@ -622,7 +721,10 @@ def build_and_solve_pynite_3d(
     bracing_area_cm2: float,
     valley_snow_factor: float,
     seismic_cs: float,
-    include_eave_chord: bool = False,
+    include_eave_chord: bool = True,
+    build_truss_girder: bool = True,
+    truss_pattern: str = "warren",
+    truss_panels: int = 6,
 ) -> dict[str, Any]:
     """
     온실 3D 입체 프레임 모델을 PyNite FEModel3D로 생성하고
@@ -638,9 +740,23 @@ def build_and_solve_pynite_3d(
     bay_s = float(params["section_bay_m"])
     eave_h = float(params["eave_h_m"])
     roof_h = float(params["roof_h_m"])
-    truss_h = float(params["truss_height_m"])
+    raw_truss_h = float(params["truss_height_m"])
     n_spans = int(params["frame_spans"])
     is_fixed = params["base_support"] == "fixed"
+
+    # 처마 트러스 거더 활성 조건 및 유효 트러스고 산정 (현실적인 유리온실 비례 반영)
+    if include_eave_chord and build_truss_girder and eave_h > 0.8:
+        eff_truss_h = raw_truss_h if raw_truss_h > 0.05 else 0.45
+        eff_truss_h = min(eff_truss_h, max(eave_h - 0.5, 0.20))
+        truss_girder_active = eff_truss_h > 0.05
+    else:
+        eff_truss_h = raw_truss_h if raw_truss_h > 0.05 else 0.0
+        truss_girder_active = False
+
+    n_truss_panels = max(2, min(int(truss_panels), 12))
+    truss_pat = str(truss_pattern or "warren").strip().lower()
+    if truss_pat not in ("warren", "pratt"):
+        truss_pat = "warren"
 
     roof_slope_len = math.hypot(span_w / 2.0, roof_h)
     if roof_slope_len <= 1e-9:
@@ -657,6 +773,8 @@ def build_and_solve_pynite_3d(
     raf_a = float(params["raf_A_m2"])
     raf_i = float(params["raf_I_m4"])
     brace_a = max(float(bracing_area_cm2), 0.1) * 1e-4  # cm² -> m²
+    web_a = max(float(params.get("truss_web_A_m2", 2.0884e-4)), 5.0e-5)
+    web_i = max(float(params.get("truss_web_I_m4", 1.81e-8)), 1.0e-9)
 
     dl = float(params["DL"])
     lc = float(params["LL_crop"])
@@ -681,9 +799,44 @@ def build_and_solve_pynite_3d(
     _pn_add_section_if_supported(
         model, "TieSec", A=raf_a, Iy=raf_i, Iz=raf_i, J=1.2 * raf_i, sec_registry=sec_registry
     )
-    # 트러스 하현재 (선택)
+    # 트러스 거더 상현재 / 하현재 (연속 부재로 면외 안정성 확보)
     _pn_add_section_if_supported(
-        model, "ChordSec", A=max(raf_a * 0.65, 2.0e-4), Iy=raf_i * 0.35, Iz=raf_i * 0.35, J=raf_i * 0.5, sec_registry=sec_registry
+        model,
+        "TrussTopSec",
+        A=max(raf_a * 0.70, 2.5e-4),
+        Iy=max(raf_i * 0.45, 5.0e-8),
+        Iz=max(raf_i * 0.45, 5.0e-8),
+        J=max(raf_i * 0.55, 5.0e-8),
+        sec_registry=sec_registry,
+    )
+    _pn_add_section_if_supported(
+        model,
+        "TrussBotSec",
+        A=max(raf_a * 0.65, 2.2e-4),
+        Iy=max(raf_i * 0.40, 4.0e-8),
+        Iz=max(raf_i * 0.40, 4.0e-8),
+        J=max(raf_i * 0.50, 4.0e-8),
+        sec_registry=sec_registry,
+    )
+    # 트러스 대각/수직 사재 (arch_truss_web_spec 등가 단면적 적용, 양단 힌지 축력 부재)
+    _pn_add_section_if_supported(
+        model,
+        "TrussWebSec",
+        A=web_a,
+        Iy=web_i,
+        Iz=web_i,
+        J=web_i * 1.4,
+        sec_registry=sec_registry,
+    )
+    # 단순 처마 수평 타이 (build_truss_girder=False일 때 사용)
+    _pn_add_section_if_supported(
+        model,
+        "ChordSec",
+        A=max(raf_a * 0.65, 2.0e-4),
+        Iy=raf_i * 0.35,
+        Iz=raf_i * 0.35,
+        J=raf_i * 0.5,
+        sec_registry=sec_registry,
     )
     # X-가새 (양단 힌지 트러스 부재)
     _pn_add_section_if_supported(
@@ -703,6 +856,7 @@ def build_and_solve_pynite_3d(
 
     # 1) 3D 격자 절점 생성: X(스팬), Y(높이), Z(장변 베이)
     n_frames_z = n_bays_z + 1
+    y_truss_bot = eave_h - eff_truss_h
     for z_idx in range(n_frames_z):
         z_m = z_idx * bay_s
         for s_idx in range(n_spans + 1):
@@ -710,6 +864,8 @@ def build_and_solve_pynite_3d(
             b_name = f"B_{s_idx}_{z_idx}"
             e_name = f"E_{s_idx}_{z_idx}"
             _add_node(b_name, x_m, 0.0, z_m)
+            if truss_girder_active:
+                _add_node(f"TB_{s_idx}_{z_idx}", x_m, y_truss_bot, z_m)
             _add_node(e_name, x_m, eave_h, z_m)
             support_nodes.append(b_name)
             eave_nodes.append(e_name)
@@ -770,28 +926,51 @@ def build_and_solve_pynite_3d(
             "is_interior_frame": (0 < z_idx < n_bays_z) if n_bays_z >= 2 else True,
         }
 
-    # 2) 주골조 (기둥 + 좌/우 래프터 + 선택적 처마 트러스 하현재)
+    # 2) 주골조 (기둥 + 좌/우 래프터 + 단변 트러스 거더 또는 처마 수평 타이)
     for z_idx in range(n_frames_z):
-        # 기둥
+        z_m = z_idx * bay_s
+
+        # 기둥 (트러스 거더 활성 시 하현재 절점 TB에서 상·하부 연속 분할)
         for s_idx in range(n_spans + 1):
             role = (
                 "col_windward"
                 if s_idx == 0
                 else ("col_leeward" if s_idx == n_spans else "col_interior")
             )
-            m_name = f"COL_{s_idx}_{z_idx}"
-            _register_member(
-                m_name,
-                f"B_{s_idx}_{z_idx}",
-                f"E_{s_idx}_{z_idx}",
-                "ColSec",
-                category="column",
-                z_idx=z_idx,
-                span_idx=s_idx,
-                role=role,
-            )
+            if truss_girder_active:
+                _register_member(
+                    f"COL_{s_idx}_{z_idx}",
+                    f"B_{s_idx}_{z_idx}",
+                    f"TB_{s_idx}_{z_idx}",
+                    "ColSec",
+                    category="column",
+                    z_idx=z_idx,
+                    span_idx=s_idx,
+                    role=role,
+                )
+                _register_member(
+                    f"COL_U_{s_idx}_{z_idx}",
+                    f"TB_{s_idx}_{z_idx}",
+                    f"E_{s_idx}_{z_idx}",
+                    "ColSec",
+                    category="column",
+                    z_idx=z_idx,
+                    span_idx=s_idx,
+                    role=role,
+                )
+            else:
+                _register_member(
+                    f"COL_{s_idx}_{z_idx}",
+                    f"B_{s_idx}_{z_idx}",
+                    f"E_{s_idx}_{z_idx}",
+                    "ColSec",
+                    category="column",
+                    z_idx=z_idx,
+                    span_idx=s_idx,
+                    role=role,
+                )
 
-        # 래프터
+        # 래프터 및 단변(X) 처마 트러스 거더
         for s_idx in range(n_spans):
             m_left = f"RAF_L_{s_idx}_{z_idx}"
             m_right = f"RAF_R_{s_idx}_{z_idx}"
@@ -816,15 +995,135 @@ def build_and_solve_pynite_3d(
                 role="rafter_right",
             )
 
-            # 선택적 처마 타이(트러스 하현재)
-            if include_eave_chord and truss_h > 0.0:
+            if truss_girder_active:
+                x0 = s_idx * span_w
+                dx_p = span_w / n_truss_panels
+
+                # 상현재 절점 (E_s -> TT_1 .. TT_{n-1} -> E_{s+1})
+                top_nodes = [f"E_{s_idx}_{z_idx}"]
+                for k in range(1, n_truss_panels):
+                    t_name = f"TT_{s_idx}_{k}_{z_idx}"
+                    _add_node(t_name, x0 + k * dx_p, eave_h, z_m)
+                    top_nodes.append(t_name)
+                top_nodes.append(f"E_{s_idx + 1}_{z_idx}")
+
+                # 상현재 연속 부재
+                for k in range(n_truss_panels):
+                    _register_member(
+                        f"TC_T_{s_idx}_{k}_{z_idx}",
+                        top_nodes[k],
+                        top_nodes[k + 1],
+                        "TrussTopSec",
+                        category="truss_chord",
+                        z_idx=z_idx,
+                        span_idx=s_idx,
+                        role="truss_top_chord",
+                        release_truss=False,
+                    )
+
+                if truss_pat == "pratt":
+                    # 프랫(Pratt) 패턴: 하현재 절점 + 수직재 + 대칭 사재
+                    bot_nodes = [f"TB_{s_idx}_{z_idx}"]
+                    for k in range(1, n_truss_panels):
+                        b_mid = f"TM_{s_idx}_{k}_{z_idx}"
+                        _add_node(b_mid, x0 + k * dx_p, y_truss_bot, z_m)
+                        bot_nodes.append(b_mid)
+                    bot_nodes.append(f"TB_{s_idx + 1}_{z_idx}")
+
+                    for k in range(n_truss_panels):
+                        _register_member(
+                            f"TC_B_{s_idx}_{k}_{z_idx}",
+                            bot_nodes[k],
+                            bot_nodes[k + 1],
+                            "TrussBotSec",
+                            category="truss_chord",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_bottom_chord",
+                            release_truss=False,
+                        )
+                    for k in range(1, n_truss_panels):
+                        _register_member(
+                            f"TW_V_{s_idx}_{k}_{z_idx}",
+                            bot_nodes[k],
+                            top_nodes[k],
+                            "TrussWebSec",
+                            category="truss_web",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_web_vert",
+                            release_truss=True,
+                        )
+                    for k in range(n_truss_panels):
+                        if k < n_truss_panels / 2.0:
+                            ni_w, nj_w = top_nodes[k], bot_nodes[k + 1]
+                        else:
+                            ni_w, nj_w = bot_nodes[k], top_nodes[k + 1]
+                        _register_member(
+                            f"TW_D_{s_idx}_{k}_{z_idx}",
+                            ni_w,
+                            nj_w,
+                            "TrussWebSec",
+                            category="truss_web",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_web_diag",
+                            release_truss=True,
+                        )
+                else:
+                    # 워렌(Warren) 래티스 패턴: 반패널 엇갈림 하현재 절점 + 지그재그 대각 사재
+                    bot_nodes = [f"TB_{s_idx}_{z_idx}"]
+                    for k in range(n_truss_panels):
+                        b_mid = f"TM_{s_idx}_{k}_{z_idx}"
+                        _add_node(b_mid, x0 + (k + 0.5) * dx_p, y_truss_bot, z_m)
+                        bot_nodes.append(b_mid)
+                    bot_nodes.append(f"TB_{s_idx + 1}_{z_idx}")
+
+                    for k in range(len(bot_nodes) - 1):
+                        _register_member(
+                            f"TC_B_{s_idx}_{k}_{z_idx}",
+                            bot_nodes[k],
+                            bot_nodes[k + 1],
+                            "TrussBotSec",
+                            category="truss_chord",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_bottom_chord",
+                            release_truss=False,
+                        )
+                    for k in range(n_truss_panels):
+                        mid_b = bot_nodes[k + 1]
+                        _register_member(
+                            f"TW_DL_{s_idx}_{k}_{z_idx}",
+                            top_nodes[k],
+                            mid_b,
+                            "TrussWebSec",
+                            category="truss_web",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_web_diag",
+                            release_truss=True,
+                        )
+                        _register_member(
+                            f"TW_DR_{s_idx}_{k}_{z_idx}",
+                            mid_b,
+                            top_nodes[k + 1],
+                            "TrussWebSec",
+                            category="truss_web",
+                            z_idx=z_idx,
+                            span_idx=s_idx,
+                            role="truss_web_diag",
+                            release_truss=True,
+                        )
+            elif include_eave_chord and eff_truss_h > 0.0:
+                # 단순 처마 수평 타이 (build_truss_girder=False 선택 시)
                 m_chord = f"CHORD_{s_idx}_{z_idx}"
                 _register_member(
                     m_chord,
                     f"E_{s_idx}_{z_idx}",
                     f"E_{s_idx + 1}_{z_idx}",
                     "ChordSec",
-                    category="chord",
+                    category="truss_chord",
                     z_idx=z_idx,
                     span_idx=s_idx,
                     role="truss_chord",
@@ -861,13 +1160,14 @@ def build_and_solve_pynite_3d(
     # 4) 양 끝단 베이 측벽 및 지붕 X-가새 (양단 힌지 트러스 부재)
     if bracing_enabled and n_bays_z >= 1:
         end_bays = [0] if n_bays_z == 1 else [0, n_bays_z - 1]
+        wall_top_prefix = "TB" if truss_girder_active else "E"
         for b_idx in end_bays:
-            # 좌/우 측벽 X-가새
+            # 좌/우 측벽 X-가새 (트러스 거더 활성 시 하현재 접합점 TB에 정착)
             for side_label, s_idx in (("L", 0), ("R", n_spans)):
                 _register_member(
                     f"BR_W{side_label}_A_{b_idx}",
                     f"B_{s_idx}_{b_idx}",
-                    f"E_{s_idx}_{b_idx + 1}",
+                    f"{wall_top_prefix}_{s_idx}_{b_idx + 1}",
                     "BraceSec",
                     category="brace_wall",
                     z_idx=b_idx,
@@ -877,7 +1177,7 @@ def build_and_solve_pynite_3d(
                 )
                 _register_member(
                     f"BR_W{side_label}_B_{b_idx}",
-                    f"E_{s_idx}_{b_idx}",
+                    f"{wall_top_prefix}_{s_idx}_{b_idx}",
                     f"B_{s_idx}_{b_idx + 1}",
                     "BraceSec",
                     category="brace_wall",
@@ -941,14 +1241,15 @@ def build_and_solve_pynite_3d(
         # 양 끝단 박공 프레임은 절반 분담폭(0.5*bay_s), 내부 프레임은 전체 분담폭(bay_s)
         trib_z = 0.5 * bay_s if (z_idx == 0 or z_idx == n_bays_z) else bay_s
 
-        # 5-1) 기둥 X방향 풍하중 (Wx)
+        # 5-1) 기둥 X방향 풍하중 (Wx) — 분할 기둥 상·하부 모두 적용해 총 풍하중 보존
         if qz > 0.0:
-            col_w = f"COL_0_{z_idx}"
-            col_l = f"COL_{n_spans}_{z_idx}"
             qx_w = qz * 0.8 * trib_z
             qx_l = qz * 0.5 * trib_z
-            model.add_member_dist_load(col_w, "FX", qx_w, qx_w, case="Wx")
-            model.add_member_dist_load(col_l, "FX", qx_l, qx_l, case="Wx")
+            model.add_member_dist_load(f"COL_0_{z_idx}", "FX", qx_w, qx_w, case="Wx")
+            model.add_member_dist_load(f"COL_{n_spans}_{z_idx}", "FX", qx_l, qx_l, case="Wx")
+            if truss_girder_active:
+                model.add_member_dist_load(f"COL_U_0_{z_idx}", "FX", qx_w, qx_w, case="Wx")
+                model.add_member_dist_load(f"COL_U_{n_spans}_{z_idx}", "FX", qx_l, qx_l, case="Wx")
 
         # 5-2) 래프터 중력하중(DL, Lc, Lm, S) 및 지붕 풍하중(Wx)
         for s_idx in range(n_spans):
@@ -966,15 +1267,11 @@ def build_and_solve_pynite_3d(
             if abs(snow) > 1e-9:
                 base_snow_y = -snow * trib_z * cos_alpha
                 if n_spans >= 2:
-                    # 다연동: 내부 골짜기(처마) 측에 편심 적설 집중 -> 마루 측 1.0배로 선형 분포
-                    # m_left: i=E_s(처마), j=R_s(마루)
                     w1_l = base_snow_y * (valley_snow_factor if s_idx > 0 else 1.0)
                     w2_l = base_snow_y
-                    # m_right: i=R_s(마루), j=E_{s+1}(처마)
                     w1_r = base_snow_y
                     w2_r = base_snow_y * (valley_snow_factor if s_idx < n_spans - 1 else 1.0)
                 else:
-                    # 단동: 풍하면(우측 경사면) 편심 적설 반영
                     w1_l = base_snow_y
                     w2_l = base_snow_y
                     w1_r = base_snow_y * valley_snow_factor
@@ -1017,6 +1314,10 @@ def build_and_solve_pynite_3d(
                 trib_x = 0.5 * span_w if (s_idx == 0 or s_idx == n_spans) else span_w
                 qz_col = qz * cp_gable * trib_x
                 model.add_member_dist_load(f"COL_{s_idx}_{z_idx}", "FZ", qz_col, qz_col, case="Wz")
+                if truss_girder_active:
+                    model.add_member_dist_load(
+                        f"COL_U_{s_idx}_{z_idx}", "FZ", qz_col, qz_col, case="Wz"
+                    )
             # 박공 지붕 삼각형 면적 풍하중 -> 마루 절점 집중하중
             f_gable_roof = qz * cp_gable * (0.5 * span_w * roof_h)
             for s_idx in range(n_spans):
@@ -1033,9 +1334,27 @@ def build_and_solve_pynite_3d(
     pn_nodes = _pn_nodes(model)
     pn_members = _pn_members(model)
 
+    def _signed_axial_from_disp(
+        meta_item: dict[str, Any],
+        disp_map_local: dict[str, tuple[float, float, float]],
+        mag: float,
+    ) -> float:
+        """절점 변위 신장량으로 PyNite 버전과 무관하게 인장(+)/압축(-) 부호를 확정합니다."""
+        pi = node_coords[meta_item["i"]]
+        pj = node_coords[meta_item["j"]]
+        ui = disp_map_local[meta_item["i"]]
+        uj = disp_map_local[meta_item["j"]]
+        lx, ly, lz = pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]
+        mem_len = math.sqrt(lx * lx + ly * ly + lz * lz)
+        delta_l = (
+            ((uj[0] - ui[0]) * lx + (uj[1] - ui[1]) * ly + (uj[2] - ui[2]) * lz) / mem_len
+            if mem_len > 1e-9
+            else 0.0
+        )
+        return +mag if delta_l >= 0.0 else -mag
+
     combo_results: dict[str, dict[str, Any]] = {}
     for cid, formula, _, _ in LOAD_COMBOS_3D:
-        # 지점 반력 (전체 지점 및 내부 대표 프레임 분리 집계)
         ry_all: list[float] = []
         rx_abs_all: list[float] = []
         rz_abs_all: list[float] = []
@@ -1056,7 +1375,6 @@ def build_and_solve_pynite_3d(
         max_rx = max(rx_abs_all) if rx_abs_all else 0.0
         max_rz = max(rz_abs_all) if rz_abs_all else 0.0
 
-        # 절점 변위 (지붕 처짐 δv, 처마 횡변위 δx, 처마 장변변위 δz)
         disp_by_node: dict[str, tuple[float, float, float]] = {}
         for n_name in node_coords:
             nd = pn_nodes[n_name]
@@ -1066,12 +1384,15 @@ def build_and_solve_pynite_3d(
                 float(nd.DZ.get(cid, 0.0)),
             )
 
-        # 부재력 (주골조 기둥·래프터 Mmax/Vmax + 가새 최대 인장/압축 축력 분리 산정)
+        # 부재력 (주골조 Mmax/Vmax + X-가새 인장/압축 + 트러스 사재 인장/압축 분리 산정)
         max_m = 0.0
         max_v = 0.0
         max_brace_tension = 0.0
         max_brace_compression = 0.0
         brace_axial_map: dict[str, float] = {}
+        max_truss_web_tension = 0.0
+        max_truss_web_compression = 0.0
+        truss_web_axial_map: dict[str, float] = {}
 
         for m_name, meta in member_meta.items():
             mem = pn_members[m_name]
@@ -1081,24 +1402,20 @@ def build_and_solve_pynite_3d(
                 max_v = max(max_v, _pn_member_max_abs_shear(mem, cid))
             elif cat in ("brace_wall", "brace_roof"):
                 mag = _pn_member_max_abs_axial(mem, cid)
-                # 절점 변위 신장량(delta_L = (u_j - u_i) · dir_vec)으로 PyNite 버전과 무관하게 인장(+)/압축(-) 확정
-                pi = node_coords[meta["i"]]
-                pj = node_coords[meta["j"]]
-                ui = disp_by_node[meta["i"]]
-                uj = disp_by_node[meta["j"]]
-                lx, ly, lz = pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]
-                mem_len = math.sqrt(lx * lx + ly * ly + lz * lz)
-                delta_l = (
-                    ((uj[0] - ui[0]) * lx + (uj[1] - ui[1]) * ly + (uj[2] - ui[2]) * lz) / mem_len
-                    if mem_len > 1e-9
-                    else 0.0
-                )
-                if delta_l >= 0.0:
-                    brace_axial_map[m_name] = +mag
+                signed_val = _signed_axial_from_disp(meta, disp_by_node, mag)
+                brace_axial_map[m_name] = signed_val
+                if signed_val >= 0.0:
                     max_brace_tension = max(max_brace_tension, mag)
                 else:
-                    brace_axial_map[m_name] = -mag
                     max_brace_compression = max(max_brace_compression, mag)
+            elif cat == "truss_web":
+                mag = _pn_member_max_abs_axial(mem, cid)
+                signed_val = _signed_axial_from_disp(meta, disp_by_node, mag)
+                truss_web_axial_map[m_name] = signed_val
+                if signed_val >= 0.0:
+                    max_truss_web_tension = max(max_truss_web_tension, mag)
+                else:
+                    max_truss_web_compression = max(max_truss_web_compression, mag)
 
         roof_dv_mm = max(
             (abs(disp_by_node[n][1]) * 1000.0 for n in (ridge_nodes + eave_nodes)),
@@ -1128,9 +1445,15 @@ def build_and_solve_pynite_3d(
             "brace_tension_max_kn": round(max_brace_tension, 2),
             "brace_compression_max_kn": round(max_brace_compression, 2),
             "brace_axial_max_kn": round(max(max_brace_tension, max_brace_compression), 2),
+            "truss_web_tension_max_kn": round(max_truss_web_tension, 2),
+            "truss_web_compression_max_kn": round(max_truss_web_compression, 2),
+            "truss_web_axial_max_kn": round(
+                max(max_truss_web_tension, max_truss_web_compression), 2
+            ),
             "rxn_by_node": rxn_by_node,
             "disp_by_node": disp_by_node,
             "brace_axial_map": brace_axial_map,
+            "truss_web_axial_map": truss_web_axial_map,
         }
 
     return {
@@ -1143,6 +1466,12 @@ def build_and_solve_pynite_3d(
         "n_nodes": len(node_coords),
         "n_members": len(member_meta),
         "n_braces": sum(1 for m in member_meta.values() if m["category"].startswith("brace_")),
+        "n_truss_chords": sum(1 for m in member_meta.values() if m["category"] == "truss_chord"),
+        "n_truss_webs": sum(1 for m in member_meta.values() if m["category"] == "truss_web"),
+        "truss_girder_active": truss_girder_active,
+        "effective_truss_h_m": round(eff_truss_h, 3),
+        "truss_pattern": truss_pat,
+        "truss_panels": n_truss_panels,
     }
 
 
@@ -1157,6 +1486,9 @@ def run_cached_3d_analysis(
     valley_snow_factor: float,
     seismic_cs: float,
     include_eave_chord: bool,
+    build_truss_girder: bool = True,
+    truss_pattern: str = "warren",
+    truss_panels: int = 6,
 ) -> dict[str, Any]:
     """동일 입력·파라미터에 대한 PyNite 3D 해석 결과를 캐시합니다."""
     _ = (file_hash, params_key)
@@ -1168,6 +1500,9 @@ def run_cached_3d_analysis(
         valley_snow_factor=valley_snow_factor,
         seismic_cs=seismic_cs,
         include_eave_chord=include_eave_chord,
+        build_truss_girder=build_truss_girder,
+        truss_pattern=truss_pattern,
+        truss_panels=truss_panels,
     )
 
 
@@ -1182,7 +1517,7 @@ def get_sample_struct_json() -> dict[str, Any]:
     eave_h = 4.0
     roof_h = 1.8
     bay_m = 4.0
-    truss_h = 0.6
+    truss_h = 0.50
 
     nodes: list[dict[str, Any]] = []
     for i in range(frame_spans + 1):
@@ -1238,7 +1573,9 @@ def get_sample_struct_json() -> dict[str, Any]:
             "truss_height_m": truss_h,
             "section_bay_m": bay_m,
             "base_support": "fixed",
+            "arch_truss_web_spec": DEFAULT_TRUSS_WEB_SPEC,
         },
+        "sections": {"arch_truss_web_spec": DEFAULT_TRUSS_WEB_SPEC},
         "material": {"E_mpa": 205000, "Fy_mpa": 275},
         "loads_kpa": {
             "DL": 0.25,
@@ -1275,9 +1612,10 @@ def build_tables(
     result_braced: dict[str, Any] | None,
     result_unbraced: dict[str, Any] | None,
     bracing_enabled: bool,
+    truss_girder_active: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    1) 3D 상세 결과표(full_3d_df: 반력, 양압, 처짐, 가새 최대 인장/압축 축력)
+    1) 3D 상세 결과표(full_3d_df: 반력, 양압, 처짐, 트러스 사재 및 X-가새 최대 인장/압축 축력)
     2) JS 1D DSM vs PyNite 3D 교차 검증표(cross_df: CSV 호환 컬럼 + 브레이싱 ON/OFF 비교)
     를 생성합니다.
     """
@@ -1328,6 +1666,12 @@ def build_tables(
                 "지붕 δv(mm)": res["roof_dv_mm"],
                 "처마 δx(mm)": res["eave_dx_mm"],
                 "처마 δz(mm)": res["eave_dz_mm"],
+                "트러스 사재 인장(kN)": (
+                    res["truss_web_tension_max_kn"] if truss_girder_active else None
+                ),
+                "트러스 사재 압축(kN)": (
+                    res["truss_web_compression_max_kn"] if truss_girder_active else None
+                ),
                 "가새 인장(kN)": res["brace_tension_max_kn"] if bracing_enabled else None,
                 "가새 압축(kN)": res["brace_compression_max_kn"] if bracing_enabled else None,
             }
@@ -1603,12 +1947,15 @@ def build_3d_diagram_png_bytes(
             y=0.97,
         )
 
-        # ----- Panel 1: Undeflected (gray dashed) vs Deformed (solid) -----
+        # ----- Panel 1: Undeflected (gray dashed) vs Deformed (solid, realistic member thickness) -----
         orig_frame_segs: list[list[tuple[float, float, float]]] = []
+        orig_truss_segs: list[list[tuple[float, float, float]]] = []
         orig_brace_segs: list[list[tuple[float, float, float]]] = []
         def_col_segs: list[list[tuple[float, float, float]]] = []
         def_raf_segs: list[list[tuple[float, float, float]]] = []
         def_tie_segs: list[list[tuple[float, float, float]]] = []
+        def_truss_chord_segs: list[list[tuple[float, float, float]]] = []
+        def_truss_web_segs: list[list[tuple[float, float, float]]] = []
         def_brace_tens_segs: list[list[tuple[float, float, float]]] = []
         def_brace_comp_segs: list[list[tuple[float, float, float]]] = []
 
@@ -1625,6 +1972,12 @@ def build_3d_diagram_png_bytes(
                     def_brace_tens_segs.append([q0, q1])
                 else:
                     def_brace_comp_segs.append([q0, q1])
+            elif cat in ("truss_chord", "chord"):
+                orig_truss_segs.append([p0, p1])
+                def_truss_chord_segs.append([q0, q1])
+            elif cat == "truss_web":
+                orig_truss_segs.append([p0, p1])
+                def_truss_web_segs.append([q0, q1])
             else:
                 orig_frame_segs.append([p0, p1])
                 if cat == "column":
@@ -1634,13 +1987,17 @@ def build_3d_diagram_png_bytes(
                 else:
                     def_tie_segs.append([q0, q1])
 
-        _add_3d_segments(ax1, orig_frame_segs, "#94a3b8", 0.9, "--", 0.75)
-        _add_3d_segments(ax1, orig_brace_segs, "#cbd5e1", 0.65, ":", 0.65)
-        _add_3d_segments(ax1, def_tie_segs, "#64748b", 1.2, "-", 0.90)
-        _add_3d_segments(ax1, def_col_segs, "#0f172a", 2.0, "-", 0.95)
-        _add_3d_segments(ax1, def_raf_segs, "#1d4ed8", 2.1, "-", 0.95)
-        _add_3d_segments(ax1, def_brace_tens_segs, "#059669", 1.35, "-", 0.90)
-        _add_3d_segments(ax1, def_brace_comp_segs, "#d97706", 1.35, "-", 0.90)
+        # 현실적인 유리온실 부재 두께 비례: 주 기둥 > 래프터 > 트러스 상·하현재 > 퍼린 > X-가새 > 트러스 사재
+        _add_3d_segments(ax1, orig_frame_segs, "#94a3b8", 0.65, "--", 0.50)
+        _add_3d_segments(ax1, orig_truss_segs, "#cbd5e1", 0.42, ":", 0.35)
+        _add_3d_segments(ax1, orig_brace_segs, "#cbd5e1", 0.45, ":", 0.38)
+        _add_3d_segments(ax1, def_tie_segs, "#64748b", 1.15, "-", 0.88)
+        _add_3d_segments(ax1, def_truss_web_segs, "#06b6d4", 0.85, "-", 0.92)
+        _add_3d_segments(ax1, def_truss_chord_segs, "#0d9488", 1.45, "-", 0.95)
+        _add_3d_segments(ax1, def_brace_tens_segs, "#16a34a", 1.05, "-", 0.90)
+        _add_3d_segments(ax1, def_brace_comp_segs, "#ea580c", 1.05, "-", 0.90)
+        _add_3d_segments(ax1, def_raf_segs, "#2563eb", 1.85, "-", 0.96)
+        _add_3d_segments(ax1, def_col_segs, "#0f172a", 2.50, "-", 0.98)
 
         # 지점 마커
         sup_pts = np.array([_orig_pt(n) for n in support_nodes], dtype=float)
@@ -1649,16 +2006,29 @@ def build_3d_diagram_png_bytes(
 
         # 빈 3D plot([], [], []) 대신 안전한 2D Line2D 프록시 핸들로 범례 구성
         legend_handles_1 = [
-            Line2D([0], [0], color="#94a3b8", linestyle="--", linewidth=1.1, label="Undeflected"),
-            Line2D([0], [0], color="#1d4ed8", linewidth=2.0, label="Deformed Frame"),
+            Line2D([0], [0], color="#94a3b8", linestyle="--", linewidth=0.9, label="Undeflected"),
+            Line2D([0], [0], color="#0f172a", linewidth=2.4, label="Main Column"),
+            Line2D([0], [0], color="#2563eb", linewidth=1.8, label="Roof Rafter"),
         ]
+        if def_truss_chord_segs:
+            legend_handles_1.append(
+                Line2D([0], [0], color="#0d9488", linewidth=1.45, label="Truss Girder Chords")
+            )
+        if def_truss_web_segs:
+            legend_handles_1.append(
+                Line2D([0], [0], color="#06b6d4", linewidth=0.95, label="Truss Lattice Webs")
+            )
         if orig_brace_segs:
-            legend_handles_1.append(Line2D([0], [0], color="#059669", linewidth=1.5, label="Brace Tension (+)"))
-            legend_handles_1.append(Line2D([0], [0], color="#d97706", linewidth=1.5, label="Brace Comp. (-)"))
+            legend_handles_1.append(
+                Line2D([0], [0], color="#16a34a", linewidth=1.15, label="X-Bracing Tension (+)")
+            )
+            legend_handles_1.append(
+                Line2D([0], [0], color="#ea580c", linewidth=1.15, label="X-Bracing Comp. (-)")
+            )
         ax1.legend(
             handles=legend_handles_1,
             loc="upper left",
-            fontsize=7.8,
+            fontsize=7.2,
             frameon=True,
             facecolor="white",
             edgecolor="#e2e8f0",
@@ -1678,8 +2048,9 @@ def build_3d_diagram_png_bytes(
         _set_equal_3d_bounds(ax1, pts_x, pts_y, pts_z)
 
         # ----- Panel 2: Support Reaction Arrows (3D) -----
-        _add_3d_segments(ax2, orig_frame_segs, "#cbd5e1", 1.0, "-", 0.85)
-        _add_3d_segments(ax2, orig_brace_segs, "#e2e8f0", 0.7, ":", 0.70)
+        _add_3d_segments(ax2, orig_frame_segs, "#cbd5e1", 1.05, "-", 0.85)
+        _add_3d_segments(ax2, orig_truss_segs, "#99f6e4", 0.70, "-", 0.72)
+        _add_3d_segments(ax2, orig_brace_segs, "#bbf7d0", 0.65, ":", 0.72)
         if len(sup_pts) > 0:
             ax2.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#0f172a", marker="s", s=26, zorder=5)
 
@@ -1828,6 +2199,8 @@ def build_plotly_3d_figure(
     def_col: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     def_raf: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     def_tie: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_truss_chord: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_truss_web: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     def_bt: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     def_bc: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
 
@@ -1840,6 +2213,10 @@ def build_plotly_3d_figure(
                 def_bt.append((q0, q1))
             else:
                 def_bc.append((q0, q1))
+        elif cat in ("truss_chord", "chord"):
+            def_truss_chord.append((q0, q1))
+        elif cat == "truss_web":
+            def_truss_web.append((q0, q1))
         else:
             orig_frame.append((p0, p1))
             if cat == "column":
@@ -1875,12 +2252,15 @@ def build_plotly_3d_figure(
             )
         )
 
-    _add_trace_segs(orig_frame, "원형 프레임 (Undeflected)", "#94a3b8", 2.0, dash="dash", opacity=0.65)
-    _add_trace_segs(def_tie, "장변 타이빔/퍼린", "#64748b", 3.0)
-    _add_trace_segs(def_col, "변형 기둥", "#0f172a", 4.5)
-    _add_trace_segs(def_raf, "변형 래프터", "#1d4ed8", 4.5)
-    _add_trace_segs(def_bt, "X-가새 인장 (+)", "#059669", 3.2)
-    _add_trace_segs(def_bc, "X-가새 압축 (-)", "#d97706", 3.2)
+    # 현실적인 유리온실 부재 두께 위계 (주 기둥 > 래프터 > 트러스 상·하현재 > 퍼린 > X-브레이싱 > 트러스 사재)
+    _add_trace_segs(orig_frame, "원형 프레임 (Undeflected)", "#94a3b8", 1.4, dash="dash", opacity=0.45)
+    _add_trace_segs(def_tie, "장변 타이빔 / 퍼린", "#64748b", 2.3)
+    _add_trace_segs(def_truss_web, "트러스 사재 (Lattice Webs)", "#06b6d4", 1.8)
+    _add_trace_segs(def_truss_chord, "트러스 거더 상·하현재 (Chords)", "#0d9488", 3.0)
+    _add_trace_segs(def_bt, "Section X-브레이싱 인장 (+)", "#16a34a", 2.2)
+    _add_trace_segs(def_bc, "Section X-브레이싱 압축 (-)", "#ea580c", 2.2)
+    _add_trace_segs(def_raf, "지붕 래프터 (Rafters)", "#2563eb", 3.8)
+    _add_trace_segs(def_col, "주 기둥 (Columns)", "#0f172a", 5.5)
 
     # 지점 마커 + 반력 툴팁
     sup_x, sup_y, sup_z, sup_text = [], [], [], []
@@ -2083,10 +2463,16 @@ def build_combined_3d_png_bytes(
                 fill="#0F172A",
                 font=cell_title_font,
             )
+            truss_txt = (
+                f" | TrussWeb T/C {res['truss_web_tension_max_kn']:.1f}/{res['truss_web_compression_max_kn']:.1f} kN"
+                if result_3d.get("truss_girder_active")
+                else ""
+            )
             stats_line = (
                 f"Mmax {res['m_max_knm']:.2f} kNm | Vmax {res['v_max_kn']:.2f} kN | "
                 f"Ry_min {res['ry_min_kn']:.2f} kN | dv {res['roof_dv_mm']:.1f} mm | "
                 f"dx {res['eave_dx_mm']:.1f} mm | Brace T/C {res['brace_tension_max_kn']:.1f}/{res['brace_compression_max_kn']:.1f} kN"
+                f"{truss_txt}"
             )
             draw.text((x0 + 16, y0 + 36), stats_line, fill="#475569", font=cell_sub_font)
 
@@ -2367,8 +2753,37 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         )
         include_eave_chord = st.checkbox(
             "처마 트러스 하현재 모델링 (truss_height_m > 0)",
-            value=False,
-            help="JSON에 truss_height_m이 정의된 경우 처마 수평 타이(양단 힌지)를 추가합니다. 1D DSM 교차 검증 시에는 해제를 권장합니다.",
+            value=True,
+            help="단변(X) 처마 레벨에 트러스 거더(또는 수평 타이)를 모델링합니다. 기본 ON으로 실제 유리온실 거동을 반영합니다.",
+        )
+        build_truss_girder = st.checkbox(
+            "단변(X) 트러스 거더 래티스 생성 (build_truss_girder)",
+            value=True,
+            disabled=not include_eave_chord,
+            help="상현재(He) + 수평 하현재(He - truss_height_m) + 대각 사재(래티스 웨브)를 스팬별로 입체 생성합니다.",
+        )
+        truss_pat_label = st.radio(
+            "트러스 거더 사재 패턴",
+            options=["Warren (워렌 래티스)", "Pratt (프랫 수직+사재)"],
+            index=0,
+            horizontal=True,
+            disabled=not (include_eave_chord and build_truss_girder),
+        )
+        truss_pattern = "pratt" if "Pratt" in truss_pat_label else "warren"
+        truss_panels = int(
+            st.slider(
+                "트러스 거더 분할 수 (패널)",
+                min_value=4,
+                max_value=10,
+                value=6,
+                step=1,
+                disabled=not (include_eave_chord and build_truss_girder),
+                help="각 스팬(Span)당 트러스 거더 대각 사재 분할 수입니다 (기본 6분할).",
+            )
+        )
+        st.caption(
+            f"사재 규격: `{params['arch_truss_web_spec']}` "
+            f"(등가 A = `{params['truss_web_A_m2'] * 1e4:.2f} cm²`)"
         )
 
     # 3D 해석 실행 (메인 모델 + 브레이싱 ON vs OFF 비교 모델)
@@ -2383,6 +2798,9 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             valley_snow_factor=valley_snow_factor,
             seismic_cs=seismic_cs,
             include_eave_chord=include_eave_chord,
+            build_truss_girder=build_truss_girder,
+            truss_pattern=truss_pattern,
+            truss_panels=truss_panels,
         )
         result_braced = result_main if bracing_enabled else None
         result_unbraced = result_main if not bracing_enabled else None
@@ -2398,6 +2816,9 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                     valley_snow_factor=valley_snow_factor,
                     seismic_cs=seismic_cs,
                     include_eave_chord=include_eave_chord,
+                    build_truss_girder=build_truss_girder,
+                    truss_pattern=truss_pattern,
+                    truss_panels=truss_panels,
                 )
             if result_unbraced is None:
                 result_unbraced = run_cached_3d_analysis(
@@ -2410,21 +2831,32 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                     valley_snow_factor=valley_snow_factor,
                     seismic_cs=seismic_cs,
                     include_eave_chord=include_eave_chord,
+                    build_truss_girder=build_truss_girder,
+                    truss_pattern=truss_pattern,
+                    truss_panels=truss_panels,
                 )
     except Exception as exc:
         st.error(f"PyNite 3D 구조해석 중 오류가 발생했습니다: {exc}")
         st.stop()
 
+    truss_girder_active = bool(result_main.get("truss_girder_active", False))
+    eff_truss_h_m = float(result_main.get("effective_truss_h_m", params["truss_height_m"]))
+
     # 상단 워크벤치 메타 정보 업데이트
     total_w = params["span_m"] * params["frame_spans"]
     total_l = params["section_bay_m"] * n_bays_z
+    truss_meta_txt = (
+        f", 트러스 거더 {result_main['n_truss_chords']}현재+{result_main['n_truss_webs']}사재"
+        if truss_girder_active
+        else ""
+    )
     header_slot.markdown(
         f"""
         <div class="wb-title">struct_analysis JSON → PyNite 3D 입체 프레임 교차 검증 워크벤치</div>
         <div class="wb-meta">
             모델: {html.escape(source_label)} &nbsp;·&nbsp;
             3D 외형: {total_w:.1f}m(X) × {total_l:.1f}m(Z) × {params["eave_h_m"] + params["roof_h_m"]:.1f}m(Y) &nbsp;·&nbsp;
-            3D 절점 {result_main["n_nodes"]}개 / 부재 {result_main["n_members"]}개 (X-가새 {result_main["n_braces"]}개)
+            3D 절점 {result_main["n_nodes"]}개 / 부재 {result_main["n_members"]}개 (X-가새 {result_main["n_braces"]}개{truss_meta_txt})
         </div>
         """,
         unsafe_allow_html=True,
@@ -2439,16 +2871,20 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     ver_disp = raw_ver if raw_ver.startswith(("v", "V")) or raw_ver == "-" else f"v{raw_ver}"
     sup_label = "고정 지점 (Fixed)" if params["base_support"] == "fixed" else "핀 지점 (Pinned)"
     brace_label = f"ON ({bracing_area_cm2:.1f} cm²)" if bracing_enabled else "OFF"
+    truss_badge = (
+        f"트러스 {truss_pattern.title()} {truss_panels}분할 (Ht {eff_truss_h_m:.2f}m)"
+        if truss_girder_active
+        else ("단순 타이" if include_eave_chord else "트러스 OFF")
+    )
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         render_kpi_card("스키마 / 3D 솔버", f"{schema_name} / {ver_disp}")
     with k2:
-        truss_note = f", Ht {params['truss_height_m']:.2f}m" if params["truss_height_m"] > 0 else ""
         render_kpi_card(
             "3D 골조 규모",
             f"{params['span_m']:g}m × {params['frame_spans']}연동 × {n_bays_z}베이",
-            f"He {params['eave_h_m']:g}m{truss_note}",
+            f"He {params['eave_h_m']:g}m · {truss_badge}",
         )
     with k3:
         render_kpi_card("지점 / X-가새", f"{sup_label}", f"가새 {brace_label}")
@@ -2467,7 +2903,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 f"- 스팬(`span_m`): `{params['span_m']:.2f} m` × `{params['frame_spans']}연동`\n"
                 f"- 장변 베이(`section_bay_m`): `{params['section_bay_m']:.2f} m` × `{n_bays_z}베이`\n"
                 f"- 처마고(`eave_h_m`): `{params['eave_h_m']:.2f} m`, 지붕고(`roof_h_m`): `{params['roof_h_m']:.2f} m`\n"
-                f"- 트러스고(`truss_height_m`): `{params['truss_height_m']:.2f} m`"
+                f"- 트러스고(`truss_height_m`): `{eff_truss_h_m:.2f} m` ({truss_badge})"
             )
         with c_b:
             st.markdown(
@@ -2475,6 +2911,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 f"- 탄성계수 `E`: `{params['E_mpa']:,.0f} MPa`, 항복강도 `Fy`: `{params['Fy_mpa']:,.0f} MPa`\n"
                 f"- 기둥: `A = {params['col_A_m2']*1e4:.2f} cm²`, `I = {params['col_I_m4']*1e8:.1f} cm⁴`\n"
                 f"- 래프터: `A = {params['raf_A_m2']*1e4:.2f} cm²`, `I = {params['raf_I_m4']*1e8:.1f} cm⁴`\n"
+                f"- 트러스 사재(`arch_truss_web_spec`): `{params['arch_truss_web_spec']}` (`A = {params['truss_web_A_m2']*1e4:.2f} cm²`, 양단 힌지)\n"
                 f"- X-가새: `A = {bracing_area_cm2:.2f} cm²` (양단 힌지)"
             )
         with c_c:
@@ -2497,6 +2934,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         result_braced=result_braced,
         result_unbraced=result_unbraced,
         bracing_enabled=bracing_enabled,
+        truss_girder_active=truss_girder_active,
     )
 
     # ---------------------------------------------------------------------------
@@ -2531,7 +2969,25 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         hide_index=True,
     )
 
-    # 브레이싱 ON vs OFF 비교 요약 카드 (처마 횡변위 감소율 % + 가새 최대 인장/압축 축력)
+    # 전 조합 포락 축력 (트러스 사재 및 X-가새)
+    env_tw_t = max(
+        (r["truss_web_tension_max_kn"] for r in result_main["combo_results"].values()),
+        default=0.0,
+    )
+    env_tw_c = max(
+        (r["truss_web_compression_max_kn"] for r in result_main["combo_results"].values()),
+        default=0.0,
+    )
+    env_brace_main_t = max(
+        (r["brace_tension_max_kn"] for r in result_main["combo_results"].values()),
+        default=0.0,
+    )
+    env_brace_main_c = max(
+        (r["brace_compression_max_kn"] for r in result_main["combo_results"].values()),
+        default=0.0,
+    )
+
+    # 브레이싱 ON vs OFF 비교 및 트러스 사재 최대 축력 요약 카드
     if compare_bracing and result_braced is not None and result_unbraced is not None:
         wx_on = result_braced["combo_results"]["LC4"]["eave_dx_mm"]
         wx_off = result_unbraced["combo_results"]["LC4"]["eave_dx_mm"]
@@ -2556,11 +3012,11 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         st.write("")
         st.markdown(
             '<div class="section-sub" style="margin-bottom:0.45rem;font-weight:600;color:#334155;">'
-            "브레이싱 ON vs OFF 비교 요약 (처마 횡변위 감소율 및 X-가새 최대 인장/압축 축력)"
+            "브레이싱 ON vs OFF 비교 및 트러스 사재 최대 축력 요약 (전 조합 포락)"
             "</div>",
             unsafe_allow_html=True,
         )
-        bc1, bc2, bc3, bc4 = st.columns(4)
+        bc1, bc2, bc3 = st.columns(3)
         with bc1:
             render_kpi_card(
                 "X방향 풍하중 (LC4) δx 감소율",
@@ -2579,11 +3035,42 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 f"{red_z:.1f}% 감소",
                 f"OFF {wz_off:.2f} → ON {wz_on:.2f} mm",
             )
-        with bc4:
+
+        st.write("")
+        ax_c1, ax_c2 = st.columns(2)
+        with ax_c1:
             render_kpi_card(
-                "X-가새 최대 축력 (전 조합 포락)",
-                f"인장 {env_brace_t:.2f} / 압축 {env_brace_c:.2f}",
-                "kN",
+                "트러스 사재 최대 축력 (인장 / 압축 kN)",
+                f"인장 {env_tw_t:.2f} / 압축 {env_tw_c:.2f} kN" if truss_girder_active else "트러스 거더 OFF",
+                f"규격 {params['arch_truss_web_spec']} · {truss_pattern.title()} {truss_panels}분할"
+                if truss_girder_active
+                else "사이드바에서 활성화 가능",
+            )
+        with ax_c2:
+            render_kpi_card(
+                "Section X-가새 최대 축력 (인장 / 압축 kN)",
+                f"인장 {env_brace_t:.2f} / 압축 {env_brace_c:.2f} kN",
+                f"단면적 {bracing_area_cm2:.1f} cm² · 양 끝단 베이",
+            )
+        st.write("")
+    elif truss_girder_active or bracing_enabled:
+        st.write("")
+        ax_c1, ax_c2 = st.columns(2)
+        with ax_c1:
+            render_kpi_card(
+                "트러스 사재 최대 축력 (인장 / 압축 kN)",
+                f"인장 {env_tw_t:.2f} / 압축 {env_tw_c:.2f} kN" if truss_girder_active else "트러스 거더 OFF",
+                f"규격 {params['arch_truss_web_spec']} · {truss_pattern.title()} {truss_panels}분할"
+                if truss_girder_active
+                else "사이드바에서 활성화 가능",
+            )
+        with ax_c2:
+            render_kpi_card(
+                "Section X-가새 최대 축력 (인장 / 압축 kN)",
+                f"인장 {env_brace_main_t:.2f} / 압축 {env_brace_main_c:.2f} kN"
+                if bracing_enabled
+                else "X-가새 OFF",
+                f"단면적 {bracing_area_cm2:.1f} cm²" if bracing_enabled else "사이드바에서 활성화 가능",
             )
         st.write("")
 
@@ -2604,7 +3091,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         st.warning(
             f"허용 오차 기준({error_threshold:.1f}%) 초과 조합: "
             + " · ".join(exceeded_msgs)
-            + "\n\n3D 공간 강성(지붕·측벽 X-가새 하중 분배), 연동부 골짜기 편심 적설(`valley_snow_factor`), 또는 1D/3D 지점 조건 차이에 의한 영향인지 확인해 주세요."
+            + "\n\n3D 공간 강성(처마 트러스 거더 및 지붕·측벽 X-가새 하중 분배), 연동부 골짜기 편심 적설(`valley_snow_factor`), 또는 1D/3D 지점 조건 차이에 의한 영향인지 확인해 주세요."
         )
     elif has_js_ref:
         st.success(
@@ -2614,11 +3101,11 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     st.write("")
 
     # ---------------------------------------------------------------------------
-    # 섹션 2: 3D 입체 프레임 조합별 상세 해석 결과표 (반력, 양압, 처짐, 가새 축력)
+    # 섹션 2: 3D 입체 프레임 조합별 상세 해석 결과표 (반력, 양압, 처짐, 트러스 사재·가새 축력)
     # ---------------------------------------------------------------------------
     st.markdown(
         '<div class="section-heading">2. 3D 입체 프레임 하중 조합별 상세 결과 (PyNiteFEA)</div>'
-        '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz) 및 X-가새 최대 인장/압축 축력을 출력합니다.</div>',
+        '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz), 트러스 사재 및 X-가새 최대 인장/압축 축력을 출력합니다.</div>',
         unsafe_allow_html=True,
     )
     st.dataframe(
@@ -2748,12 +3235,19 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                                 f"**{cid}** · {COMBO_FORMULA_MAP[cid]}{uls_tag} "
                                 f"&nbsp;·&nbsp; 확대 배율 **×{sc_val:.1f}**"
                             )
+                            truss_cap = (
+                                f" · 트러스 사재 `{c_res['truss_web_axial_max_kn']:.2f} kN` "
+                                f"(인장 `{c_res['truss_web_tension_max_kn']:.2f}` / 압축 `{c_res['truss_web_compression_max_kn']:.2f}`)"
+                                if truss_girder_active
+                                else ""
+                            )
                             st.caption(
                                 f"Mmax `{c_res['m_max_knm']:.2f} kN·m` · Vmax `{c_res['v_max_kn']:.2f} kN` · "
                                 f"Ry_min `{c_res['ry_min_kn']:.2f} kN` · "
                                 f"δv `{c_res['roof_dv_mm']:.2f} mm` · δx `{c_res['eave_dx_mm']:.2f} mm` · "
                                 f"가새 최대축력 `{c_res['brace_axial_max_kn']:.2f} kN` "
                                 f"(인장 `{c_res['brace_tension_max_kn']:.2f}` / 압축 `{c_res['brace_compression_max_kn']:.2f}`)"
+                                f"{truss_cap}"
                             )
                             if err_tb:
                                 st.error(f"{cid} Matplotlib 3D PNG 생성 중 오류가 발생했습니다.")
@@ -2775,11 +3269,17 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             )
             p_res = result_main["combo_results"][plotly_cid]
             p_scale = rendered_map[plotly_cid][1]
+            p_truss_cap = (
+                f" · 트러스 사재 인장 `{p_res['truss_web_tension_max_kn']:.2f} kN` / 압축 `{p_res['truss_web_compression_max_kn']:.2f} kN`"
+                if truss_girder_active
+                else ""
+            )
             st.caption(
                 f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
                 f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
                 f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
                 f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
+                f"{p_truss_cap}"
             )
             try:
                 plotly_fig = build_plotly_3d_figure(result_main, plotly_cid, p_scale)
@@ -2818,16 +3318,26 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         "valley_snow_factor": valley_snow_factor,
         "seismic_cs": seismic_cs,
         "include_eave_chord": include_eave_chord,
+        "build_truss_girder": build_truss_girder,
+        "truss_girder_active": truss_girder_active,
+        "truss_pattern": truss_pattern,
+        "truss_panels": truss_panels,
+        "arch_truss_web_spec": params["arch_truss_web_spec"],
+        "truss_web_A_cm2": round(params["truss_web_A_m2"] * 1e4, 3),
         "span_m": params["span_m"],
         "section_bay_m": params["section_bay_m"],
         "eave_h_m": params["eave_h_m"],
         "roof_h_m": params["roof_h_m"],
-        "truss_height_m": params["truss_height_m"],
+        "truss_height_m": eff_truss_h_m,
         "frame_spans": params["frame_spans"],
         "base_support": params["base_support"],
         "n_nodes": result_main["n_nodes"],
         "n_members": result_main["n_members"],
         "n_braces": result_main["n_braces"],
+        "n_truss_chords": result_main["n_truss_chords"],
+        "n_truss_webs": result_main["n_truss_webs"],
+        "truss_web_tension_max_kn": round(env_tw_t, 2),
+        "truss_web_compression_max_kn": round(env_tw_c, 2),
     }
     bundle_json_bytes = build_bundle_json_bytes(
         cross_df=cross_df,
