@@ -3204,6 +3204,668 @@ def build_bundle_json_bytes(
     return json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
+def _extract_section_spec_str(
+    sections_obj: dict[str, Any],
+    keys: tuple[str, ...],
+    default_spec: str,
+) -> str:
+    """sections 딕셔너리에서 규격 문자열(예: 'RHS 125x75x3.2t', 'C-75x45x3.2t')을 추출합니다."""
+    if not isinstance(sections_obj, dict):
+        return default_spec
+    for k in keys:
+        val = sections_obj.get(k)
+        if isinstance(val, dict):
+            for sub_k in ("spec", "name", "profile", "label"):
+                sv = val.get(sub_k)
+                if sv is not None and str(sv).strip():
+                    return str(sv).strip()
+        elif isinstance(val, str) and val.strip():
+            return val.strip()
+    return default_spec
+
+
+def build_freecad_script_bytes(
+    data: dict[str, Any],
+    params: dict[str, Any],
+    pynite_3d_meta: dict[str, Any],
+) -> bytes:
+    """
+    현재 3D 온실 모델 설정(스팬·측고·지붕고·n_bays_z·단면 규격·절점·부재)을 반영한
+    독립 실행형 FreeCAD 3D CAD/BIM 생성 스크립트(generate_freecad_model.py)를 동적으로 생성합니다.
+    """
+    sections_obj = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+
+    col_spec = _extract_section_spec_str(
+        sections_obj, ("column", "col", "main_column"), "RHS 125x75x3.2t"
+    )
+    raf_spec = _extract_section_spec_str(
+        sections_obj, ("rafter_truss_eq", "rafter", "roof_rafter"), "C-75x45x3.2t"
+    )
+    chord_spec = _extract_section_spec_str(
+        sections_obj, ("truss_chord", "eave_chord", "chord", "rafter_truss_eq"), "RHS 60x40x2.3t"
+    )
+    web_spec = str(params.get("arch_truss_web_spec") or DEFAULT_TRUSS_WEB_SPEC).strip()
+    tie_spec = _extract_section_spec_str(
+        sections_obj, ("purlin", "tie_beam", "gutter", "eave_tie"), "RHS 60x40x2.3t"
+    )
+
+    bracing_area_cm2 = float(pynite_3d_meta.get("bracing_area_cm2", 2.0))
+    eq_rod_d_mm = max(8.0, round(2.0 * math.sqrt((max(bracing_area_cm2, 0.25) * 100.0) / math.pi), 1))
+    brace_spec = _extract_section_spec_str(
+        sections_obj, ("brace", "bracing", "x_brace"), f"ROD D{eq_rod_d_mm:.1f}"
+    )
+
+    embedded_payload = {
+        "schema": "greenhouse_freecad_model_v1",
+        "geometry": {
+            "span_m": float(params["span_m"]),
+            "frame_spans": int(params["frame_spans"]),
+            "eave_h_m": float(params["eave_h_m"]),
+            "roof_h_m": float(params["roof_h_m"]),
+            "truss_height_m": float(pynite_3d_meta.get("truss_height_m", params.get("truss_height_m", 0.0))),
+            "section_bay_m": float(params["section_bay_m"]),
+            "n_bays_z": int(pynite_3d_meta.get("n_bays_z", 3)),
+            "base_support": str(params.get("base_support", "fixed")),
+        },
+        "options": {
+            "include_eave_chord": bool(pynite_3d_meta.get("include_eave_chord", True)),
+            "build_truss_girder": bool(pynite_3d_meta.get("build_truss_girder", True)),
+            "truss_girder_active": bool(pynite_3d_meta.get("truss_girder_active", True)),
+            "truss_pattern": str(pynite_3d_meta.get("truss_pattern", "warren")),
+            "truss_panels": int(pynite_3d_meta.get("truss_panels", 6)),
+            "bracing_enabled": bool(pynite_3d_meta.get("bracing_enabled", True)),
+            "bracing_area_cm2": bracing_area_cm2,
+        },
+        "sections": {
+            "column": {"spec": col_spec, "A_m2": float(params["col_A_m2"]), "I_m4": float(params["col_I_m4"])},
+            "rafter_truss_eq": {"spec": raf_spec, "A_m2": float(params["raf_A_m2"]), "I_m4": float(params["raf_I_m4"])},
+            "truss_chord": {"spec": chord_spec},
+            "truss_web": {"spec": web_spec, "A_m2": float(params["truss_web_A_m2"])},
+            "tie_beam": {"spec": tie_spec},
+            "brace": {"spec": brace_spec, "A_cm2": bracing_area_cm2},
+        },
+        "nodes": data.get("nodes", []) if isinstance(data.get("nodes"), list) else [],
+        "elements": data.get("elements", []) if isinstance(data.get("elements"), list) else [],
+    }
+    embedded_json_str = json.dumps(embedded_payload, ensure_ascii=False, indent=2)
+    # raw triple-quoted string 안전 이스케이프
+    safe_embedded_json = embedded_json_str.replace("'''", "\\'\\'\\'")
+
+    script_template = '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+온실 3D 입체 프레임 FreeCAD CAD/BIM 자동 생성 스크립트 (generate_freecad_model.py)
+================================================================================
+- 같은 폴더에 `struct_model.json`이 있으면 자동으로 불러와 병합하고,
+  없으면 아래 `EMBEDDED_MODEL`(현재 앱 설정값)을 사용해 즉시 3D 솔리드를 생성합니다.
+- 각 부재 규격 문자열(예: RHS 125x75x3.2t, C-75x45x3.2t, SHS 25x25x2.3t)을 파싱해
+  실제 단면 폭·높이·두께가 반영된 3D 중공 사각관/원형강관 솔리드를 생성합니다.
+- 기둥, 래프터, 단변(X) 처마 트러스 거더(상·하현재+사재), 장변(Z) 타이/퍼린 및 X-브레이싱을
+  `n_bays_z`만큼 Z축 방향으로 반복 배치합니다.
+- 완성된 3D 골조를 `greenhouse_frame.step` 및 `greenhouse_frame.dxf`로 자동 내보냅니다.
+
+실행 방법 (PC FreeCAD 설치 환경):
+  freecadcmd generate_freecad_model.py
+  freecadcmd generate_freecad_model.py --input struct_model.json --out-dir ./output
+  freecadcmd generate_freecad_model.py --export-ifc
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# 1. 현재 웹 앱에서 내보낸 기본 3D 온실 모델 파라미터 (독립 실행용 내장 데이터)
+# ---------------------------------------------------------------------------
+EMBEDDED_MODEL: dict[str, Any] = json.loads(r\'\'\'__EMBEDDED_JSON__\'\'\')
+
+
+# ---------------------------------------------------------------------------
+# 2. struct_model.json 외부 파일 로드 및 병합
+# ---------------------------------------------------------------------------
+def _extract_spec_from_obj(sections: dict[str, Any], keys: tuple[str, ...], fallback: str) -> str:
+    if not isinstance(sections, dict):
+        return fallback
+    for k in keys:
+        v = sections.get(k)
+        if isinstance(v, dict):
+            for sk in ("spec", "name", "profile", "label"):
+                sv = v.get(sk)
+                if sv is not None and str(sv).strip():
+                    return str(sv).strip()
+        elif isinstance(v, str) and v.strip():
+            return v.strip()
+    return fallback
+
+
+def load_model_config(json_path: str | None = None) -> dict[str, Any]:
+    """같은 폴더의 struct_model.json(또는 지정 경로)을 읽어 내장 파라미터에 병합합니다."""
+    cfg = json.loads(json.dumps(EMBEDDED_MODEL))
+    script_dir = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+    candidate = json_path or os.path.join(script_dir, "struct_model.json")
+
+    if candidate and os.path.isfile(candidate):
+        print(f"[INFO] 외부 모델 파일 로드: {candidate}")
+        with open(candidate, "r", encoding="utf-8") as fp:
+            ext = json.load(fp)
+        if isinstance(ext, dict):
+            ext_geom = ext.get("geometry") if isinstance(ext.get("geometry"), dict) else {}
+            for k in (
+                "span_m",
+                "frame_spans",
+                "eave_h_m",
+                "roof_h_m",
+                "truss_height_m",
+                "section_bay_m",
+                "n_bays_z",
+                "base_support",
+            ):
+                if ext_geom.get(k) is not None:
+                    cfg["geometry"][k] = ext_geom[k]
+                elif ext.get(k) is not None:
+                    cfg["geometry"][k] = ext[k]
+
+            ext_opt = ext.get("options") if isinstance(ext.get("options"), dict) else {}
+            for k in (
+                "include_eave_chord",
+                "build_truss_girder",
+                "truss_girder_active",
+                "truss_pattern",
+                "truss_panels",
+                "bracing_enabled",
+                "bracing_area_cm2",
+            ):
+                if ext_opt.get(k) is not None:
+                    cfg["options"][k] = ext_opt[k]
+                elif ext.get(k) is not None:
+                    cfg["options"][k] = ext[k]
+
+            ext_sec = ext.get("sections") if isinstance(ext.get("sections"), dict) else {}
+            if ext_sec:
+                cfg["sections"]["column"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("column", "col"), cfg["sections"]["column"]["spec"]
+                )
+                cfg["sections"]["rafter_truss_eq"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("rafter_truss_eq", "rafter"), cfg["sections"]["rafter_truss_eq"]["spec"]
+                )
+                cfg["sections"]["truss_chord"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("truss_chord", "chord", "rafter_truss_eq"), cfg["sections"]["truss_chord"]["spec"]
+                )
+                cfg["sections"]["truss_web"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("arch_truss_web_spec", "truss_web"), cfg["sections"]["truss_web"]["spec"]
+                )
+                cfg["sections"]["tie_beam"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("purlin", "tie_beam", "gutter"), cfg["sections"]["tie_beam"]["spec"]
+                )
+                cfg["sections"]["brace"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("brace", "bracing"), cfg["sections"]["brace"]["spec"]
+                )
+            for top_web_key in ("arch_truss_web_spec",):
+                if ext.get(top_web_key):
+                    cfg["sections"]["truss_web"]["spec"] = str(ext[top_web_key]).strip()
+                elif ext_geom.get(top_web_key):
+                    cfg["sections"]["truss_web"]["spec"] = str(ext_geom[top_web_key]).strip()
+
+            if isinstance(ext.get("nodes"), list) and ext["nodes"]:
+                cfg["nodes"] = ext["nodes"]
+            if isinstance(ext.get("elements"), list) and ext["elements"]:
+                cfg["elements"] = ext["elements"]
+    else:
+        print("[INFO] struct_model.json 미발견 -> 스크립트 내장 파라미터(EMBEDDED_MODEL) 사용")
+
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# 3. 단면 규격 문자열 파서 (RHS / SHS / C-형강 / CHS / ROD)
+# ---------------------------------------------------------------------------
+def parse_section_spec(
+    spec_raw: Any,
+    default_h: float = 75.0,
+    default_b: float = 45.0,
+    default_t: float = 2.3,
+) -> dict[str, Any]:
+    """
+    규격 문자열(예: 'RHS 125x75x3.2t', 'C-75x45x3.2t', 'SHS 25x25x2.3t', 'CHS 48.6x2.3t', 'ROD D16')을
+    파싱해 실제 단면 치수(mm)를 반환합니다.
+    """
+    if isinstance(spec_raw, dict):
+        spec_str = str(spec_raw.get("spec") or spec_raw.get("name") or "").strip()
+    else:
+        spec_str = str(spec_raw or "").strip()
+
+    upper = spec_str.upper()
+    nums = [float(x) for x in re.findall(r"\\d+(?:\\.\\d+)?", spec_str)]
+
+    # 원형 강봉 / 강관 (ROD, D16, CHS, PIPE)
+    if any(tok in upper for tok in ("ROD", "BAR", "ROUND")) or re.match(r"^D\\d", upper):
+        d_mm = nums[0] if nums else 16.0
+        return {"shape": "circle", "d_mm": max(d_mm, 6.0), "t_mm": 0.0, "spec": spec_str or f"ROD D{d_mm:.1f}"}
+
+    if any(tok in upper for tok in ("CHS", "PIPE", "Ø")):
+        if len(nums) >= 2:
+            d_mm, t_mm = nums[0], nums[1]
+        elif len(nums) == 1:
+            d_mm, t_mm = nums[0], default_t
+        else:
+            d_mm, t_mm = 31.8, 2.0
+        return {"shape": "circle", "d_mm": max(d_mm, 10.0), "t_mm": max(t_mm, 0.0), "spec": spec_str}
+
+    # 사각관 / 각파이프 / C-형강 (실제 폭·높이·두께를 가진 3D 사각관 솔리드)
+    if len(nums) >= 4 and upper.startswith(("C-", "C ", "LC", "H-", "H ")):
+        # 예: C-100x50x20x3.2t (높이 x 폭 x 립 x 두께) 또는 H-150x75x5x7
+        h_mm, b_mm, t_mm = nums[0], nums[1], nums[-1]
+    elif len(nums) >= 3:
+        # 예: RHS 125x75x3.2t, C-75x45x3.2t, SHS 25x25x2.3t
+        h_mm, b_mm, t_mm = nums[0], nums[1], nums[2]
+    elif len(nums) == 2:
+        if any(tok in upper for tok in ("SHS", "SQ", "□")):
+            h_mm, b_mm, t_mm = nums[0], nums[0], nums[1]
+        else:
+            h_mm, b_mm, t_mm = nums[0], nums[1], default_t
+    elif len(nums) == 1:
+        h_mm, b_mm, t_mm = nums[0], nums[0], default_t
+    else:
+        h_mm, b_mm, t_mm = default_h, default_b, default_t
+
+    h_mm = max(h_mm, 10.0)
+    b_mm = max(b_mm, 10.0)
+    t_mm = max(min(t_mm, min(h_mm, b_mm) * 0.45), 0.5)
+    return {
+        "shape": "rect",
+        "h_mm": h_mm,
+        "b_mm": b_mm,
+        "t_mm": t_mm,
+        "spec": spec_str or f"RHS {h_mm:g}x{b_mm:g}x{t_mm:g}t",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. 3D 온실 골조 부재 리스트 생성 (X=단변 스팬, Y=높이, Z=장변 베이 n_bays_z)
+# ---------------------------------------------------------------------------
+def build_3d_member_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    기둥, 래프터, 처마 트러스 거더(상·하현재+사재), 장변 타이/퍼린, 장변 X-브레이싱을
+    n_bays_z만큼 Z축 방향으로 반복 배치한 3D 부재 좌표(m) 리스트를 생성합니다.
+    """
+    geom = cfg["geometry"]
+    opt = cfg["options"]
+    sec = cfg["sections"]
+
+    span_w = float(geom["span_m"])
+    n_spans = max(1, int(geom["frame_spans"]))
+    eave_h = float(geom["eave_h_m"])
+    roof_h = float(geom["roof_h_m"])
+    bay_s = float(geom["section_bay_m"])
+    n_bays_z = max(1, int(geom.get("n_bays_z", 3)))
+    n_frames_z = n_bays_z + 1
+
+    include_eave_chord = bool(opt.get("include_eave_chord", True))
+    build_truss_girder = bool(opt.get("build_truss_girder", True))
+    truss_h = float(geom.get("truss_height_m", 0.0) or 0.0)
+    eff_truss_h = truss_h if truss_h > 1e-6 else (0.50 if (include_eave_chord and build_truss_girder) else 0.0)
+    truss_active = bool(include_eave_chord and build_truss_girder and eff_truss_h > 1e-6)
+    truss_pattern = str(opt.get("truss_pattern", "warren")).lower()
+    truss_panels = max(4, int(opt.get("truss_panels", 6)))
+    bracing_enabled = bool(opt.get("bracing_enabled", True))
+
+    col_spec = sec["column"]["spec"]
+    raf_spec = sec["rafter_truss_eq"]["spec"]
+    chord_spec = sec["truss_chord"]["spec"]
+    web_spec = sec["truss_web"]["spec"]
+    tie_spec = sec["tie_beam"]["spec"]
+    brace_spec = sec["brace"]["spec"]
+
+    y_truss_bot = eave_h - eff_truss_h
+    members: list[dict[str, Any]] = []
+
+    def _add(name: str, category: str, p1: tuple[float, float, float], p2: tuple[float, float, float], spec: str) -> None:
+        members.append({"name": name, "category": category, "p1_m": p1, "p2_m": p2, "spec": spec})
+
+    # 2D JSON nodes/elements가 주어지면 기둥·래프터 좌표 기준으로 우선 활용
+    raw_nodes = cfg.get("nodes") if isinstance(cfg.get("nodes"), list) else []
+    raw_elems = cfg.get("elements") if isinstance(cfg.get("elements"), list) else []
+    node_2d_map: dict[Any, tuple[float, float]] = {}
+    for nd in raw_nodes:
+        if isinstance(nd, dict) and "id" in nd and "x_m" in nd and "y_m" in nd:
+            node_2d_map[nd["id"]] = (float(nd["x_m"]), float(nd["y_m"]))
+
+    has_valid_2d = bool(node_2d_map and raw_elems)
+
+    # A) 횡방향 주골조 (Z축 방향으로 n_bays_z + 1개 프레임 반복 배치)
+    for z_idx in range(n_frames_z):
+        z_m = z_idx * bay_s
+
+        if has_valid_2d:
+            for e_idx, el in enumerate(raw_elems):
+                if el.get("i") not in node_2d_map or el.get("j") not in node_2d_map:
+                    continue
+                x1, y1 = node_2d_map[el["i"]]
+                x2, y2 = node_2d_map[el["j"]]
+                role = str(el.get("role", "")).lower()
+                if role.startswith("col"):
+                    _add(f"COL_{e_idx}_{z_idx}", "Columns", (x1, y1, z_m), (x2, y2, z_m), col_spec)
+                elif role.startswith("rafter"):
+                    _add(f"RAF_{e_idx}_{z_idx}", "Rafters", (x1, y1, z_m), (x2, y2, z_m), raf_spec)
+                else:
+                    _add(f"MEM_{e_idx}_{z_idx}", "Rafters", (x1, y1, z_m), (x2, y2, z_m), raf_spec)
+        else:
+            for s_idx in range(n_spans + 1):
+                x_m = s_idx * span_w
+                _add(f"COL_{s_idx}_{z_idx}", "Columns", (x_m, 0.0, z_m), (x_m, eave_h, z_m), col_spec)
+            for s_idx in range(n_spans):
+                x0 = s_idx * span_w
+                xr = x0 + span_w / 2.0
+                x1 = (s_idx + 1) * span_w
+                _add(f"RAF_L_{s_idx}_{z_idx}", "Rafters", (x0, eave_h, z_m), (xr, eave_h + roof_h, z_m), raf_spec)
+                _add(f"RAF_R_{s_idx}_{z_idx}", "Rafters", (xr, eave_h + roof_h, z_m), (x1, eave_h, z_m), raf_spec)
+
+        # 단변(X) 처마 트러스 거더 (상현재 + 하현재 + 대각/수직 사재)
+        for s_idx in range(n_spans):
+            x0 = s_idx * span_w
+            x1 = (s_idx + 1) * span_w
+            if truss_active:
+                dx_p = span_w / truss_panels
+                # 연속 상현재 & 하현재
+                _add(f"TC_TOP_{s_idx}_{z_idx}", "Truss_Chords", (x0, eave_h, z_m), (x1, eave_h, z_m), chord_spec)
+                _add(f"TC_BOT_{s_idx}_{z_idx}", "Truss_Chords", (x0, y_truss_bot, z_m), (x1, y_truss_bot, z_m), chord_spec)
+
+                top_pts = [(x0 + k * dx_p, eave_h, z_m) for k in range(truss_panels + 1)]
+                if truss_pattern == "pratt":
+                    bot_pts = [(x0 + k * dx_p, y_truss_bot, z_m) for k in range(truss_panels + 1)]
+                    for k in range(1, truss_panels):
+                        _add(f"TW_V_{s_idx}_{k}_{z_idx}", "Truss_Webs", bot_pts[k], top_pts[k], web_spec)
+                    for k in range(truss_panels):
+                        if k < truss_panels / 2.0:
+                            _add(f"TW_D_{s_idx}_{k}_{z_idx}", "Truss_Webs", top_pts[k], bot_pts[k + 1], web_spec)
+                        else:
+                            _add(f"TW_D_{s_idx}_{k}_{z_idx}", "Truss_Webs", bot_pts[k], top_pts[k + 1], web_spec)
+                else:
+                    # Warren 래티스 패턴
+                    for k in range(truss_panels):
+                        mid_b = (x0 + (k + 0.5) * dx_p, y_truss_bot, z_m)
+                        _add(f"TW_DL_{s_idx}_{k}_{z_idx}", "Truss_Webs", top_pts[k], mid_b, web_spec)
+                        _add(f"TW_DR_{s_idx}_{k}_{z_idx}", "Truss_Webs", mid_b, top_pts[k + 1], web_spec)
+            elif include_eave_chord and eff_truss_h > 1e-6:
+                _add(f"CHORD_{s_idx}_{z_idx}", "Truss_Chords", (x0, eave_h, z_m), (x1, eave_h, z_m), chord_spec)
+
+    # B) 장변(Z) 처마 타이빔(거터) 및 마루 퍼린
+    for b_idx in range(n_bays_z):
+        z0 = b_idx * bay_s
+        z1 = (b_idx + 1) * bay_s
+        for s_idx in range(n_spans + 1):
+            x_m = s_idx * span_w
+            _add(f"TIE_E_{s_idx}_{b_idx}", "Tie_Purlins", (x_m, eave_h, z0), (x_m, eave_h, z1), tie_spec)
+        for s_idx in range(n_spans):
+            xr = s_idx * span_w + span_w / 2.0
+            _add(f"PUR_R_{s_idx}_{b_idx}", "Tie_Purlins", (xr, eave_h + roof_h, z0), (xr, eave_h + roof_h, z1), tie_spec)
+
+    # C) 장변(Z) 양 끝단 베이 측벽 & 지붕 X-브레이싱
+    if bracing_enabled and n_bays_z >= 1:
+        end_bays = [0] if n_bays_z == 1 else [0, n_bays_z - 1]
+        y_wall_top = y_truss_bot if truss_active else eave_h
+        for b_idx in end_bays:
+            z0 = b_idx * bay_s
+            z1 = (b_idx + 1) * bay_s
+            # 좌/우 측벽 X-가새
+            for side_lbl, s_idx in (("L", 0), ("R", n_spans)):
+                x_m = s_idx * span_w
+                _add(f"BR_W{side_lbl}_A_{b_idx}", "X_Bracing", (x_m, 0.0, z0), (x_m, y_wall_top, z1), brace_spec)
+                _add(f"BR_W{side_lbl}_B_{b_idx}", "X_Bracing", (x_m, y_wall_top, z0), (x_m, 0.0, z1), brace_spec)
+            # 지붕 좌/우 경사면 X-가새
+            for s_idx in range(n_spans):
+                x0 = s_idx * span_w
+                xr = x0 + span_w / 2.0
+                x1 = (s_idx + 1) * span_w
+                _add(f"BR_RL_A_{s_idx}_{b_idx}", "X_Bracing", (x0, eave_h, z0), (xr, eave_h + roof_h, z1), brace_spec)
+                _add(f"BR_RL_B_{s_idx}_{b_idx}", "X_Bracing", (xr, eave_h + roof_h, z0), (x0, eave_h, z1), brace_spec)
+                _add(f"BR_RR_A_{s_idx}_{b_idx}", "X_Bracing", (xr, eave_h + roof_h, z0), (x1, eave_h, z1), brace_spec)
+                _add(f"BR_RR_B_{s_idx}_{b_idx}", "X_Bracing", (x1, eave_h, z0), (xr, eave_h + roof_h, z1), brace_spec)
+
+    return members
+
+
+# ---------------------------------------------------------------------------
+# 5. FreeCAD 3D 중공 사각관 / 원형강봉 솔리드 생성 및 STEP / DXF / (IFC) 내보내기
+# ---------------------------------------------------------------------------
+CATEGORY_COLORS: dict[str, tuple[float, float, float]] = {
+    "Columns": (0.12, 0.25, 0.45),
+    "Rafters": (0.18, 0.45, 0.78),
+    "Truss_Chords": (0.05, 0.58, 0.53),
+    "Truss_Webs": (0.02, 0.71, 0.83),
+    "Tie_Purlins": (0.42, 0.47, 0.55),
+    "X_Bracing": (0.85, 0.35, 0.12),
+}
+
+
+def _to_mm_vec(FreeCAD: Any, pt_m: tuple[float, float, float], z_up: bool = False) -> Any:
+    x, y, z = pt_m
+    if z_up:
+        # BIM/IFC Z-up 좌표계 옵션 (X=스팬, Y=장변 베이, Z=높이)
+        return FreeCAD.Vector(x * 1000.0, z * 1000.0, y * 1000.0)
+    # 기본 PyNite 좌표계 (X=스팬, Y=높이, Z=장변 베이 n_bays_z 반복)
+    return FreeCAD.Vector(x * 1000.0, y * 1000.0, z * 1000.0)
+
+
+def make_member_solid(FreeCAD: Any, Part: Any, p1: Any, p2: Any, sec_info: dict[str, Any], z_up: bool = False) -> Any:
+    """두 3D 절점(mm) 사이에 실제 단면 폭·높이·두께를 가진 3D 솔리드(중공 사각관 또는 원형관/강봉)를 생성합니다."""
+    axis = p2.sub(p1)
+    length = axis.Length
+    if length < 1e-3:
+        return None
+    u = FreeCAD.Vector(axis.x / length, axis.y / length, axis.z / length)
+
+    if sec_info["shape"] == "circle":
+        r_out = sec_info["d_mm"] / 2.0
+        t_mm = sec_info.get("t_mm", 0.0)
+        outer_cyl = Part.makeCylinder(r_out, length, p1, u)
+        if t_mm > 0.2 and (r_out - t_mm) > 1.0:
+            inner_cyl = Part.makeCylinder(r_out - t_mm, length, p1, u)
+            return outer_cyl.cut(inner_cyl)
+        return outer_cyl
+
+    # 중공 사각관 (RHS / SHS / C-형강 등가 단면)
+    h_mm = float(sec_info["h_mm"])
+    b_mm = float(sec_info["b_mm"])
+    t_mm = float(sec_info["t_mm"])
+
+    # 부재 방향에 따른 안정적 로컬 단면 축(v=높이 h 방향, w=폭 b 방향) 계산
+    bay_axis = FreeCAD.Vector(0.0, 1.0, 0.0) if z_up else FreeCAD.Vector(0.0, 0.0, 1.0)
+    up_axis = FreeCAD.Vector(0.0, 0.0, 1.0) if z_up else FreeCAD.Vector(0.0, 1.0, 0.0)
+    span_axis = FreeCAD.Vector(1.0, 0.0, 0.0)
+
+    if abs(u.dot(bay_axis)) < 0.96:
+        # 횡방향 프레임 부재(기둥·래프터·트러스): 단면 높이 h를 프레임 평면 내에 정렬
+        v = bay_axis.cross(u)
+        v.normalize()
+        w = u.cross(v)
+        w.normalize()
+    else:
+        # 장변 타이빔/퍼린(Z축 방향): 단면 높이 h를 수직 방향으로 정렬
+        v = up_axis.sub(u.multiply(u.dot(up_axis)))
+        if v.Length < 1e-6:
+            v = span_axis.cross(u)
+        v.normalize()
+        w = u.cross(v)
+        w.normalize()
+
+    def _rect_face(hh: float, bb: float) -> Any:
+        dh = v.multiply(hh / 2.0)
+        db = w.multiply(bb / 2.0)
+        c1 = p1.add(dh).add(db)
+        c2 = p1.add(dh).sub(db)
+        c3 = p1.sub(dh).sub(db)
+        c4 = p1.sub(dh).add(db)
+        wire = Part.makePolygon([c1, c2, c3, c4, c1])
+        return Part.Face(wire)
+
+    outer_face = _rect_face(h_mm, b_mm)
+    inner_h = h_mm - 2.0 * t_mm
+    inner_b = b_mm - 2.0 * t_mm
+    if inner_h > 1.0 and inner_b > 1.0:
+        inner_face = _rect_face(inner_h, inner_b)
+        profile_face = outer_face.cut(inner_face)
+    else:
+        profile_face = outer_face
+
+    return profile_face.extrude(axis)
+
+
+def generate_freecad_model(
+    cfg: dict[str, Any],
+    out_dir: str,
+    export_ifc: bool = False,
+    z_up: bool = False,
+) -> None:
+    """FreeCAD 문서에 3D 온실 골조 솔리드를 생성하고 STEP 및 DXF(선택 시 IFC)로 내보냅니다."""
+    try:
+        import FreeCAD  # type: ignore
+        import Part  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "FreeCAD Python 모듈을 찾을 수 없습니다. "
+            "PC에 설치된 FreeCAD 명령줄에서 `freecadcmd generate_freecad_model.py`로 실행해 주세요."
+        ) from exc
+
+    os.makedirs(out_dir, exist_ok=True)
+    doc = FreeCAD.newDocument("Greenhouse_3D_Frame")
+
+    members = build_3d_member_list(cfg)
+    groups: dict[str, Any] = {}
+    created_objs: list[Any] = []
+    created_shapes: list[Any] = []
+    centerline_edges: list[Any] = []
+
+    print(
+        f"[INFO] 3D 온실 골조 생성 시작: "
+        f"{cfg['geometry']['frame_spans']}연동 × {cfg['geometry']['span_m']}m, "
+        f"측고 {cfg['geometry']['eave_h_m']}m, 지붕고 {cfg['geometry']['roof_h_m']}m, "
+        f"Z축 {cfg['geometry']['n_bays_z']}개 베이 (총 {len(members)}개 부재)"
+    )
+
+    for item in members:
+        cat = item["category"]
+        if cat not in groups:
+            groups[cat] = doc.addObject("App::DocumentObjectGroup", cat)
+
+        p1 = _to_mm_vec(FreeCAD, item["p1_m"], z_up=z_up)
+        p2 = _to_mm_vec(FreeCAD, item["p2_m"], z_up=z_up)
+        sec_info = parse_section_spec(item["spec"])
+        solid = make_member_solid(FreeCAD, Part, p1, p2, sec_info, z_up=z_up)
+        if solid is None:
+            continue
+
+        obj = doc.addObject("Part::Feature", item["name"])
+        obj.Label = f"{item['name']} ({sec_info['spec']})"
+        obj.Shape = solid
+        if getattr(FreeCAD, "GuiUp", False) and hasattr(obj, "ViewObject") and obj.ViewObject is not None:
+            obj.ViewObject.ShapeColor = CATEGORY_COLORS.get(cat, (0.35, 0.45, 0.55))
+
+        groups[cat].addObject(obj)
+        created_objs.append(obj)
+        created_shapes.append(solid)
+        centerline_edges.append(Part.makeLine(p1, p2))
+
+    doc.recompute()
+
+    # 1) STEP 파일 내보내기 (greenhouse_frame.step)
+    step_path = os.path.join(out_dir, "greenhouse_frame.step")
+    try:
+        import Import  # type: ignore
+
+        Import.export(created_objs, step_path)
+    except Exception:
+        compound = Part.makeCompound(created_shapes)
+        compound.exportStep(step_path)
+    print(f"[OK] STEP 내보내기 완료: {step_path}")
+
+    # 2) DXF 파일 내보내기 (greenhouse_frame.dxf)
+    dxf_path = os.path.join(out_dir, "greenhouse_frame.dxf")
+    try:
+        import importDXF  # type: ignore
+
+        importDXF.export(created_objs, dxf_path)
+        print(f"[OK] DXF 내보내기 완료: {dxf_path}")
+    except Exception as dxf_err:
+        # 헤드리스 환경에서 3D 솔리드 DXF 변환 제한 시 3D 중심선 와이어프레임으로 안전 폴백
+        try:
+            import importDXF  # type: ignore
+
+            wf_obj = doc.addObject("Part::Feature", "Greenhouse_Wireframe")
+            wf_obj.Shape = Part.makeCompound(centerline_edges)
+            doc.recompute()
+            importDXF.export([wf_obj], dxf_path)
+            print(f"[OK] DXF(3D 와이어프레임) 내보내기 완료: {dxf_path}")
+        except Exception as wf_err:
+            print(f"[WARN] DXF 내보내기 건너뜀: {dxf_err} / {wf_err}")
+
+    # 3) FreeCAD 원본 프로젝트 저장 (greenhouse_frame.FCStd)
+    fcstd_path = os.path.join(out_dir, "greenhouse_frame.FCStd")
+    try:
+        doc.saveAs(fcstd_path)
+        print(f"[OK] FreeCAD 프로젝트 저장 완료: {fcstd_path}")
+    except Exception as save_err:
+        print(f"[WARN] FCStd 저장 건너뜀: {save_err}")
+
+    # 4) BIM IFC 내보내기 (옵션: --export-ifc 지정 시 실행, 또는 아래 주석 해제)
+    if export_ifc:
+        ifc_path = os.path.join(out_dir, "greenhouse_frame.ifc")
+        try:
+            import importIFC  # type: ignore
+
+            importIFC.export(created_objs, ifc_path)
+            print(f"[OK] IFC 내보내기 완료: {ifc_path}")
+        except Exception as ifc_err:
+            print(f"[WARN] IFC 내보내기 실패(IfcOpenShell 필요): {ifc_err}")
+    # --- [참고] IFC 직접 내보내기 예시 (주석 해제 시 항상 실행) ---
+    # import importIFC
+    # importIFC.export(created_objs, os.path.join(out_dir, "greenhouse_frame.ifc"))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="FreeCAD 온실 3D 골조(사각관 솔리드) 자동 생성 및 STEP/DXF 내보내기"
+    )
+    parser.add_argument(
+        "--input",
+        dest="input_json",
+        default=None,
+        help="외부 struct_model.json 경로 (미지정 시 같은 폴더의 struct_model.json 또는 내장 파라미터 사용)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        dest="out_dir",
+        default=".",
+        help="greenhouse_frame.step / greenhouse_frame.dxf 저장 폴더 (기본값: 현재 폴더)",
+    )
+    parser.add_argument(
+        "--export-ifc",
+        action="store_true",
+        help="greenhouse_frame.ifc BIM 파일도 함께 내보내기 (IfcOpenShell 필요)",
+    )
+    parser.add_argument(
+        "--z-up",
+        action="store_true",
+        help="BIM Z-up 좌표계(X=스팬, Y=베이, Z=높이)로 변환해 내보내기",
+    )
+    args, _unknown = parser.parse_known_args(argv)
+    cfg = load_model_config(args.input_json)
+    generate_freecad_model(cfg, out_dir=args.out_dir, export_ifc=args.export_ifc, z_up=args.z_up)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
+'''
+    final_script = script_template.replace("__EMBEDDED_JSON__", safe_embedded_json)
+    return final_script.encode("utf-8")
+
+
 # ===========================================================================
 # Streamlit 앱 본문
 # ===========================================================================
@@ -4134,6 +4796,29 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name="struct_verification_bundle.json",
             mime="application/json",
             use_container_width=True,
+        )
+
+    freecad_script_bytes = build_freecad_script_bytes(
+        data=data,
+        params=params,
+        pynite_3d_meta=pynite_3d_meta,
+    )
+    fc_btn_col, fc_guide_col = st.columns([1.55, 2.45])
+    with fc_btn_col:
+        st.download_button(
+            label="FreeCAD 3D CAD/BIM 스크립트 (.py)",
+            data=freecad_script_bytes,
+            file_name="generate_freecad_model.py",
+            mime="text/x-python",
+            use_container_width=True,
+            help="현재 3D 온실 모델 치수·단면·트러스·X-브레이싱을 실제 3D 사각관 솔리드(STEP/DXF)로 생성하는 FreeCAD 독립 실행 스크립트입니다.",
+        )
+    with fc_guide_col:
+        st.markdown(
+            '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
+            '다운로드 후 PC의 FreeCAD 명령줄에서 <code>freecadcmd generate_freecad_model.py</code> 실행'
+            '</div>',
+            unsafe_allow_html=True,
         )
 
     # ---------------------------------------------------------------------------
