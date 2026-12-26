@@ -105,8 +105,8 @@ LOAD_COMBOS_3D: list[tuple[str, str, dict[str, float], bool]] = [
     ("LC5", "0.9D + 1.3Wx (양압·인발)", {"DL": 0.9, "Wx": 1.3}, True),
     ("LC6", "1.2D + 1.0Ex + 1.0Lc + 0.2S (지진 X)", {"DL": 1.2, "Ex": 1.0, "Lc": 1.0, "S": 0.2}, True),
     ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6Wx (처짐·횡변위)", {"DL": 1.0, "Lc": 1.0, "S": 1.0, "Wx": 0.6}, True),
-    ("LC4z", "1.2D + 1.3Wz + 1.0Lc + 0.5S (장변 풍하중)", {"DL": 1.2, "Wz": 1.3, "Lc": 1.0, "S": 0.5}, False),
-    ("LC6z", "1.2D + 1.0Ez + 1.0Lc + 0.2S (장변 지진)", {"DL": 1.2, "Ez": 1.0, "Lc": 1.0, "S": 0.2}, False),
+    ("LC4z", "1.2D + 1.3Wz + 1.0Lc + 0.5S (장변 풍하중)", {"DL": 1.2, "Wz": 1.3, "Lc": 1.0, "S": 0.5}, True),
+    ("LC6z", "1.2D + 1.0Ez + 1.0Lc + 0.2S (장변 지진)", {"DL": 1.2, "Ez": 1.0, "Lc": 1.0, "S": 0.2}, True),
 ]
 
 COMBO_FORMULA_MAP = {cid: formula for cid, formula, _, _ in LOAD_COMBOS_3D}
@@ -1678,11 +1678,13 @@ def build_tables(
         )
 
         if include_in_csv:
-            js = js_map.get(cid, {})
-            js_ry = js.get("maxRyDown_kN")
-            js_rx = js.get("maxRx_kN")
-            js_m = js.get("maxM_kNm")
-            js_v = js.get("maxV_kN")
+            # 3D 장변 전용 조합(LC4z, LC6z)은 1D JS 대응값이 없으므로 JS 및 오차 컬럼을 빈칸(None)으로 유지
+            is_3d_z_only = cid in ("LC4z", "LC6z")
+            js = {} if is_3d_z_only else js_map.get(cid, {})
+            js_ry = None if is_3d_z_only else js.get("maxRyDown_kN")
+            js_rx = None if is_3d_z_only else js.get("maxRx_kN")
+            js_m = None if is_3d_z_only else js.get("maxM_kNm")
+            js_v = None if is_3d_z_only else js.get("maxV_kN")
 
             rows_cross.append(
                 {
@@ -1698,6 +1700,7 @@ def build_tables(
                     "JS Vmax(kN)": round(float(js_v), 2) if js_v is not None else None,
                     "Py Vmax(kN)": res["v_max_kn"],
                     "V 오차(%)": safe_rel_error_pct(res["v_max_kn"], js_v),
+                    "Py Rz(kN)": res["rz_max_kn"],
                     "처마 δx(mm)": res["eave_dx_mm"],
                     "ON δx(mm)": on_dx,
                     "OFF δx(mm)": off_dx,
@@ -2514,6 +2517,7 @@ CSV_EXPORT_COLUMNS = [
     "JS Vmax(kN)",
     "Py Vmax(kN)",
     "V 오차(%)",
+    "Py Rz(kN)",
 ]
 
 
