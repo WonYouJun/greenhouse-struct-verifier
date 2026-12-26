@@ -1713,6 +1713,121 @@ def build_tables(
     return pd.DataFrame(rows_3d), pd.DataFrame(rows_cross)
 
 
+COMBO_PLAIN_LABEL_MAP: dict[str, str] = {
+    "LC1": "고정하중",
+    "LC2": "작물·작업하중",
+    "LC3": "지붕 무게·적설",
+    "LC4": "단변 강풍",
+    "LC5": "바람 들림",
+    "LC6": "단변 지진",
+    "SLS": "평상시 사용성",
+    "LC4z": "장변 강풍",
+    "LC6z": "장변 지진",
+}
+
+
+def select_recommended_combos(
+    result_3d: dict[str, Any],
+    combo_ids_order: list[str] | None = None,
+    target_count: int = 4,
+) -> tuple[list[str], dict[str, str]]:
+    """
+    3D 해석 결과(9개 조합)에서 보강·주의가 필요한 핵심 조합과 비전공자용 추천 사유를 자동 추출합니다.
+    우선순위:
+      1) 양압(인발) 감지 조합 (Ry_min < 0)
+      2) 지배 휨모멘트/압축 조합 (Mmax 최대)
+      3) 최대 횡변위 조합 (δx 최대 또는 δz 최대)
+      4) 중복 제거 후 target_count 미만 시 LC6 / SLS 등으로 보완
+    """
+    combo_results: dict[str, dict[str, Any]] = result_3d.get("combo_results", {})
+    all_ids = [
+        cid
+        for cid in (combo_ids_order if combo_ids_order is not None else [c[0] for c in LOAD_COMBOS_3D])
+        if cid in combo_results
+    ]
+    if not all_ids:
+        return [], {}
+
+    selected_order: list[str] = []
+    reasons_by_cid: dict[str, list[str]] = {}
+
+    def _add_pick(cid: str, tag: str) -> None:
+        if cid not in combo_results:
+            return
+        if cid not in selected_order:
+            selected_order.append(cid)
+        reasons_by_cid.setdefault(cid, [])
+        if tag and tag not in reasons_by_cid[cid]:
+            reasons_by_cid[cid].append(tag)
+
+    # 1) 양압(인발) 감지 조합 (Ry_min < 0) 우선 포함 — 인발력이 큰 순서대로
+    uplift_cids = sorted(
+        (cid for cid in all_ids if float(combo_results[cid].get("ry_min_kn", 0.0)) < -1e-4),
+        key=lambda cid: float(combo_results[cid].get("ry_min_kn", 0.0)),
+    )
+    for cid in uplift_cids:
+        ry_min = float(combo_results[cid].get("ry_min_kn", 0.0))
+        ctx = COMBO_PLAIN_LABEL_MAP.get(cid, cid)
+        if cid == "LC5":
+            _add_pick(cid, f"{ctx}·양압 {ry_min:.2f} kN")
+        else:
+            _add_pick(cid, f"{ctx} 양압 {ry_min:.2f} kN")
+
+    # 2) 지배 휨모멘트/압축 조합 (Mmax 최대, 동률 시 Ry 최대)
+    max_m_cid = max(
+        all_ids,
+        key=lambda cid: (
+            float(combo_results[cid].get("m_max_knm", 0.0)),
+            float(combo_results[cid].get("ry_max_kn", 0.0)),
+        ),
+    )
+    m_ctx = COMBO_PLAIN_LABEL_MAP.get(max_m_cid, max_m_cid)
+    m_val = float(combo_results[max_m_cid].get("m_max_knm", 0.0))
+    _add_pick(max_m_cid, f"{m_ctx} 지배 · 최대 휨 {m_val:.1f} kN·m")
+
+    # 3) 최대 횡변위 조합 (δx 최대 및 δz 최대)
+    max_dx_cid = max(all_ids, key=lambda cid: float(combo_results[cid].get("eave_dx_mm", 0.0)))
+    max_dx_val = float(combo_results[max_dx_cid].get("eave_dx_mm", 0.0))
+    if max_dx_val > 1e-4:
+        dx_ctx = COMBO_PLAIN_LABEL_MAP.get(max_dx_cid, max_dx_cid)
+        _add_pick(max_dx_cid, f"{dx_ctx} 횡변위 최대 {max_dx_val:.1f} mm")
+
+    max_dz_cid = max(all_ids, key=lambda cid: float(combo_results[cid].get("eave_dz_mm", 0.0)))
+    max_dz_val = float(combo_results[max_dz_cid].get("eave_dz_mm", 0.0))
+    if max_dz_val > 1e-4 and (len(selected_order) < target_count or max_dz_cid in selected_order):
+        dz_ctx = COMBO_PLAIN_LABEL_MAP.get(max_dz_cid, max_dz_cid)
+        if max_dz_cid in selected_order and reasons_by_cid.get(max_dz_cid):
+            _add_pick(max_dz_cid, f"장변변위 최대 {max_dz_val:.1f} mm")
+        else:
+            _add_pick(max_dz_cid, f"{dz_ctx} 장변변위 최대 {max_dz_val:.1f} mm")
+
+    # 4) 4개 미만일 경우 LC6 -> SLS -> 기타 주요 조합 순으로 채움
+    fallback_reasons = {
+        "LC6": "단변 지진 횡력 검토",
+        "SLS": "평상시 처짐·횡변위 검토",
+        "LC4": "단변 강풍 검토",
+        "LC5": "바람 양압·들림 검토",
+        "LC3": "지붕 적설·무게 검토",
+        "LC4z": "장변 강풍 검토",
+        "LC6z": "장변 지진 검토",
+        "LC2": "작물·작업하중 검토",
+        "LC1": "고정하중 검토",
+    }
+    for fb_cid in ("LC6", "SLS", "LC4", "LC5", "LC3", "LC4z", "LC6z", "LC2", "LC1"):
+        if len(selected_order) >= target_count:
+            break
+        if fb_cid in all_ids and fb_cid not in selected_order:
+            _add_pick(fb_cid, fallback_reasons.get(fb_cid, "핵심 검토 조합"))
+
+    # 표준 조합 순서(LC1~LC6, SLS, LC4z, LC6z)로 깔끔하게 정렬해 반환
+    order_index = {cid: i for i, cid in enumerate(all_ids)}
+    ordered_selected = sorted(selected_order, key=lambda cid: order_index.get(cid, 999))
+    summary_reasons = {
+        cid: " / ".join(reasons_by_cid.get(cid, [])) for cid in ordered_selected
+    }
+    return ordered_selected, summary_reasons
+
+
 def style_3d_dataframe(df: pd.DataFrame) -> Any:
     """3D 결과표에서 양압 인발(Ry_min < 0) 셀을 강조합니다."""
 
@@ -3226,16 +3341,66 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     governing_uls = str(data.get("governing", {}).get("uls_combo_id", "LC3"))
     default_combo = governing_uls if governing_uls in combo_ids_all else "LC3"
 
-    preferred_defaults = [cid for cid in ("LC3", "LC4", "LC5", "LC6") if cid in combo_ids_all]
-    default_multi_combos = preferred_defaults if preferred_defaults else [default_combo]
+    recommended_combos, recommended_reasons = select_recommended_combos(
+        result_3d=result_main,
+        combo_ids_order=combo_ids_all,
+        target_count=4,
+    )
+    if not recommended_combos:
+        recommended_combos = [default_combo]
+
+    rec_context_key = (
+        file_hash,
+        n_bays_z,
+        bracing_enabled,
+        round(bracing_area_cm2, 2),
+        round(valley_snow_factor, 3),
+        round(seismic_cs, 3),
+        include_eave_chord,
+        build_truss_girder,
+        truss_pattern,
+        truss_panels,
+    )
+    if (
+        "multi_3d_selected_combos" not in st.session_state
+        or st.session_state.get("active_rec_context_3d") != rec_context_key
+    ):
+        st.session_state["active_rec_context_3d"] = rec_context_key
+        st.session_state["multi_3d_selected_combos"] = list(recommended_combos)
+    else:
+        st.session_state["multi_3d_selected_combos"] = [
+            cid for cid in st.session_state["multi_3d_selected_combos"] if cid in combo_ids_all
+        ]
+
+    preset_col1, preset_col2 = st.columns([3.5, 1.5], vertical_alignment="center")
+    with preset_col1:
+        st.caption(
+            "양압(들림)·최대 휨·최대 횡변위가 발생하는 보강·주의 조합을 자동 선별해 기본 선택합니다."
+        )
+    with preset_col2:
+        if st.button(
+            "보강·주의 필요 조합 자동 선택",
+            key="btn_apply_recommended_combos_3d",
+            use_container_width=True,
+            help="3D 해석 결과에서 양압(Ry_min < 0), 최대 휨모멘트(Mmax), 최대 횡변위(δx/δz)가 발생하는 핵심 조합으로 되돌립니다.",
+        ):
+            st.session_state["multi_3d_selected_combos"] = list(recommended_combos)
 
     selected_combos = st.multiselect(
         "비교할 하중 조합 선택 (다중 선택 가능)",
         options=combo_ids_all,
-        default=default_multi_combos,
+        key="multi_3d_selected_combos",
         format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
         + (" [지배 ULS]" if cid == governing_uls else ""),
     )
+
+    reason_parts = [
+        f"**{cid}**({recommended_reasons[cid]})"
+        for cid in recommended_combos
+        if cid in recommended_reasons
+    ]
+    if reason_parts:
+        st.info(f"자동 추천 이유: {', '.join(reason_parts)}")
 
     # 공통 시점·배율 및 단일 번들/PNG 기준 조합 컨트롤
     ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1.6, 1.0, 1.0, 1.1, 1.1])
