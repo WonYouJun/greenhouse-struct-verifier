@@ -386,6 +386,24 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
             raf_i = float(el["I_m4"])
             break
 
+    seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
+    json_seismic_cs = 0.08
+    has_json_seismic_cs = False
+    for cand in (
+        loads.get("seismic_cs"),
+        seismic_meta.get("cs"),
+        seismic_meta.get("seismic_cs"),
+    ):
+        if cand is not None:
+            try:
+                v = float(cand)
+                if math.isfinite(v):
+                    json_seismic_cs = max(0.0, min(0.40, v))
+                    has_json_seismic_cs = True
+                    break
+            except (TypeError, ValueError):
+                pass
+
     return {
         "span_m": span_m,
         "section_bay_m": bay_m,
@@ -405,6 +423,8 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
         "LL_maint": float(loads["LL_maint"]),
         "Snow": float(loads["Snow"]),
         "Wind_qz": float(loads["Wind_qz"]),
+        "seismic_cs": json_seismic_cs,
+        "has_json_seismic_cs": has_json_seismic_cs,
     }
 
 
@@ -1222,7 +1242,9 @@ def get_sample_struct_json() -> dict[str, Any]:
             "LL_maint": 0.20,
             "Snow": 0.50,
             "Wind_qz": 0.55,
+            "seismic_cs": 0.08,
         },
+        "seismic": {"cs": 0.08},
         "nodes": nodes,
         "elements": elements,
         "supports": supports,
@@ -1233,6 +1255,7 @@ def get_sample_struct_json() -> dict[str, Any]:
             {"id": "LC3", "maxRyDown_kN": 39.72, "maxRx_kN": 0.77, "maxM_kNm": 30.08, "maxV_kN": 18.96},
             {"id": "LC4", "maxRyDown_kN": 9.85, "maxRx_kN": 7.62, "maxM_kNm": 12.14, "maxV_kN": 7.62},
             {"id": "LC5", "maxRyDown_kN": 0.00, "maxRx_kN": 7.68, "maxM_kNm": 13.05, "maxV_kN": 7.68},
+            {"id": "LC6", "maxRyDown_kN": 17.56, "maxRx_kN": 6.18, "maxM_kNm": 14.32, "maxV_kN": 6.18},
             {"id": "SLS", "maxRyDown_kN": 22.40, "maxRx_kN": 3.45, "maxM_kNm": 16.95, "maxV_kN": 10.68},
         ],
     }
@@ -2192,75 +2215,6 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         st.stop()
 
     # ---------------------------------------------------------------------------
-    # 사이드바: 3D 확장 모델링 파라미터
-    # ---------------------------------------------------------------------------
-    with st.sidebar:
-        st.markdown("### 3D 확장 모델링 파라미터")
-        st.caption("업로드된 2D 대표 골조 JSON을 Z방향(장변)으로 확장해 3D 입체 프레임을 구성합니다.")
-
-        n_bays_z = int(
-            st.slider(
-                "장변 베이 수 (n_bays_z)",
-                min_value=1,
-                max_value=10,
-                value=3,
-                step=1,
-                help="장변 방향(Z축) 베이 개수입니다. 프레임 수는 n_bays_z + 1개가 됩니다.",
-            )
-        )
-        bracing_enabled = st.toggle(
-            "양 끝단 측벽·지붕 X-가새 배치 (bracing_enabled)",
-            value=True,
-            help="양 끝단 베이의 좌/우 측벽 및 지붕 경사면에 양단 힌지(트러스) X-가새를 배치합니다.",
-        )
-        bracing_area_cm2 = float(
-            st.number_input(
-                "가새 단면적 (bracing_area_cm2, cm²)",
-                min_value=0.5,
-                max_value=25.0,
-                value=3.0,
-                step=0.5,
-                format="%.1f",
-                disabled=not bracing_enabled,
-            )
-        )
-        valley_snow_factor = float(
-            st.slider(
-                "연동부 골짜기 편심 적설 계수 (valley_snow_factor)",
-                min_value=1.0,
-                max_value=1.5,
-                value=1.0,
-                step=0.05,
-                format="%.2f",
-                help="다연동 골짜기(처마) 측 적설 편심 배율입니다. 1.0이면 균등 적설(1D DSM 기준)입니다.",
-            )
-        )
-        seismic_cs = float(
-            st.number_input(
-                "등가정적 지진계수 Cs (seismic_cs)",
-                min_value=0.0,
-                max_value=0.40,
-                value=0.08,
-                step=0.01,
-                format="%.2f",
-                help="Ex/Ez = Cs × (DL + 0.25·Lc)를 각 처마 절점 수평력으로 적용합니다.",
-            )
-        )
-
-        st.divider()
-        st.markdown("### 비교 및 모델 옵션")
-        compare_bracing = st.toggle(
-            "브레이싱 ON vs OFF 횡변위 비교",
-            value=True,
-            help="브레이싱 미설치(OFF) 3D 모델을 병행 해석해 처마 횡변위 감소율(%)을 산출합니다.",
-        )
-        include_eave_chord = st.checkbox(
-            "처마 트러스 하현재 모델링 (truss_height_m > 0)",
-            value=False,
-            help="JSON에 truss_height_m이 정의된 경우 처마 수평 타이(양단 힌지)를 추가합니다. 1D DSM 교차 검증 시에는 해제를 권장합니다.",
-        )
-
-    # ---------------------------------------------------------------------------
     # JSON 입력 워크벤치 (업로드 / 샘플 불러오기 / 샘플 저장)
     # ---------------------------------------------------------------------------
     sample_json = get_sample_struct_json()
@@ -2336,6 +2290,82 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     params = extract_model_parameters(data)
     file_hash = hashlib.sha256(raw_bytes).hexdigest()
     params_key = tuple(sorted(params.items()))
+
+    # 새 JSON 모델 로드 시 JSON의 seismic_cs 값으로 3D 지진계수 자동 동기화
+    if st.session_state.get("active_seismic_hash_3d") != file_hash:
+        st.session_state["active_seismic_hash_3d"] = file_hash
+        st.session_state["seismic_cs_3d"] = round(float(params.get("seismic_cs", 0.08)), 2)
+
+    # ---------------------------------------------------------------------------
+    # 사이드바: 3D 확장 모델링 파라미터
+    # ---------------------------------------------------------------------------
+    with st.sidebar:
+        st.markdown("### 3D 확장 모델링 파라미터")
+        st.caption("업로드된 2D 대표 골조 JSON을 Z방향(장변)으로 확장해 3D 입체 프레임을 구성합니다.")
+
+        n_bays_z = int(
+            st.slider(
+                "장변 베이 수 (n_bays_z)",
+                min_value=1,
+                max_value=10,
+                value=3,
+                step=1,
+                help="장변 방향(Z축) 베이 개수입니다. 프레임 수는 n_bays_z + 1개가 됩니다.",
+            )
+        )
+        bracing_enabled = st.toggle(
+            "양 끝단 측벽·지붕 X-가새 배치 (bracing_enabled)",
+            value=True,
+            help="양 끝단 베이의 좌/우 측벽 및 지붕 경사면에 양단 힌지(트러스) X-가새를 배치합니다.",
+        )
+        bracing_area_cm2 = float(
+            st.number_input(
+                "가새 단면적 (bracing_area_cm2, cm²)",
+                min_value=0.5,
+                max_value=25.0,
+                value=3.0,
+                step=0.5,
+                format="%.1f",
+                disabled=not bracing_enabled,
+            )
+        )
+        valley_snow_factor = float(
+            st.slider(
+                "연동부 골짜기 편심 적설 계수 (valley_snow_factor)",
+                min_value=1.0,
+                max_value=1.5,
+                value=1.0,
+                step=0.05,
+                format="%.2f",
+                help="다연동 골짜기(처마) 측 적설 편심 배율입니다. 1.0이면 균등 적설(1D DSM 기준)입니다.",
+            )
+        )
+        seismic_cs = float(
+            st.number_input(
+                "등가정적 지진계수 Cs (seismic_cs)",
+                min_value=0.0,
+                max_value=0.40,
+                step=0.01,
+                format="%.2f",
+                key="seismic_cs_3d",
+                help="Ex/Ez = Cs × (DL + 0.25·Lc)를 각 처마 절점 수평력으로 적용합니다. JSON에 seismic_cs가 포함되면 자동으로 동기화됩니다.",
+            )
+        )
+        if params.get("has_json_seismic_cs"):
+            st.caption(f"JSON 입력값 `Cs = {float(params['seismic_cs']):.2f}` 자동 로드됨")
+
+        st.divider()
+        st.markdown("### 비교 및 모델 옵션")
+        compare_bracing = st.toggle(
+            "브레이싱 ON vs OFF 횡변위 비교",
+            value=True,
+            help="브레이싱 미설치(OFF) 3D 모델을 병행 해석해 처마 횡변위 감소율(%)을 산출합니다.",
+        )
+        include_eave_chord = st.checkbox(
+            "처마 트러스 하현재 모델링 (truss_height_m > 0)",
+            value=False,
+            help="JSON에 truss_height_m이 정의된 경우 처마 수평 타이(양단 힌지)를 추가합니다. 1D DSM 교차 검증 시에는 해제를 권장합니다.",
+        )
 
     # 3D 해석 실행 (메인 모델 + 브레이싱 ON vs OFF 비교 모델)
     try:

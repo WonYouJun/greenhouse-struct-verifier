@@ -34,13 +34,14 @@ REQUIRED_GEOM_KEYS = ["span_m", "section_bay_m", "roof_h_m"]
 REQUIRED_MAT_KEYS = ["E_mpa"]
 REQUIRED_LOAD_KEYS = ["DL", "LL_crop", "LL_maint", "Snow", "Wind_qz"]
 
-LOAD_COMBOS: list[tuple[str, str, tuple[float, float, float, float, float]]] = [
-    ("LC1", "1.4D", (1.4, 0.0, 0.0, 0.0, 0.0)),
-    ("LC2", "1.2D + 1.6(Lc+Lm) + 0.5S", (1.2, 1.6, 1.6, 0.5, 0.0)),
-    ("LC3", "1.2D + 1.6S + 1.0Lc", (1.2, 1.0, 0.0, 1.6, 0.0)),
-    ("LC4", "1.2D + 1.3W + 1.0Lc + 0.5S", (1.2, 1.0, 0.0, 0.5, 1.3)),
-    ("LC5", "0.9D + 1.3W (양압·전도)", (0.9, 0.0, 0.0, 0.0, 1.3)),
-    ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6W", (1.0, 1.0, 0.0, 1.0, 0.6)),
+LOAD_COMBOS: list[tuple[str, str, tuple[float, float, float, float, float, float]]] = [
+    ("LC1", "1.4D", (1.4, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("LC2", "1.2D + 1.6(Lc+Lm) + 0.5S", (1.2, 1.6, 1.6, 0.5, 0.0, 0.0)),
+    ("LC3", "1.2D + 1.6S + 1.0Lc", (1.2, 1.0, 0.0, 1.6, 0.0, 0.0)),
+    ("LC4", "1.2D + 1.3W + 1.0Lc + 0.5S", (1.2, 1.0, 0.0, 0.5, 1.3, 0.0)),
+    ("LC5", "0.9D + 1.3W (양압·전도)", (0.9, 0.0, 0.0, 0.0, 1.3, 0.0)),
+    ("LC6", "1.2D + 1.0E + 1.0Lc + 0.2S (지진)", (1.2, 1.0, 0.0, 0.2, 0.0, 1.0)),
+    ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6W", (1.0, 1.0, 0.0, 1.0, 0.6, 0.0)),
 ]
 COMBO_FORMULA_MAP = {cid: cname for cid, cname, _ in LOAD_COMBOS}
 COMBO_PNG_FORMULA_MAP = {
@@ -49,9 +50,11 @@ COMBO_PNG_FORMULA_MAP = {
     "LC3": "1.2D + 1.6S + 1.0Lc",
     "LC4": "1.2D + 1.3W + 1.0Lc + 0.5S",
     "LC5": "0.9D + 1.3W (Uplift/Overturning)",
+    "LC6": "1.2D + 1.0E + 1.0Lc + 0.2S (Seismic)",
     "SLS": "1.0D + 1.0Lc + 1.0S + 0.6W",
 }
 DEFAULT_ERROR_THRESHOLD_PCT = 5.0
+DEFAULT_SEISMIC_CS = 0.08
 
 
 def inject_preview_theme() -> None:
@@ -337,9 +340,29 @@ def extract_max_displacement_mm(ss: SystemElements) -> float:
     return round(max_disp_m * 1000.0, 2)
 
 
+def extract_seismic_cs(data: dict[str, Any], default: float = DEFAULT_SEISMIC_CS) -> tuple[float, bool]:
+    """JSON의 loads_kpa.seismic_cs 또는 seismic.cs에서 등가정적 지진계수 Cs를 추출합니다."""
+    loads_kpa = data.get("loads_kpa") if isinstance(data.get("loads_kpa"), dict) else {}
+    seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
+    for candidate in (
+        loads_kpa.get("seismic_cs"),
+        seismic_meta.get("cs"),
+        seismic_meta.get("seismic_cs"),
+    ):
+        if candidate is not None:
+            try:
+                val = float(candidate)
+                if math.isfinite(val):
+                    return max(0.0, min(0.40, val)), True
+            except (TypeError, ValueError):
+                pass
+    return float(default), False
+
+
 def solve_combo_anastruct(
     data: dict[str, Any],
-    factors: tuple[float, float, float, float, float],
+    factors: tuple[float, float, float, float, float, float],
+    seismic_cs: float | None = None,
 ) -> tuple[SystemElements, list[int]]:
     """단일 하중 조합에 대해 anastruct 1D 골조 해석을 수행합니다 (단위계: kN, m)."""
     geom = data["geometry"]
@@ -366,7 +389,13 @@ def solve_combo_anastruct(
     snow = float(loads_kpa["Snow"])
     qz = float(loads_kpa["Wind_qz"])
 
-    f_d, f_lc, f_lm, f_s, f_w = factors
+    if len(factors) >= 6:
+        f_d, f_lc, f_lm, f_s, f_w, f_e = factors[:6]
+    else:
+        f_d, f_lc, f_lm, f_s, f_w = factors[:5]
+        f_e = 0.0
+
+    cs_val = float(seismic_cs) if seismic_cs is not None else extract_seismic_cs(data)[0]
     grav_kpa = f_d * dl + f_lc * lc + f_lm * lm + f_s * snow
 
     ss = SystemElements()
@@ -426,6 +455,59 @@ def solve_combo_anastruct(
             ss.q_load(q=qx, element_id=eid, direction="x")
         if abs(qy) > 1e-6:
             ss.q_load(q=qy, element_id=eid, direction="y")
+
+    # 등가정적 수평 지진하중 (LC6: E = Cs * (DL + 0.25*Lc)) 처마 기둥 상단 절점 재하
+    if abs(f_e) > 1e-9 and cs_val > 0.0:
+        w_eff_kpa = dl + 0.25 * lc
+        if w_eff_kpa > 0.0:
+            if geom.get("eave_h_m") is not None:
+                eave_h = float(geom["eave_h_m"])
+            else:
+                col_top_ys = [
+                    max(node_map[el["i"]][1], node_map[el["j"]][1])
+                    for el in elements
+                    if str(el.get("role", "")).startswith("col_")
+                ]
+                if col_top_ys:
+                    eave_h = max(col_top_ys)
+                else:
+                    ys = sorted({pt[1] for pt in node_map.values() if pt[1] > 1e-6})
+                    eave_h = ys[0] if ys else 4.0
+
+            eave_entries: dict[Any, tuple[float, float, str]] = {}
+            for el in elements:
+                role = str(el.get("role", ""))
+                if role.startswith("col_"):
+                    ni_id, nj_id = el["i"], el["j"]
+                    pi, pj = node_map[ni_id], node_map[nj_id]
+                    top_id, top_pt = (nj_id, pj) if pj[1] >= pi[1] else (ni_id, pi)
+                    if abs(top_pt[1] - eave_h) <= 1e-2:
+                        eave_entries[top_id] = (top_pt[0], top_pt[1], role)
+
+            if not eave_entries:
+                for n in nodes:
+                    px, py = float(n["x_m"]), float(n["y_m"])
+                    if abs(py - eave_h) <= 1e-2:
+                        eave_entries[n["id"]] = (px, py, "")
+
+            if eave_entries:
+                xs = [pt[0] for pt in eave_entries.values()]
+                min_x, max_x = min(xs), max(xs)
+                applied_nids: set[int] = set()
+                for px, py, role in eave_entries.values():
+                    nid = ss.find_node_id(vertex=[px, py])
+                    if nid is None or nid in applied_nids:
+                        continue
+                    applied_nids.add(nid)
+                    is_outer = (
+                        role in ("col_windward", "col_leeward")
+                        or abs(px - min_x) <= 1e-3
+                        or abs(px - max_x) <= 1e-3
+                    )
+                    trib_w = 0.5 * span_w if is_outer else span_w
+                    fx_seis = f_e * cs_val * w_eff_kpa * bay_s * trib_w
+                    if abs(fx_seis) > 1e-6:
+                        ss.point_load(node_id=nid, Fx=fx_seis)
 
     ss.solve()
     return ss, support_node_ids
@@ -519,6 +601,10 @@ def get_sample_struct_json() -> dict[str, Any]:
             "LL_maint": 0.20,
             "Snow": 0.50,
             "Wind_qz": 0.55,
+            "seismic_cs": DEFAULT_SEISMIC_CS,
+        },
+        "seismic": {
+            "cs": DEFAULT_SEISMIC_CS,
         },
         "nodes": nodes,
         "elements": elements,
@@ -535,11 +621,12 @@ def get_sample_struct_json() -> dict[str, Any]:
         "LC3": (1.002, 0.996, 1.003, 0.997),
         "LC4": (0.995, 1.008, 1.010, 0.993),
         "LC5": (1.005, 0.994, 0.990, 1.008),
+        "LC6": (1.002, 0.997, 1.004, 0.996),
         "SLS": (1.001, 0.997, 1.003, 0.998),
     }
     results_by_combo = []
     for cid, _, factors in LOAD_COMBOS:
-        ss, sup_ids = solve_combo_anastruct(sample, factors)
+        ss, sup_ids = solve_combo_anastruct(sample, factors, seismic_cs=DEFAULT_SEISMIC_CS)
         max_ry, max_rx = extract_max_support_reactions(ss, sup_ids)
         max_m, max_v = extract_max_member_forces(ss)
         d_ry, d_rx, d_m, d_v = drift[cid]
@@ -556,13 +643,14 @@ def get_sample_struct_json() -> dict[str, Any]:
     return sample
 
 
-@st.cache_resource(show_spinner="6개 하중 조합에 대해 Python anastruct 해석을 수행하는 중입니다...")
+@st.cache_resource(show_spinner="7개 하중 조합(LC1~LC6, SLS)에 대해 Python anastruct 해석을 수행하는 중입니다...")
 def run_all_combos(
-    file_hash: str,
+    solve_key: str,
     _data: dict[str, Any],
+    seismic_cs: float = DEFAULT_SEISMIC_CS,
 ) -> tuple[pd.DataFrame, dict[str, SystemElements], dict[str, dict[str, float]]]:
-    """6개 하중 조합을 모두 해석하고 교차 검증표와 해석 시스템 객체를 반환합니다."""
-    _ = file_hash
+    """7개 하중 조합(LC1~LC6, SLS)을 모두 해석하고 교차 검증표와 해석 시스템 객체를 반환합니다."""
+    _ = solve_key
     js_results = {
         r["id"]: r
         for r in _data.get("results_by_combo", [])
@@ -575,7 +663,7 @@ def run_all_combos(
     combo_stats: dict[str, dict[str, float]] = {}
 
     for cid, cname, factors in LOAD_COMBOS:
-        ss, support_node_ids = solve_combo_anastruct(_data, factors)
+        ss, support_node_ids = solve_combo_anastruct(_data, factors, seismic_cs=seismic_cs)
         solved_systems[cid] = ss
 
         max_ry, max_rx = extract_max_support_reactions(ss, support_node_ids)
@@ -980,8 +1068,9 @@ def build_verification_bundle_bytes(
     tolerance_pct: float,
     diagram_png_bytes: bytes | None,
     combined_diagram_png_bytes: bytes | None,
+    seismic_cs: float = DEFAULT_SEISMIC_CS,
 ) -> bytes:
-    """greenhouse_feed_app10.html 연동용 통합 번들 JSON 바이트를 생성합니다."""
+    """greenhouse_feed_app 연동용 통합 번들 JSON 바이트를 생성합니다."""
     export_df = df.copy()
     export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
     clean_rows = [
@@ -993,6 +1082,7 @@ def build_verification_bundle_bytes(
         "combo_id": combo_id,
         "selected_combos": list(selected_combos),
         "tolerance_pct": float(tolerance_pct),
+        "seismic_cs": float(seismic_cs),
         "rows": clean_rows,
         "diagram_png_base64": (
             base64.b64encode(diagram_png_bytes).decode("ascii")
@@ -1211,6 +1301,32 @@ else:
 qz_val = float(loads_kpa["Wind_qz"])
 snow_val = float(loads_kpa["Snow"])
 
+file_hash = hashlib.sha256(raw_bytes).hexdigest()
+json_seismic_cs, has_json_seismic_cs = extract_seismic_cs(data)
+
+# 새 JSON 모델 로드 시 JSON의 seismic_cs 값으로 1D 지진계수 동기화
+if st.session_state.get("active_seismic_hash_1d") != file_hash:
+    st.session_state["active_seismic_hash_1d"] = file_hash
+    st.session_state["seismic_cs_1d"] = round(float(json_seismic_cs), 2)
+
+with st.sidebar:
+    st.markdown("### 1D 지진하중(LC6) 파라미터")
+    seismic_cs = float(
+        st.number_input(
+            "등가정적 지진계수 Cs (seismic_cs)",
+            min_value=0.0,
+            max_value=0.40,
+            step=0.01,
+            format="%.2f",
+            key="seismic_cs_1d",
+            help="LC6 (1.2D + 1.0E + 1.0Lc + 0.2S)에 적용할 지진계수 Cs입니다. JSON에 seismic_cs가 포함되면 자동으로 동기화됩니다.",
+        )
+    )
+    if has_json_seismic_cs:
+        st.caption(f"JSON 입력값 `Cs = {json_seismic_cs:.2f}` 자동 로드됨")
+    else:
+        st.caption(f"JSON에 `seismic_cs`가 없어 기본값 `{DEFAULT_SEISMIC_CS:.2f}` 적용 중")
+
 k1, k2, k3, k4 = st.columns(4)
 with k1:
     render_kpi_card("스키마 / 엔진 버전", f"{schema_name} / {ver_display}")
@@ -1219,16 +1335,16 @@ with k2:
 with k3:
     render_kpi_card("지점 조건", support_label)
 with k4:
-    render_kpi_card("풍압 qz / 적설하중", f"{qz_val:.2f} / {snow_val:.2f}", "kPa")
+    render_kpi_card("풍압 qz / 적설 / 지진 Cs", f"{qz_val:.2f} / {snow_val:.2f} kPa", f"Cs {seismic_cs:.2f}")
 
 st.write("")
 
 # ---------------------------------------------------------------------------
-# 6개 하중 조합 해석 실행
+# 7개 하중 조합(LC1~LC6, SLS) 해석 실행
 # ---------------------------------------------------------------------------
-file_hash = hashlib.sha256(raw_bytes).hexdigest()
+solve_key = f"{file_hash}:cs={seismic_cs:.4f}"
 try:
-    df, solved_systems, combo_stats = run_all_combos(file_hash, data)
+    df, solved_systems, combo_stats = run_all_combos(solve_key, data, seismic_cs=seismic_cs)
 except Exception as exc:
     st.error(f"Python anastruct 구조해석 중 오류가 발생했습니다: {exc}")
     st.stop()
@@ -1253,7 +1369,7 @@ header_col, tol_col = st.columns([4.2, 1.0], vertical_alignment="bottom")
 with header_col:
     st.markdown(
         '<div class="section-heading">1. 하중 조합별 교차 검증표 (JS DSM vs Python anastruct)</div>'
-        '<div class="section-sub">6개 하중 조합(LC1~LC5, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.</div>',
+        '<div class="section-sub">7개 하중 조합(LC1~LC6 지진 포함, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.</div>',
         unsafe_allow_html=True,
     )
 with tol_col:
@@ -1325,7 +1441,7 @@ else:
     st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
 
 # 다중 하중 조합 통합 PNG 선택 UI (NG/오차 초과 조합 자동 기본 선택)
-multi_sync_key = (file_hash, round(float(error_threshold), 2))
+multi_sync_key = (solve_key, round(float(error_threshold), 2))
 if st.session_state.get("multi_sync_key") != multi_sync_key:
     st.session_state["multi_sync_key"] = multi_sync_key
     st.session_state["multi_selected_combos"] = default_multi_combos
@@ -1344,7 +1460,7 @@ with st.container(border=True):
 
     combined_png_bytes = (
         get_cached_combined_png(
-            file_hash,
+            solve_key,
             tuple(multi_selected_combos),
             solved_systems,
             combo_stats,
@@ -1377,7 +1493,7 @@ csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
 csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
 
 png_bytes = get_cached_2x2_png(
-    file_hash,
+    solve_key,
     selected_cid,
     solved_systems[selected_cid],
     combo_stats[selected_cid],
@@ -1389,6 +1505,7 @@ bundle_bytes = build_verification_bundle_bytes(
     tolerance_pct=error_threshold,
     diagram_png_bytes=png_bytes,
     combined_diagram_png_bytes=combined_png_bytes,
+    seismic_cs=seismic_cs,
 )
 
 dl_csv_col, dl_png_col, dl_bundle_col = st.columns(3)

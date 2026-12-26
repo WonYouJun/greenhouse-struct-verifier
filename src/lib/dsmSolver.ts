@@ -49,6 +49,11 @@ export interface StructAnalysisJson {
     LL_maint: number;
     Snow: number;
     Wind_qz: number;
+    seismic_cs?: number;
+  };
+  seismic?: {
+    cs?: number;
+    seismic_cs?: number;
   };
   nodes: StructNode[];
   elements: StructElement[];
@@ -62,17 +67,30 @@ export interface StructAnalysisJson {
 export interface LoadComboDef {
   id: string;
   formula: string;
-  factors: [number, number, number, number, number]; // fD, fLc, fLm, fS, fW
+  factors: [number, number, number, number, number, number]; // fD, fLc, fLm, fS, fW, fE
 }
 
+export const DEFAULT_SEISMIC_CS = 0.08;
+
 export const LOAD_COMBOS: LoadComboDef[] = [
-  { id: 'LC1', formula: '1.4D', factors: [1.4, 0.0, 0.0, 0.0, 0.0] },
-  { id: 'LC2', formula: '1.2D + 1.6(Lc+Lm) + 0.5S', factors: [1.2, 1.6, 1.6, 0.5, 0.0] },
-  { id: 'LC3', formula: '1.2D + 1.6S + 1.0Lc', factors: [1.2, 1.0, 0.0, 1.6, 0.0] },
-  { id: 'LC4', formula: '1.2D + 1.3W + 1.0Lc + 0.5S', factors: [1.2, 1.0, 0.0, 0.5, 1.3] },
-  { id: 'LC5', formula: '0.9D + 1.3W (양압·전도)', factors: [0.9, 0.0, 0.0, 0.0, 1.3] },
-  { id: 'SLS', formula: '1.0D + 1.0Lc + 1.0S + 0.6W', factors: [1.0, 1.0, 0.0, 1.0, 0.6] },
+  { id: 'LC1', formula: '1.4D', factors: [1.4, 0.0, 0.0, 0.0, 0.0, 0.0] },
+  { id: 'LC2', formula: '1.2D + 1.6(Lc+Lm) + 0.5S', factors: [1.2, 1.6, 1.6, 0.5, 0.0, 0.0] },
+  { id: 'LC3', formula: '1.2D + 1.6S + 1.0Lc', factors: [1.2, 1.0, 0.0, 1.6, 0.0, 0.0] },
+  { id: 'LC4', formula: '1.2D + 1.3W + 1.0Lc + 0.5S', factors: [1.2, 1.0, 0.0, 0.5, 1.3, 0.0] },
+  { id: 'LC5', formula: '0.9D + 1.3W (양압·전도)', factors: [0.9, 0.0, 0.0, 0.0, 1.3, 0.0] },
+  { id: 'LC6', formula: '1.2D + 1.0E + 1.0Lc + 0.2S (지진)', factors: [1.2, 1.0, 0.0, 0.2, 0.0, 1.0] },
+  { id: 'SLS', formula: '1.0D + 1.0Lc + 1.0S + 0.6W', factors: [1.0, 1.0, 0.0, 1.0, 0.6, 0.0] },
 ];
+
+export function extractSeismicCs(data: StructAnalysisJson): number {
+  const candidates = [data.loads_kpa?.seismic_cs, data.seismic?.cs, data.seismic?.seismic_cs];
+  for (const c of candidates) {
+    if (typeof c === 'number' && Number.isFinite(c)) {
+      return Math.max(0, Math.min(0.4, c));
+    }
+  }
+  return DEFAULT_SEISMIC_CS;
+}
 
 export interface ElementDiagramData {
   index: number;
@@ -231,7 +249,11 @@ function safeRelError(pyVal: number, jsVal?: number | null): number | null {
   return Number(((Math.abs(pyVal - jsVal) / Math.abs(jsVal)) * 100).toFixed(2));
 }
 
-export function solveComboDsm(data: StructAnalysisJson, combo: LoadComboDef): ComboSolution {
+export function solveComboDsm(
+  data: StructAnalysisJson,
+  combo: LoadComboDef,
+  seismicCsOverride?: number,
+): ComboSolution {
   const { geometry, material, loads_kpa, nodes, elements, supports } = data;
   const W = geometry.span_m;
   const S_bay = geometry.section_bay_m;
@@ -242,7 +264,8 @@ export function solveComboDsm(data: StructAnalysisJson, combo: LoadComboDef): Co
   const cosAlpha = (W / 2.0) / roofSlopeLen;
   const sinAlpha = Hr / roofSlopeLen;
 
-  const [fD, fLc, fLm, fS, fW] = combo.factors;
+  const [fD, fLc, fLm, fS, fW, fE = 0] = combo.factors;
+  const csVal = seismicCsOverride !== undefined ? seismicCsOverride : extractSeismicCs(data);
   const gravKpa =
     fD * loads_kpa.DL +
     fLc * loads_kpa.LL_crop +
@@ -396,6 +419,61 @@ export function solveComboDsm(data: StructAnalysisJson, combo: LoadComboDef): Co
     });
   });
 
+  // Equivalent static horizontal seismic point loads at eave-level column top nodes
+  if (Math.abs(fE) > 1e-9 && csVal > 0) {
+    const wEffKpa = loads_kpa.DL + 0.25 * loads_kpa.LL_crop;
+    if (wEffKpa > 0) {
+      let eaveH = geometry.eave_h_m;
+      if (eaveH === undefined) {
+        const colTopYs = elements
+          .filter((el) => String(el.role).startsWith('col_'))
+          .map((el) => {
+            const ni = nodeIndex.get(String(el.i));
+            const nj = nodeIndex.get(String(el.j));
+            return Math.max(ni !== undefined ? nodes[ni].y_m : 0, nj !== undefined ? nodes[nj].y_m : 0);
+          });
+        eaveH = colTopYs.length > 0 ? Math.max(...colTopYs) : 4.0;
+      }
+
+      const eaveEntries = new Map<number, { x: number; role: string }>();
+      elements.forEach((el) => {
+        if (String(el.role).startsWith('col_')) {
+          const ni = nodeIndex.get(String(el.i));
+          const nj = nodeIndex.get(String(el.j));
+          if (ni === undefined || nj === undefined) return;
+          const topIdx = nodes[nj].y_m >= nodes[ni].y_m ? nj : ni;
+          if (Math.abs(nodes[topIdx].y_m - eaveH!) <= 1e-2) {
+            eaveEntries.set(topIdx, { x: nodes[topIdx].x_m, role: el.role });
+          }
+        }
+      });
+
+      if (eaveEntries.size === 0) {
+        nodes.forEach((n, idx) => {
+          if (Math.abs(n.y_m - eaveH!) <= 1e-2) {
+            eaveEntries.set(idx, { x: n.x_m, role: '' });
+          }
+        });
+      }
+
+      if (eaveEntries.size > 0) {
+        const xs = Array.from(eaveEntries.values()).map((e) => e.x);
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        eaveEntries.forEach(({ x, role }, nodeIdx) => {
+          const isOuter =
+            role === 'col_windward' ||
+            role === 'col_leeward' ||
+            Math.abs(x - minX) <= 1e-3 ||
+            Math.abs(x - maxX) <= 1e-3;
+          const tribW = isOuter ? 0.5 * W : W;
+          const fxSeis = fE * csVal * wEffKpa * S_bay * tribW;
+          F[nodeIdx * 3] += fxSeis;
+        });
+      }
+    }
+  }
+
   const fixedDofs = new Set<number>();
   supports.forEach((sup) => {
     const ni = nodeIndex.get(String(sup.node));
@@ -527,7 +605,10 @@ export function solveComboDsm(data: StructAnalysisJson, combo: LoadComboDef): Co
   };
 }
 
-export function runAllCombosDsm(data: StructAnalysisJson): {
+export function runAllCombosDsm(
+  data: StructAnalysisJson,
+  seismicCsOverride?: number,
+): {
   rows: ComparisonRow[];
   solutions: Record<string, ComboSolution>;
 } {
@@ -540,7 +621,7 @@ export function runAllCombosDsm(data: StructAnalysisJson): {
   const solutions: Record<string, ComboSolution> = {};
 
   for (const combo of LOAD_COMBOS) {
-    const sol = solveComboDsm(data, combo);
+    const sol = solveComboDsm(data, combo, seismicCsOverride);
     solutions[combo.id] = sol;
 
     const js = jsMap.get(combo.id);

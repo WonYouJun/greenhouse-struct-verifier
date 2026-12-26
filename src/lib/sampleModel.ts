@@ -100,6 +100,10 @@ function buildSampleStructJson(): StructAnalysisJson {
       LL_maint: 0.20,
       Snow: 0.50,
       Wind_qz: 0.55,
+      seismic_cs: 0.08,
+    },
+    seismic: {
+      cs: 0.08,
     },
     nodes,
     elements,
@@ -117,6 +121,7 @@ function buildSampleStructJson(): StructAnalysisJson {
     LC3: [1.002, 0.995, 1.004, 0.997],
     LC4: [0.995, 1.008, 1.011, 0.992],
     LC5: [1.006, 0.993, 0.989, 1.009],
+    LC6: [1.002, 0.997, 1.004, 0.996],
     SLS: [1.001, 0.997, 1.003, 0.998],
   };
 

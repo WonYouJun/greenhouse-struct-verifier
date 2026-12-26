@@ -4,6 +4,7 @@ import appPySource from '../app.py?raw';
 import { DeployCodePanel, downloadTextFile } from './components/DeployCodePanel';
 import { DiagramCard } from './components/DiagramCard';
 import {
+  extractSeismicCs,
   LOAD_COMBOS,
   runAllCombosDsm,
   type StructAnalysisJson,
@@ -24,6 +25,7 @@ export default function App() {
   const [sourceLabel, setSourceLabel] = useState<string>('샘플 3연동 온실 모델 (8.0m × 3연동)');
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [errorThreshold, setErrorThreshold] = useState<number>(5.0);
+  const [seismicCs, setSeismicCs] = useState<number>(() => extractSeismicCs(SAMPLE_STRUCT_JSON));
   const [selectedComboId, setSelectedComboId] = useState<string>(
     SAMPLE_STRUCT_JSON.governing?.uls_combo_id ?? 'LC3',
   );
@@ -48,6 +50,7 @@ export default function App() {
       const valid = parsed as StructAnalysisJson;
       setParseErrors([]);
       setStructData(valid);
+      setSeismicCs(extractSeismicCs(valid));
       setSourceLabel(file.name);
       const govId = valid.governing?.uls_combo_id;
       const comboIds = LOAD_COMBOS.map((c) => c.id);
@@ -68,20 +71,21 @@ export default function App() {
   const handleLoadSample = () => {
     setParseErrors([]);
     setStructData(SAMPLE_STRUCT_JSON);
+    setSeismicCs(extractSeismicCs(SAMPLE_STRUCT_JSON));
     setSourceLabel('샘플 3연동 온실 모델 (8.0m × 3연동)');
     setSelectedComboId(SAMPLE_STRUCT_JSON.governing?.uls_combo_id ?? 'LC3');
   };
 
   const solved = useMemo(() => {
     try {
-      return { result: runAllCombosDsm(structData), error: null as string | null };
+      return { result: runAllCombosDsm(structData, seismicCs), error: null as string | null };
     } catch (err) {
       return {
         result: null,
         error: err instanceof Error ? err.message : String(err),
       };
     }
-  }, [structData]);
+  }, [structData, seismicCs]);
 
   const rows = solved.result?.rows ?? [];
   const activeSolution = solved.result?.solutions[selectedComboId];
@@ -339,6 +343,7 @@ export default function App() {
       combo_id: selectedComboId,
       selected_combos: multiSelectedCombos,
       tolerance_pct: errorThreshold,
+      seismic_cs: seismicCs,
       rows: rows.map((r) => ({
         조합: r.comboId,
         조합식: r.formula,
@@ -540,10 +545,12 @@ export default function App() {
               </div>
 
               <div className="bg-white border border-slate-200 rounded-lg p-4">
-                <div className="text-xs text-slate-500">풍압 qz / 적설하중</div>
+                <div className="text-xs text-slate-500">풍압 qz / 적설 / 지진 Cs</div>
                 <div className="mt-1.5 text-base font-semibold font-mono tabular-nums text-slate-900">
-                  {structData.loads_kpa.Wind_qz.toFixed(2)} / {structData.loads_kpa.Snow.toFixed(2)}
-                  <span className="text-xs font-normal text-slate-500 ml-1.5">kPa</span>
+                  {structData.loads_kpa.Wind_qz.toFixed(2)} / {structData.loads_kpa.Snow.toFixed(2)} kPa
+                  <span className="text-xs font-normal text-slate-500 ml-1.5">
+                    Cs {seismicCs.toFixed(2)}
+                  </span>
                 </div>
               </div>
             </section>
@@ -556,27 +563,47 @@ export default function App() {
                     1. 하중 조합별 교차 검증표 (JS DSM vs 1D Frame Solver)
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    6개 하중 조합(LC1~LC5, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.
+                    7개 하중 조합(LC1~LC6 지진 포함, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
-                  <label htmlFor="tol-input" className="whitespace-nowrap">
-                    오차 허용 기준 (%)
-                  </label>
-                  <input
-                    id="tol-input"
-                    type="number"
-                    min={0.1}
-                    max={50}
-                    step={0.5}
-                    value={errorThreshold}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!Number.isNaN(val) && val > 0) setErrorThreshold(val);
-                    }}
-                    className="w-20 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
-                  />
+                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="cs-input" className="whitespace-nowrap">
+                      지진계수 Cs (LC6)
+                    </label>
+                    <input
+                      id="cs-input"
+                      type="number"
+                      min={0}
+                      max={0.4}
+                      step={0.01}
+                      value={seismicCs}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!Number.isNaN(val) && val >= 0 && val <= 0.4) setSeismicCs(val);
+                      }}
+                      className="w-20 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="tol-input" className="whitespace-nowrap">
+                      오차 허용 기준 (%)
+                    </label>
+                    <input
+                      id="tol-input"
+                      type="number"
+                      min={0.1}
+                      max={50}
+                      step={0.5}
+                      value={errorThreshold}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!Number.isNaN(val) && val > 0) setErrorThreshold(val);
+                      }}
+                      className="w-20 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
+                    />
+                  </div>
                 </div>
               </div>
 
