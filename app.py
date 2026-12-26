@@ -1386,7 +1386,7 @@ def build_and_solve_pynite_3d(
                 float(nd.DZ.get(cid, 0.0)),
             )
 
-        # 부재력 (주골조 Mmax/Vmax + X-가새 인장/압축 + 트러스 사재 인장/압축 분리 산정)
+        # 부재력 (주골조 Mmax/Vmax + X-가새 인장/압축 + 트러스 사재 인장/압축 + 전 부재 컨투어용 맵 산정)
         max_m = 0.0
         max_v = 0.0
         max_brace_tension = 0.0
@@ -1395,17 +1395,25 @@ def build_and_solve_pynite_3d(
         max_truss_web_tension = 0.0
         max_truss_web_compression = 0.0
         truss_web_axial_map: dict[str, float] = {}
+        member_axial_map: dict[str, float] = {}
+        member_moment_map: dict[str, float] = {}
 
         for m_name, meta in member_meta.items():
             mem = pn_members[m_name]
             cat = meta["category"]
             if cat in ("column", "rafter"):
-                max_m = max(max_m, _pn_member_max_abs_moment(mem, cid))
+                m_val = _pn_member_max_abs_moment(mem, cid)
+                max_m = max(max_m, m_val)
                 max_v = max(max_v, _pn_member_max_abs_shear(mem, cid))
+                a_mag = _pn_member_max_abs_axial(mem, cid)
+                member_axial_map[m_name] = round(_signed_axial_from_disp(meta, disp_by_node, a_mag), 3)
+                member_moment_map[m_name] = round(m_val, 3)
             elif cat in ("brace_wall", "brace_roof"):
                 mag = _pn_member_max_abs_axial(mem, cid)
                 signed_val = _signed_axial_from_disp(meta, disp_by_node, mag)
                 brace_axial_map[m_name] = signed_val
+                member_axial_map[m_name] = round(signed_val, 3)
+                member_moment_map[m_name] = 0.0
                 if signed_val >= 0.0:
                     max_brace_tension = max(max_brace_tension, mag)
                 else:
@@ -1414,10 +1422,16 @@ def build_and_solve_pynite_3d(
                 mag = _pn_member_max_abs_axial(mem, cid)
                 signed_val = _signed_axial_from_disp(meta, disp_by_node, mag)
                 truss_web_axial_map[m_name] = signed_val
+                member_axial_map[m_name] = round(signed_val, 3)
+                member_moment_map[m_name] = 0.0
                 if signed_val >= 0.0:
                     max_truss_web_tension = max(max_truss_web_tension, mag)
                 else:
                     max_truss_web_compression = max(max_truss_web_compression, mag)
+            else:
+                a_mag = _pn_member_max_abs_axial(mem, cid)
+                member_axial_map[m_name] = round(_signed_axial_from_disp(meta, disp_by_node, a_mag), 3)
+                member_moment_map[m_name] = round(_pn_member_max_abs_moment(mem, cid), 3)
 
         roof_dv_mm = max(
             (abs(disp_by_node[n][1]) * 1000.0 for n in (ridge_nodes + eave_nodes)),
@@ -1456,6 +1470,8 @@ def build_and_solve_pynite_3d(
             "disp_by_node": disp_by_node,
             "brace_axial_map": brace_axial_map,
             "truss_web_axial_map": truss_web_axial_map,
+            "member_axial_map": member_axial_map,
+            "member_moment_map": member_moment_map,
         }
 
     return {
@@ -2304,12 +2320,55 @@ def build_3d_diagram_png_bytes(
             plt.close(fig)
 
 
+PLOTLY_ENG_COLORSCALE: list[list[Any]] = [
+    [0.00, "#2563eb"],  # 파랑 (최소)
+    [0.25, "#06b6d4"],  # 청록
+    [0.50, "#22c55e"],  # 초록
+    [0.75, "#eab308"],  # 노랑
+    [1.00, "#dc2626"],  # 빨강 (최대)
+]
+
+PLOTLY_DIVERGING_AXIAL_COLORSCALE: list[list[Any]] = [
+    [0.00, "#1d4ed8"],  # 진한 파랑 (최대 압축 -)
+    [0.32, "#38bdf8"],  # 연파랑
+    [0.50, "#94a3b8"],  # 중립 (0 kN)
+    [0.68, "#f97316"],  # 주황
+    [1.00, "#dc2626"],  # 빨강 (최대 인장 +)
+]
+
+PLOTLY_REACTION_COLORSCALE: list[list[Any]] = [
+    [0.00, "#dc2626"],  # 빨강 (양압 인발 -)
+    [0.45, "#f97316"],  # 주황
+    [0.50, "#94a3b8"],  # 0 kN
+    [0.75, "#38bdf8"],  # 하늘
+    [1.00, "#0284c7"],  # 파랑 (압축 지지 +)
+]
+
+MEMBER_CATEGORY_KR: dict[str, str] = {
+    "column": "주 기둥",
+    "rafter": "지붕 래프터",
+    "tie_beam": "장변 타이빔/퍼린",
+    "truss_chord": "트러스 상·하현재",
+    "chord": "처마 수평 타이",
+    "truss_web": "트러스 사재",
+    "brace_wall": "측벽 X-브레이싱",
+    "brace_roof": "지붕 X-브레이싱",
+}
+
+
 def build_plotly_3d_figure(
     result_3d: dict[str, Any],
     combo_id: str,
     scale_factor: float,
+    view_mode: str = "displacement",
+    force_metric: str = "moment",
 ) -> Any:
-    """마우스 회전·확대 가능한 Plotly 3D 인터랙티브 변형도 및 반력 벡터 뷰어를 생성합니다."""
+    """
+    마우스 회전·확대 가능한 Plotly 3D 인터랙티브 컬러 컨투어 뷰어를 생성합니다.
+    - view_mode == "displacement": 절점·부재 변형량(mm) 컬러맵 (파랑→초록→노랑→빨강)
+    - view_mode == "force": 부재력 컬러맵 (force_metric="moment": |M| kN·m / "axial": 축력 N kN)
+    - view_mode == "reactions": 수직 압축(+), 양압 인발(- 빨간색 강조), 수평반력 3D 화살표
+    """
     if not PLOTLY_AVAILABLE or go is None:
         return None
 
@@ -2319,7 +2378,10 @@ def build_plotly_3d_figure(
     res = result_3d["combo_results"][combo_id]
     disp_map: dict[str, tuple[float, float, float]] = res["disp_by_node"]
     rxn_map: dict[str, tuple[float, float, float]] = res["rxn_by_node"]
-    brace_ax_map: dict[str, float] = res["brace_axial_map"]
+    brace_ax_map: dict[str, float] = res.get("brace_axial_map", {})
+    truss_web_ax_map: dict[str, float] = res.get("truss_web_axial_map", {})
+    member_axial_map: dict[str, float] = res.get("member_axial_map", {})
+    member_moment_map: dict[str, float] = res.get("member_moment_map", {})
 
     def _orig_pt(n_name: str) -> tuple[float, float, float]:
         x, y, z = node_coords[n_name]
@@ -2329,6 +2391,22 @@ def build_plotly_3d_figure(
         x, y, z = node_coords[n_name]
         dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
         return (x + dx * scale_factor, z + dz * scale_factor, y + dy * scale_factor)
+
+    def _node_disp_mm(n_name: str) -> float:
+        dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
+        return math.sqrt(dx * dx + dy * dy + dz * dz) * 1000.0
+
+    def _member_axial(m_name: str) -> float:
+        if m_name in member_axial_map:
+            return float(member_axial_map[m_name])
+        if m_name in brace_ax_map:
+            return float(brace_ax_map[m_name])
+        if m_name in truss_web_ax_map:
+            return float(truss_web_ax_map[m_name])
+        return 0.0
+
+    def _member_moment(m_name: str) -> float:
+        return float(member_moment_map.get(m_name, 0.0))
 
     def _flatten_segs(
         segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
@@ -2342,40 +2420,9 @@ def build_plotly_3d_figure(
             zs.extend([p0[2], p1[2], None])
         return xs, ys, zs
 
-    orig_frame: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_col: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_raf: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_tie: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_truss_chord: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_truss_web: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_bt: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    def_bc: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-
-    for m_name, meta in member_meta.items():
-        p0, p1 = _orig_pt(meta["i"]), _orig_pt(meta["j"])
-        q0, q1 = _def_pt(meta["i"]), _def_pt(meta["j"])
-        cat = meta["category"]
-        if cat.startswith("brace_"):
-            if brace_ax_map.get(m_name, 0.0) >= 0.0:
-                def_bt.append((q0, q1))
-            else:
-                def_bc.append((q0, q1))
-        elif cat in ("truss_chord", "chord"):
-            def_truss_chord.append((q0, q1))
-        elif cat == "truss_web":
-            def_truss_web.append((q0, q1))
-        else:
-            orig_frame.append((p0, p1))
-            if cat == "column":
-                def_col.append((q0, q1))
-            elif cat == "rafter":
-                def_raf.append((q0, q1))
-            else:
-                def_tie.append((q0, q1))
-
     fig = go.Figure()
 
-    def _add_trace_segs(
+    def _add_flat_trace(
         segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
         name: str,
         color: str,
@@ -2399,52 +2446,453 @@ def build_plotly_3d_figure(
             )
         )
 
-    # 현실적인 유리온실 부재 두께 위계 (주 기둥 > 래프터 > 트러스 상·하현재 > 퍼린 > X-브레이싱 > 트러스 사재)
-    _add_trace_segs(orig_frame, "원형 프레임 (Undeflected)", "#94a3b8", 1.4, dash="dash", opacity=0.45)
-    _add_trace_segs(def_tie, "장변 타이빔 / 퍼린", "#64748b", 2.3)
-    _add_trace_segs(def_truss_web, "트러스 사재 (Lattice Webs)", "#06b6d4", 1.8)
-    _add_trace_segs(def_truss_chord, "트러스 거더 상·하현재 (Chords)", "#0d9488", 3.0)
-    _add_trace_segs(def_bt, "Section X-브레이싱 인장 (+)", "#16a34a", 2.2)
-    _add_trace_segs(def_bc, "Section X-브레이싱 압축 (-)", "#ea580c", 2.2)
-    _add_trace_segs(def_raf, "지붕 래프터 (Rafters)", "#2563eb", 3.8)
-    _add_trace_segs(def_col, "주 기둥 (Columns)", "#0f172a", 5.5)
+    def _add_contour_lines(
+        items: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]],
+        name: str,
+        width: float,
+        colorscale: list[list[Any]],
+        cmin: float,
+        cmax: float,
+        opacity: float = 0.96,
+    ) -> None:
+        """변형 부재 선분을 연속 컬러맵으로 렌더링합니다."""
+        if not items:
+            return
+        xs: list[float | None] = []
+        ys: list[float | None] = []
+        zs: list[float | None] = []
+        cs: list[float] = []
+        for q0, q1, v0, v1 in items:
+            xs.extend([q0[0], q1[0], None])
+            ys.extend([q0[1], q1[1], None])
+            zs.extend([q0[2], q1[2], None])
+            cs.extend([v0, v1, v1])
+        fig.add_trace(
+            go.Scatter3d(
+                x=xs,
+                y=ys,
+                z=zs,
+                mode="lines",
+                name=name,
+                line=dict(
+                    color=cs,
+                    colorscale=colorscale,
+                    cmin=cmin,
+                    cmax=cmax,
+                    width=width,
+                    showscale=False,
+                ),
+                opacity=opacity,
+                hoverinfo="skip",
+            )
+        )
 
-    # 지점 마커 + 반력 툴팁
-    sup_x, sup_y, sup_z, sup_text = [], [], [], []
-    rxn_comp_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    rxn_uplift_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
-    rxn_horiz_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def _add_colorbar_anchor(
+        title_text: str,
+        colorscale: list[list[Any]],
+        cmin: float,
+        cmax: float,
+        tickformat: str = ".2f",
+    ) -> None:
+        """우측 고정 컬러바를 렌더링하는 경량 앵커 트레이스(범례 토글에 영향받지 않음)."""
+        ref_pt = next(iter(node_coords.values()), (0.0, 0.0, 0.0))
+        fig.add_trace(
+            go.Scatter3d(
+                x=[ref_pt[0], ref_pt[0]],
+                y=[ref_pt[2], ref_pt[2]],
+                z=[ref_pt[1], ref_pt[1]],
+                mode="markers",
+                showlegend=False,
+                hoverinfo="skip",
+                marker=dict(
+                    size=0.001,
+                    opacity=0.0,
+                    color=[cmin, cmax],
+                    colorscale=colorscale,
+                    cmin=cmin,
+                    cmax=cmax,
+                    showscale=True,
+                    colorbar=dict(
+                        title=dict(text=title_text, side="right", font=dict(size=12, color="#0f172a")),
+                        x=1.02,
+                        y=0.5,
+                        len=0.78,
+                        thickness=16,
+                        outlinewidth=1,
+                        outlinecolor="#cbd5e1",
+                        bgcolor="rgba(255,255,255,0.92)",
+                        tickfont=dict(size=10.5, color="#334155"),
+                        tickformat=tickformat,
+                    ),
+                ),
+            )
+        )
 
-    pts_z_all = [c[1] for c in node_coords.values()]
-    z_height = max((max(pts_z_all) - min(pts_z_all)) if pts_z_all else 4.0, 1.0)
-    max_rxn_mag = max(
-        (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
-        default=1.0,
+    # 1) 공통 원형 골조 (회색 점선)
+    orig_frame: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    for meta in member_meta.values():
+        cat = meta["category"]
+        if cat in ("column", "rafter", "tie_beam", "truss_chord", "chord"):
+            orig_frame.append((_orig_pt(meta["i"]), _orig_pt(meta["j"])))
+    _add_flat_trace(
+        orig_frame,
+        "원형 골조 (Undeflected)",
+        "#94a3b8",
+        1.5,
+        dash="dash",
+        opacity=0.45,
     )
-    arrow_unit = max(z_height * 0.38, 1.2) / max(max_rxn_mag, 1e-6)
 
+    # 2) 공통 부재 중앙 툴팁 데이터 준비 (부재 ID, 변위 mm, 축력 kN, 모멘트 kN·m)
+    mid_x: list[float] = []
+    mid_y: list[float] = []
+    mid_z: list[float] = []
+    mid_text: list[str] = []
+    mid_val_disp: list[float] = []
+    mid_val_force: list[float] = []
+
+    node_disp_mm_map = {n_name: _node_disp_mm(n_name) for n_name in node_coords}
+    max_disp_mm = max(node_disp_mm_map.values(), default=0.0)
+    disp_cmax = max(max_disp_mm, 0.1)
+
+    all_m_vals = [_member_moment(m) for m in member_meta]
+    all_a_vals = [_member_axial(m) for m in member_meta]
+    max_moment_knm = max(all_m_vals, default=0.0)
+    max_axial_abs_kn = max((abs(v) for v in all_a_vals), default=0.0)
+
+    for m_name, meta in member_meta.items():
+        ni, nj = meta["i"], meta["j"]
+        q0, q1 = _def_pt(ni), _def_pt(nj)
+        d0_mm = node_disp_mm_map[ni]
+        d1_mm = node_disp_mm_map[nj]
+        d_avg_mm = 0.5 * (d0_mm + d1_mm)
+        d_max_mm = max(d0_mm, d1_mm)
+        ax_kn = _member_axial(m_name)
+        m_knm = _member_moment(m_name)
+        ax_tag = "인장 +" if ax_kn > 1e-4 else ("압축 -" if ax_kn < -1e-4 else "0")
+        cat_label = MEMBER_CATEGORY_KR.get(meta["category"], meta["category"])
+
+        mid_x.append(0.5 * (q0[0] + q1[0]))
+        mid_y.append(0.5 * (q0[1] + q1[1]))
+        mid_z.append(0.5 * (q0[2] + q1[2]))
+        mid_val_disp.append(d_avg_mm)
+        mid_val_force.append(ax_kn if force_metric == "axial" else m_knm)
+        mid_text.append(
+            f"<b>부재 {m_name}</b> ({cat_label})<br>"
+            f"절점: {ni} → {nj}<br>"
+            f"변위: 평균 {d_avg_mm:.2f} mm (최대 {d_max_mm:.2f} mm)<br>"
+            f"축력 N: {ax_kn:+.2f} kN ({ax_tag})<br>"
+            f"휨모멘트 |M|: {m_knm:.2f} kN·m"
+        )
+
+    # 3) 표시 모드별 3D 컨투어 / 반력 벡터 구성
+    mode_title = ""
+    if view_mode == "displacement":
+        mode_title = f"변위 컨투어 ({combo_id}, ×{scale_factor:.1f} · 최대 {max_disp_mm:.2f} mm)"
+        tier_col: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+        tier_main: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+        tier_sec: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+
+        for m_name, meta in member_meta.items():
+            ni, nj = meta["i"], meta["j"]
+            item = (_def_pt(ni), _def_pt(nj), node_disp_mm_map[ni], node_disp_mm_map[nj])
+            cat = meta["category"]
+            if cat == "column":
+                tier_col.append(item)
+            elif cat in ("rafter", "truss_chord", "chord"):
+                tier_main.append(item)
+            else:
+                tier_sec.append(item)
+
+        _add_contour_lines(tier_sec, "퍼린·트러스 사재·X-가새 (변위)", 2.8, PLOTLY_ENG_COLORSCALE, 0.0, disp_cmax)
+        _add_contour_lines(tier_main, "래프터·트러스 현재 (변위)", 4.6, PLOTLY_ENG_COLORSCALE, 0.0, disp_cmax)
+        _add_contour_lines(tier_col, "주 기둥 (변위)", 6.4, PLOTLY_ENG_COLORSCALE, 0.0, disp_cmax)
+        _add_colorbar_anchor("변위 |δ| (mm)", PLOTLY_ENG_COLORSCALE, 0.0, disp_cmax, ".2f")
+
+        # 부재 중앙 인터랙티브 호버 포인트
+        fig.add_trace(
+            go.Scatter3d(
+                x=mid_x,
+                y=mid_y,
+                z=mid_z,
+                mode="markers",
+                name="부재 정보 (마우스 호버)",
+                marker=dict(
+                    size=3.0,
+                    color=mid_val_disp,
+                    colorscale=PLOTLY_ENG_COLORSCALE,
+                    cmin=0.0,
+                    cmax=disp_cmax,
+                    opacity=0.65,
+                ),
+                text=mid_text,
+                hovertemplate="%{text}<extra></extra>",
+            )
+        )
+
+        # 주요 절점 변위 마커
+        node_x, node_y, node_z, node_c, node_txt = [], [], [], [], []
+        for n_name in result_3d["eave_nodes"] + result_3d["ridge_nodes"]:
+            qx, qy, qz = _def_pt(n_name)
+            dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
+            d_mag = node_disp_mm_map.get(n_name, 0.0)
+            node_x.append(qx)
+            node_y.append(qy)
+            node_z.append(qz)
+            node_c.append(d_mag)
+            node_txt.append(
+                f"<b>절점 {n_name}</b><br>"
+                f"합변위 |δ| = {d_mag:.2f} mm<br>"
+                f"dx = {dx*1000:+.2f} mm · dy = {dy*1000:+.2f} mm · dz = {dz*1000:+.2f} mm"
+            )
+        fig.add_trace(
+            go.Scatter3d(
+                x=node_x,
+                y=node_y,
+                z=node_z,
+                mode="markers",
+                name="처마·마루 절점 변위",
+                marker=dict(
+                    size=4.6,
+                    color=node_c,
+                    colorscale=PLOTLY_ENG_COLORSCALE,
+                    cmin=0.0,
+                    cmax=disp_cmax,
+                    line=dict(color="#0f172a", width=0.6),
+                ),
+                text=node_txt,
+                hovertemplate="%{text}<extra></extra>",
+            )
+        )
+
+    elif view_mode == "force":
+        is_axial = force_metric == "axial"
+        if is_axial:
+            c_lim = max(max_axial_abs_kn, 0.1)
+            cmin_f, cmax_f = -c_lim, +c_lim
+            cscale_f = PLOTLY_DIVERGING_AXIAL_COLORSCALE
+            cbar_title = "축력 N (kN · +인장 / -압축)"
+            mode_title = f"부재력 컨투어 · 축력 N ({combo_id}, ×{scale_factor:.1f} · 최대 |N| {max_axial_abs_kn:.2f} kN)"
+        else:
+            cmin_f, cmax_f = 0.0, max(max_moment_knm, 0.1)
+            cscale_f = PLOTLY_ENG_COLORSCALE
+            cbar_title = "휨모멘트 |M| (kN·m)"
+            mode_title = f"부재력 컨투어 · 휨모멘트 |M| ({combo_id}, ×{scale_factor:.1f} · 최대 {max_moment_knm:.2f} kN·m)"
+
+        tier_col_f: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+        tier_main_f: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+        tier_sec_f: list[tuple[tuple[float, float, float], tuple[float, float, float], float, float]] = []
+
+        for m_name, meta in member_meta.items():
+            ni, nj = meta["i"], meta["j"]
+            val = _member_axial(m_name) if is_axial else _member_moment(m_name)
+            item = (_def_pt(ni), _def_pt(nj), val, val)
+            cat = meta["category"]
+            if cat == "column":
+                tier_col_f.append(item)
+            elif cat in ("rafter", "truss_chord", "chord"):
+                tier_main_f.append(item)
+            else:
+                tier_sec_f.append(item)
+
+        _add_contour_lines(tier_sec_f, "퍼린·트러스 사재·X-가새", 3.0, cscale_f, cmin_f, cmax_f)
+        _add_contour_lines(tier_main_f, "래프터·트러스 현재", 4.8, cscale_f, cmin_f, cmax_f)
+        _add_contour_lines(tier_col_f, "주 기둥", 6.5, cscale_f, cmin_f, cmax_f)
+        _add_colorbar_anchor(cbar_title, cscale_f, cmin_f, cmax_f, "+.2f" if is_axial else ".2f")
+
+        fig.add_trace(
+            go.Scatter3d(
+                x=mid_x,
+                y=mid_y,
+                z=mid_z,
+                mode="markers",
+                name="부재력 정보 (마우스 호버)",
+                marker=dict(
+                    size=3.6,
+                    color=mid_val_force,
+                    colorscale=cscale_f,
+                    cmin=cmin_f,
+                    cmax=cmax_f,
+                    opacity=0.82,
+                ),
+                text=mid_text,
+                hovertemplate="%{text}<extra></extra>",
+            )
+        )
+
+    else:
+        # 반력 벡터 (Support Reactions) 모드
+        mode_title = (
+            f"반력 벡터 ({combo_id} · Ry {res['ry_max_kn']:.2f} / "
+            f"Ry_min {res['ry_min_kn']:.2f} / Rx {res['rx_max_kn']:.2f} kN)"
+        )
+        def_col: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_raf: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_tie: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_truss_chord: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_truss_web: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_bt: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        def_bc: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+        for m_name, meta in member_meta.items():
+            q0, q1 = _def_pt(meta["i"]), _def_pt(meta["j"])
+            cat = meta["category"]
+            if cat.startswith("brace_"):
+                if brace_ax_map.get(m_name, 0.0) >= 0.0:
+                    def_bt.append((q0, q1))
+                else:
+                    def_bc.append((q0, q1))
+            elif cat in ("truss_chord", "chord"):
+                def_truss_chord.append((q0, q1))
+            elif cat == "truss_web":
+                def_truss_web.append((q0, q1))
+            elif cat == "column":
+                def_col.append((q0, q1))
+            elif cat == "rafter":
+                def_raf.append((q0, q1))
+            else:
+                def_tie.append((q0, q1))
+
+        _add_flat_trace(def_tie, "장변 타이빔 / 퍼린", "#64748b", 2.2, opacity=0.75)
+        _add_flat_trace(def_truss_web, "트러스 사재", "#06b6d4", 1.7, opacity=0.78)
+        _add_flat_trace(def_truss_chord, "트러스 거더 상·하현재", "#0d9488", 2.8, opacity=0.82)
+        _add_flat_trace(def_bt, "X-브레이싱 인장 (+)", "#16a34a", 2.1, opacity=0.80)
+        _add_flat_trace(def_bc, "X-브레이싱 압축 (-)", "#ea580c", 2.1, opacity=0.80)
+        _add_flat_trace(def_raf, "지붕 래프터", "#2563eb", 3.5, opacity=0.85)
+        _add_flat_trace(def_col, "주 기둥", "#0f172a", 5.0, opacity=0.88)
+
+        fig.add_trace(
+            go.Scatter3d(
+                x=mid_x,
+                y=mid_y,
+                z=mid_z,
+                mode="markers",
+                name="부재 정보 (마우스 호버)",
+                marker=dict(size=2.5, color="#475569", opacity=0.35),
+                text=mid_text,
+                hovertemplate="%{text}<extra></extra>",
+            )
+        )
+
+        # 지점 반력 3D 화살표 + 원뿔 화살촉 (압축 파랑 / 양압 인발 빨강 강조 / 수평 보라)
+        rxn_comp_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        rxn_uplift_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        rxn_horiz_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        cone_comp: list[tuple[float, float, float, float, float, float]] = []
+        cone_uplift: list[tuple[float, float, float, float, float, float]] = []
+        cone_horiz: list[tuple[float, float, float, float, float, float]] = []
+        uplift_lbl_x, uplift_lbl_y, uplift_lbl_z, uplift_lbl_txt = [], [], [], []
+
+        pts_z_all = [c[1] for c in node_coords.values()]
+        z_height = max((max(pts_z_all) - min(pts_z_all)) if pts_z_all else 4.0, 1.0)
+        max_rxn_mag = max(
+            (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
+            default=1.0,
+        )
+        arrow_unit = max(z_height * 0.44, 1.4) / max(max_rxn_mag, 1e-6)
+        cone_size = max(z_height * 0.085, 0.28)
+
+        for n_name in support_nodes:
+            px, py_p, pz_p = _orig_pt(n_name)
+            fx, fy, fz = rxn_map.get(n_name, (0.0, 0.0, 0.0))
+            if abs(fy) > 0.05:
+                v_len = fy * arrow_unit
+                seg = ((px, py_p, pz_p - v_len), (px, py_p, pz_p))
+                if fy < 0:
+                    rxn_uplift_segs.append(seg)
+                    cone_uplift.append((px, py_p, pz_p, 0.0, 0.0, -1.0))
+                    uplift_lbl_x.append(px)
+                    uplift_lbl_y.append(py_p)
+                    uplift_lbl_z.append(pz_p - v_len + 0.32)
+                    uplift_lbl_txt.append(f"양압 {fy:.2f} kN")
+                else:
+                    rxn_comp_segs.append(seg)
+                    cone_comp.append((px, py_p, pz_p, 0.0, 0.0, +1.0))
+            h_mag = math.hypot(fx, fz)
+            if h_mag > 0.05:
+                ex, ey = px + fx * arrow_unit, py_p + fz * arrow_unit
+                rxn_horiz_segs.append(((px, py_p, pz_p), (ex, ey, pz_p)))
+                cone_horiz.append((ex, ey, pz_p, fx / h_mag, fz / h_mag, 0.0))
+
+        _add_flat_trace(rxn_comp_segs, "수직 압축 반력 Ry (+)", "#0284c7", 6.0)
+        _add_flat_trace(rxn_uplift_segs, "양압 인발 반력 Ry (-)", "#dc2626", 7.0)
+        _add_flat_trace(rxn_horiz_segs, "수평 반력 Rx / Rz", "#7c3aed", 4.5)
+
+        for cone_pts, color_hex, label_txt in (
+            (cone_comp, "#0284c7", "Ry (+) 화살촉"),
+            (cone_uplift, "#dc2626", "Ry (-) 양압 화살촉"),
+            (cone_horiz, "#7c3aed", "Rx/Rz 화살촉"),
+        ):
+            if cone_pts:
+                try:
+                    fig.add_trace(
+                        go.Cone(
+                            x=[p[0] for p in cone_pts],
+                            y=[p[1] for p in cone_pts],
+                            z=[p[2] for p in cone_pts],
+                            u=[p[3] for p in cone_pts],
+                            v=[p[4] for p in cone_pts],
+                            w=[p[5] for p in cone_pts],
+                            sizemode="absolute",
+                            sizeref=cone_size,
+                            anchor="tip",
+                            showscale=False,
+                            colorscale=[[0.0, color_hex], [1.0, color_hex]],
+                            name=label_txt,
+                            showlegend=False,
+                            hoverinfo="skip",
+                        )
+                    )
+                except Exception:
+                    pass
+
+        if uplift_lbl_x:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=uplift_lbl_x,
+                    y=uplift_lbl_y,
+                    z=uplift_lbl_z,
+                    mode="text",
+                    name="양압 인발 경고 라벨",
+                    text=uplift_lbl_txt,
+                    textfont=dict(size=10.5, color="#b91c1c"),
+                    hoverinfo="skip",
+                )
+            )
+
+        ry_abs_max = max((abs(rxn_map.get(n, (0.0, 0.0, 0.0))[1]) for n in support_nodes), default=1.0)
+        ry_lim = max(ry_abs_max, 0.5)
+        _add_colorbar_anchor("수직 반력 Ry (kN · +압축 / -양압)", PLOTLY_REACTION_COLORSCALE, -ry_lim, +ry_lim, "+.1f")
+
+    # 4) 공통 지점 마커 + 반력 상세 툴팁
+    sup_x, sup_y, sup_z, sup_ry_vals, sup_text = [], [], [], [], []
     for n_name in support_nodes:
         px, py_p, pz_p = _orig_pt(n_name)
-        fx, fy, fz = rxn_map[n_name]
+        fx, fy, fz = rxn_map.get(n_name, (0.0, 0.0, 0.0))
         sup_x.append(px)
         sup_y.append(py_p)
         sup_z.append(pz_p)
+        sup_ry_vals.append(fy)
+        uplift_flag = " ⚠️ 양압(인발)" if fy < -0.05 else ""
         sup_text.append(
-            f"<b>{n_name}</b><br>Ry={fy:.2f} kN<br>Rx={fx:.2f} kN<br>Rz={fz:.2f} kN"
+            f"<b>지점 {n_name}</b>{uplift_flag}<br>"
+            f"Ry = {fy:+.2f} kN<br>Rx = {fx:+.2f} kN<br>Rz = {fz:+.2f} kN"
         )
-        if abs(fy) > 0.05:
-            v_len = fy * arrow_unit
-            seg = ((px, py_p, pz_p - v_len), (px, py_p, pz_p))
-            if fy < 0:
-                rxn_uplift_segs.append(seg)
-            else:
-                rxn_comp_segs.append(seg)
-        if math.hypot(fx, fz) > 0.05:
-            rxn_horiz_segs.append(((px, py_p, pz_p), (px + fx * arrow_unit, py_p + fz * arrow_unit, pz_p)))
 
-    _add_trace_segs(rxn_comp_segs, "수직 반력 Ry (+)", "#0284c7", 5.0)
-    _add_trace_segs(rxn_uplift_segs, "양압 인발 Ry (-)", "#dc2626", 5.0)
-    _add_trace_segs(rxn_horiz_segs, "수평 반력 Rx/Rz", "#7c3aed", 4.0)
+    if view_mode == "reactions":
+        ry_abs_max = max((abs(v) for v in sup_ry_vals), default=1.0)
+        ry_lim = max(ry_abs_max, 0.5)
+        sup_marker = dict(
+            size=7.0,
+            color=sup_ry_vals,
+            colorscale=PLOTLY_REACTION_COLORSCALE,
+            cmin=-ry_lim,
+            cmax=+ry_lim,
+            symbol="diamond",
+            line=dict(color="#0f172a", width=1.0),
+        )
+    else:
+        sup_marker = dict(size=5.0, color="#0f172a", symbol="diamond")
 
     fig.add_trace(
         go.Scatter3d(
@@ -2452,46 +2900,32 @@ def build_plotly_3d_figure(
             y=sup_y,
             z=sup_z,
             mode="markers",
-            name="지점 (Supports)",
-            marker=dict(size=5, color="#dc2626", symbol="diamond"),
+            name="지점 반력 (Supports)",
+            marker=sup_marker,
             text=sup_text,
-            hovertemplate="%{text}<extra></extra>",
-        )
-    )
-
-    # 주요 처마·마루 절점 변위 툴팁
-    def_node_x, def_node_y, def_node_z, def_node_text = [], [], [], []
-    for n_name in result_3d["eave_nodes"] + result_3d["ridge_nodes"]:
-        qx, qy, qz = _def_pt(n_name)
-        dx, dy, dz = disp_map[n_name]
-        def_node_x.append(qx)
-        def_node_y.append(qy)
-        def_node_z.append(qz)
-        def_node_text.append(
-            f"<b>{n_name}</b><br>dx={dx*1000:.2f} mm<br>dy={dy*1000:.2f} mm<br>dz={dz*1000:.2f} mm"
-        )
-    fig.add_trace(
-        go.Scatter3d(
-            x=def_node_x,
-            y=def_node_y,
-            z=def_node_z,
-            mode="markers",
-            name="처마·마루 절점",
-            marker=dict(size=3.2, color="#1d4ed8"),
-            text=def_node_text,
             hovertemplate="%{text}<extra></extra>",
         )
     )
 
     fig.update_layout(
         title=dict(
-            text=f"PyNite 3D 인터랙티브 변형도 · 반력도 ({combo_id}, ×{scale_factor:.1f})",
+            text=f"PyNite 3D 인터랙티브 뷰어 · {mode_title}",
             font=dict(size=14, color="#0f172a"),
+            x=0.01,
+            xanchor="left",
         ),
-        height=560,
-        margin=dict(l=0, r=0, t=42, b=0),
+        height=610,
+        margin=dict(l=0, r=92, t=44, b=10),
         paper_bgcolor="white",
-        legend=dict(orientation="h", yanchor="bottom", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=-0.05,
+            xanchor="center",
+            x=0.46,
+            font=dict(size=11),
+            bgcolor="rgba(255,255,255,0.85)",
+        ),
         scene=dict(
             xaxis=dict(title="Span X (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
             yaxis=dict(title="Bay Z (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
@@ -3474,12 +3908,89 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         else f"pynite_3d_diagrams_{n_zip_imgs}개.zip"
     )
 
-    tab_grid, tab_plotly = st.tabs(
+    tab_plotly, tab_grid = st.tabs(
         [
-            f"다중 조합 3D 비교 그리드 (Matplotlib · {len(selected_combos)}개)",
-            "인터랙티브 3D 뷰어 (Plotly · 회전/확대)",
+            "인터랙티브 3D 컬러 컨투어 뷰어 (Plotly · 회전/확대)",
+            f"다중 조합 3D 비교 그리드 (Matplotlib · {len(selected_combos)}개 · 리포트/ZIP)",
         ]
     )
+
+    with tab_plotly:
+        if PLOTLY_AVAILABLE:
+            plotly_target_opts = selected_combos if selected_combos else [primary_combo]
+            p_ctrl1, p_ctrl2 = st.columns([1.6, 2.4])
+            with p_ctrl1:
+                plotly_cid = st.selectbox(
+                    "인터랙티브 3D 뷰어 표시 조합",
+                    options=plotly_target_opts,
+                    index=0,
+                    key="plotly_3d_combo_selector",
+                    format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}",
+                )
+            with p_ctrl2:
+                plotly_mode_label = st.radio(
+                    "3D 컬러 컨투어 표시 모드",
+                    options=[
+                        "변위 컨투어 (Displacement)",
+                        "부재력 컨투어 (Axial / Moment)",
+                        "반력 벡터 (Support Reactions)",
+                    ],
+                    index=0,
+                    horizontal=True,
+                    key="plotly_3d_view_mode_selector",
+                )
+
+            if plotly_mode_label.startswith("변위"):
+                plotly_view_mode = "displacement"
+            elif plotly_mode_label.startswith("부재력"):
+                plotly_view_mode = "force"
+            else:
+                plotly_view_mode = "reactions"
+
+            plotly_force_metric = "moment"
+            if plotly_view_mode == "force":
+                force_sub_label = st.radio(
+                    "부재력 컨투어 항목",
+                    options=["휨모멘트 |M| (kN·m)", "축력 N (kN · 인장+/압축-)"],
+                    index=0,
+                    horizontal=True,
+                    key="plotly_3d_force_metric_selector",
+                )
+                plotly_force_metric = "axial" if "축력" in force_sub_label else "moment"
+
+            p_res = result_main["combo_results"][plotly_cid]
+            p_scale = rendered_map[plotly_cid][1]
+            p_truss_cap = (
+                f" · 트러스 사재 인장 `{p_res['truss_web_tension_max_kn']:.2f} kN` / 압축 `{p_res['truss_web_compression_max_kn']:.2f} kN`"
+                if truss_girder_active
+                else ""
+            )
+            st.caption(
+                f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
+                f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
+                f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
+                f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
+                f"{p_truss_cap}"
+            )
+            try:
+                plotly_fig = build_plotly_3d_figure(
+                    result_main,
+                    plotly_cid,
+                    p_scale,
+                    view_mode=plotly_view_mode,
+                    force_metric=plotly_force_metric,
+                )
+                if plotly_fig is not None:
+                    st.plotly_chart(plotly_fig, use_container_width=True)
+            except Exception:
+                st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
+                st.code(traceback.format_exc(), language="text")
+        else:
+            st.warning(
+                "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
+                f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
+                "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
+            )
 
     with tab_grid:
         if not selected_combos:
@@ -3520,44 +4031,6 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                                 st.image(png_b, use_container_width=True)
                             else:
                                 st.warning(f"{cid} 3D 이미지를 생성하지 못했습니다.")
-
-    with tab_plotly:
-        if PLOTLY_AVAILABLE:
-            plotly_target_opts = selected_combos if selected_combos else [primary_combo]
-            plotly_cid = st.selectbox(
-                "인터랙티브 3D 뷰어 표시 조합",
-                options=plotly_target_opts,
-                index=0,
-                key="plotly_3d_combo_selector",
-                format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}",
-            )
-            p_res = result_main["combo_results"][plotly_cid]
-            p_scale = rendered_map[plotly_cid][1]
-            p_truss_cap = (
-                f" · 트러스 사재 인장 `{p_res['truss_web_tension_max_kn']:.2f} kN` / 압축 `{p_res['truss_web_compression_max_kn']:.2f} kN`"
-                if truss_girder_active
-                else ""
-            )
-            st.caption(
-                f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
-                f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
-                f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
-                f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
-                f"{p_truss_cap}"
-            )
-            try:
-                plotly_fig = build_plotly_3d_figure(result_main, plotly_cid, p_scale)
-                if plotly_fig is not None:
-                    st.plotly_chart(plotly_fig, use_container_width=True)
-            except Exception:
-                st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
-                st.code(traceback.format_exc(), language="text")
-        else:
-            st.warning(
-                "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
-                f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
-                "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
-            )
 
     if combined_3d_err_tb:
         st.error("다중 조합 통합 PNG 합성 중 오류가 발생했습니다.")
