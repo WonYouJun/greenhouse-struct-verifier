@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 import appPySource from '../../app.py?raw';
-import appPynite3dSource from '../../app_pynite_3d.py?raw';
+import app1dBackupSource from '../../app_1d_backup.py?raw';
 import requirementsSource from '../../requirements.txt?raw';
 
-type FileTab = 'app.py' | 'app_pynite_3d.py' | 'requirements.txt';
+type FileTab = 'app.py' | 'app_1d_backup.py' | 'requirements.txt';
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
   const blob = new Blob([content], { type: mime });
@@ -19,14 +19,14 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
 }
 
 export function DeployCodePanel() {
-  const [activeFile, setActiveFile] = useState<FileTab>('app_pynite_3d.py');
+  const [activeFile, setActiveFile] = useState<FileTab>('app.py');
   const [copiedFile, setCopiedFile] = useState<FileTab | null>(null);
 
   const currentCode =
     activeFile === 'app.py'
       ? appPySource
-      : activeFile === 'app_pynite_3d.py'
-        ? appPynite3dSource
+      : activeFile === 'app_1d_backup.py'
+        ? app1dBackupSource
         : requirementsSource;
   const lineCount = currentCode.trimEnd().split('\n').length;
 
@@ -53,35 +53,35 @@ export function DeployCodePanel() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
-            Streamlit Cloud 배포 파일 (1D anastruct / 3D PyNiteFEA)
+            Streamlit Cloud 배포 파일 (1D/3D 통합 app.py)
           </h2>
           <p className="text-sm text-slate-600 mt-1">
+            기존 Main file path(<code className="font-mono text-slate-800">app.py</code>)를 그대로 유지한 채{' '}
             <code className="font-mono text-slate-800">app.py</code>,{' '}
-            <code className="font-mono text-slate-800">app_pynite_3d.py</code>,{' '}
-            <code className="font-mono text-slate-800">requirements.txt</code> 3개 파일을 함께 저장소 루트에
-            커밋하면, Streamlit Cloud 기본 진입점(<code className="font-mono text-slate-800">app.py</code>) 상단에서
-            1D(anastruct) / 3D(PyNiteFEA) 모드를 바로 전환해 실행할 수 있습니다.
+            <code className="font-mono text-slate-800">app_1d_backup.py</code>,{' '}
+            <code className="font-mono text-slate-800">requirements.txt</code>를 저장소 루트에 커밋하면
+            3D(PyNiteFEA)와 1D(anastruct) 모드를 상단에서 바로 전환해 실행할 수 있습니다.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() =>
-              downloadTextFile('app_pynite_3d.py', appPynite3dSource, 'text/x-python;charset=utf-8')
-            }
+            onClick={() => downloadTextFile('app.py', appPySource, 'text/x-python;charset=utf-8')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            app_pynite_3d.py 저장
+            app.py 저장
           </button>
           <button
             type="button"
-            onClick={() => downloadTextFile('app.py', appPySource, 'text/x-python;charset=utf-8')}
+            onClick={() =>
+              downloadTextFile('app_1d_backup.py', app1dBackupSource, 'text/x-python;charset=utf-8')
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            app.py 저장
+            app_1d_backup.py 저장
           </button>
           <button
             type="button"
@@ -99,17 +99,6 @@ export function DeployCodePanel() {
           <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-md">
             <button
               type="button"
-              onClick={() => setActiveFile('app_pynite_3d.py')}
-              className={`px-3 py-1.5 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeFile === 'app_pynite_3d.py'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              app_pynite_3d.py
-            </button>
-            <button
-              type="button"
               onClick={() => setActiveFile('app.py')}
               className={`px-3 py-1.5 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeFile === 'app.py'
@@ -118,6 +107,17 @@ export function DeployCodePanel() {
               }`}
             >
               app.py
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveFile('app_1d_backup.py')}
+              className={`px-3 py-1.5 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeFile === 'app_1d_backup.py'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              app_1d_backup.py
             </button>
             <button
               type="button"

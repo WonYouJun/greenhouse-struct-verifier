@@ -1,3 +1,27 @@
+"""
+온실 3D 입체 프레임 구조해석 교차 검증기 (PyNiteFEA 3D)
+=======================================================
+greenhouse_feed_app에서 내보낸 struct_analysis JSON (anastruct_pynite_v1 스키마)을
+입력받아 Python 오픈소스 3D FEA 라이브러리(PyniteFEA)로 온실 3D 입체 프레임
+(기둥, 래프터, 장변 타이빔/거터, 지붕 퍼린, 양 끝단 측벽·지붕 X-가새)을 해석하고
+JS 1D DSM 결과와의 교차 검증표, 3D 변형도/반력도 PNG, 역연동 번들 JSON을 출력합니다.
+
+[requirements.txt]
+streamlit>=1.35.0
+PyniteFEA>=1.0.0
+numpy>=1.26.0
+pandas>=2.0.0
+matplotlib>=3.8.0
+plotly>=5.20.0
+anastruct>=1.7.1
+pillow>=10.0.0
+
+실행 방법:
+    streamlit run app.py
+"""
+
+from __future__ import annotations
+
 import base64
 import hashlib
 import html
@@ -6,59 +30,108 @@ import io
 import json
 import math
 import os
+import sys
 import traceback
 from typing import Any
 
 import matplotlib
 
 matplotlib.use("Agg")
+from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  # 구버전 Matplotlib projection="3d" 등록 보장
+from mpl_toolkits.mplot3d.art3d import Line3DCollection
+import numpy as np
 import pandas as pd
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
 
-ANASTRUCT_IMPORT_ERROR: str | None = None
 try:
-    from anastruct import SystemElements
+    from PIL import Image, ImageDraw, ImageFont
+
+    PIL_AVAILABLE = True
+except ImportError:
+    Image = None
+    ImageDraw = None
+    ImageFont = None
+    PIL_AVAILABLE = False
+
+PLOTLY_IMPORT_ERROR: str | None = None
+try:
+    import plotly.graph_objects as go
+
+    PLOTLY_AVAILABLE = True
 except ImportError as exc:
-    SystemElements = None
-    ANASTRUCT_IMPORT_ERROR = str(exc)
+    go = None
+    PLOTLY_AVAILABLE = False
+    PLOTLY_IMPORT_ERROR = str(exc)
 
-st.set_page_config(
-    page_title="온실 1D / 3D 구조해석 교차 검증기",
-    layout="wide",
-)
+# ---------------------------------------------------------------------------
+# PyNite / Pynite 버전 호환 임포트 처리
+# ---------------------------------------------------------------------------
+FEModel3D: Any = None
+PYNITE_IMPORT_NAME = ""
+PYNITE_IMPORT_ERROR: str | None = None
 
+try:
+    from Pynite import FEModel3D as _FEModel3D  # PyniteFEA >= 1.0
+
+    FEModel3D = _FEModel3D
+    PYNITE_IMPORT_NAME = "Pynite (v1.x)"
+except ImportError:
+    try:
+        from PyNite import FEModel3D as _FEModel3D  # Legacy PyNiteFEA < 1.0
+
+        FEModel3D = _FEModel3D
+        PYNITE_IMPORT_NAME = "PyNite (legacy)"
+    except ImportError as exc:
+        PYNITE_IMPORT_ERROR = str(exc)
+
+
+# ---------------------------------------------------------------------------
+# 상수 및 하중 조합 정의 (KDS 41 12 00)
+# ---------------------------------------------------------------------------
 REQUIRED_TOP_KEYS = ["geometry", "material", "loads_kpa", "nodes", "elements", "supports"]
 REQUIRED_GEOM_KEYS = ["span_m", "section_bay_m", "roof_h_m"]
 REQUIRED_MAT_KEYS = ["E_mpa"]
 REQUIRED_LOAD_KEYS = ["DL", "LL_crop", "LL_maint", "Snow", "Wind_qz"]
 
-LOAD_COMBOS: list[tuple[str, str, tuple[float, float, float, float, float, float]]] = [
-    ("LC1", "1.4D", (1.4, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    ("LC2", "1.2D + 1.6(Lc+Lm) + 0.5S", (1.2, 1.6, 1.6, 0.5, 0.0, 0.0)),
-    ("LC3", "1.2D + 1.6S + 1.0Lc", (1.2, 1.0, 0.0, 1.6, 0.0, 0.0)),
-    ("LC4", "1.2D + 1.3W + 1.0Lc + 0.5S", (1.2, 1.0, 0.0, 0.5, 1.3, 0.0)),
-    ("LC5", "0.9D + 1.3W (양압·전도)", (0.9, 0.0, 0.0, 0.0, 1.3, 0.0)),
-    ("LC6", "1.2D + 1.0E + 1.0Lc + 0.2S (지진)", (1.2, 1.0, 0.0, 0.2, 0.0, 1.0)),
-    ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6W", (1.0, 1.0, 0.0, 1.0, 0.6, 0.0)),
+# (조합 ID, 조합식, PyNite 하중계수 딕셔너리, CSV/1D 교차검증 포함 여부)
+LOAD_COMBOS_3D: list[tuple[str, str, dict[str, float], bool]] = [
+    ("LC1", "1.4D", {"DL": 1.4}, True),
+    ("LC2", "1.2D + 1.6(Lc+Lm) + 0.5S", {"DL": 1.2, "Lc": 1.6, "Lm": 1.6, "S": 0.5}, True),
+    ("LC3", "1.2D + 1.6S + 1.0Lc", {"DL": 1.2, "S": 1.6, "Lc": 1.0}, True),
+    ("LC4", "1.2D + 1.3Wx + 1.0Lc + 0.5S", {"DL": 1.2, "Wx": 1.3, "Lc": 1.0, "S": 0.5}, True),
+    ("LC5", "0.9D + 1.3Wx (양압·인발)", {"DL": 0.9, "Wx": 1.3}, True),
+    ("LC6", "1.2D + 1.0Ex + 1.0Lc + 0.2S (지진 X)", {"DL": 1.2, "Ex": 1.0, "Lc": 1.0, "S": 0.2}, True),
+    ("SLS", "1.0D + 1.0Lc + 1.0S + 0.6Wx (처짐·횡변위)", {"DL": 1.0, "Lc": 1.0, "S": 1.0, "Wx": 0.6}, True),
+    ("LC4z", "1.2D + 1.3Wz + 1.0Lc + 0.5S (장변 풍하중)", {"DL": 1.2, "Wz": 1.3, "Lc": 1.0, "S": 0.5}, False),
+    ("LC6z", "1.2D + 1.0Ez + 1.0Lc + 0.2S (장변 지진)", {"DL": 1.2, "Ez": 1.0, "Lc": 1.0, "S": 0.2}, False),
 ]
-COMBO_FORMULA_MAP = {cid: cname for cid, cname, _ in LOAD_COMBOS}
-COMBO_PNG_FORMULA_MAP = {
+
+COMBO_FORMULA_MAP = {cid: formula for cid, formula, _, _ in LOAD_COMBOS_3D}
+COMBO_ASCII_MAP = {
     "LC1": "1.4D",
     "LC2": "1.2D + 1.6(Lc+Lm) + 0.5S",
     "LC3": "1.2D + 1.6S + 1.0Lc",
-    "LC4": "1.2D + 1.3W + 1.0Lc + 0.5S",
-    "LC5": "0.9D + 1.3W (Uplift/Overturning)",
-    "LC6": "1.2D + 1.0E + 1.0Lc + 0.2S (Seismic)",
-    "SLS": "1.0D + 1.0Lc + 1.0S + 0.6W",
+    "LC4": "1.2D + 1.3Wx + 1.0Lc + 0.5S",
+    "LC5": "0.9D + 1.3Wx (Uplift)",
+    "LC6": "1.2D + 1.0Ex + 1.0Lc + 0.2S (Seismic X)",
+    "SLS": "1.0D + 1.0Lc + 1.0S + 0.6Wx (Serviceability)",
+    "LC4z": "1.2D + 1.3Wz + 1.0Lc + 0.5S (Wind Z)",
+    "LC6z": "1.2D + 1.0Ez + 1.0Lc + 0.2S (Seismic Z)",
 }
 DEFAULT_ERROR_THRESHOLD_PCT = 5.0
-DEFAULT_SEISMIC_CS = 0.08
+ENGINE_NOTE = (
+    "이 해석은 PyNite(3D)를 기반으로 합니다. 건축 인허가(구조안전확인)가 필요한 경우 "
+    "MIDAS Gen(또는 SAP2000 등) 기반으로 한 건축구조기술사 날인이 필요합니다."
+)
 
 
-def inject_preview_theme() -> None:
-    """프리뷰 화면과 동일한 화이트·슬레이트 엔지니어링 워크벤치 UI 스타일을 적용합니다."""
+# ---------------------------------------------------------------------------
+# UI 테마 및 스타일
+# ---------------------------------------------------------------------------
+def inject_workbench_theme() -> None:
+    """화이트·슬레이트 엔지니어링 워크벤치 UI 스타일을 적용합니다."""
     st.markdown(
         """
         <style>
@@ -72,24 +145,23 @@ def inject_preview_theme() -> None:
             background-color: #f8fafc;
         }
         .block-container {
-            max-width: 1280px;
-            padding-top: 1.5rem;
+            max-width: 1340px;
+            padding-top: 1.4rem;
             padding-bottom: 3rem;
         }
-        /* 상단 네비게이션 바 */
         .top-bar {
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 8px;
             padding: 0.85rem 1.25rem;
-            margin-bottom: 1.25rem;
+            margin-bottom: 1.15rem;
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 1rem;
         }
         .top-bar-brand {
-            font-size: 1rem;
+            font-size: 1.02rem;
             font-weight: 700;
             color: #0f172a;
             letter-spacing: -0.02em;
@@ -99,9 +171,8 @@ def inject_preview_theme() -> None:
             color: #64748b;
             font-family: "IBM Plex Mono", "IBM Plex Sans KR", monospace;
         }
-        /* 워크벤치 헤더 텍스트 */
         .wb-title {
-            font-size: 1.25rem;
+            font-size: 1.22rem;
             font-weight: 700;
             color: #0f172a;
             letter-spacing: -0.02em;
@@ -110,26 +181,25 @@ def inject_preview_theme() -> None:
         .wb-meta {
             font-size: 0.78rem;
             color: #64748b;
-            margin: 0 0 0.9rem 0;
+            margin: 0 0 0.85rem 0;
         }
-        /* 4컬럼 KPI 카드 */
         .kpi-card {
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 8px;
-            padding: 1rem 1.2rem;
+            padding: 0.95rem 1.15rem;
             height: 100%;
         }
         .kpi-label {
-            font-size: 0.75rem;
+            font-size: 0.74rem;
             color: #64748b;
             font-weight: 500;
-            margin-bottom: 0.45rem;
+            margin-bottom: 0.4rem;
         }
         .kpi-value {
             font-family: "IBM Plex Mono", "IBM Plex Sans KR", monospace;
             font-variant-numeric: tabular-nums;
-            font-size: 1rem;
+            font-size: 0.96rem;
             font-weight: 600;
             color: #0f172a;
             line-height: 1.35;
@@ -137,14 +207,13 @@ def inject_preview_theme() -> None:
         }
         .kpi-unit {
             font-family: "IBM Plex Sans KR", sans-serif;
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             font-weight: 400;
             color: #64748b;
-            margin-left: 0.35rem;
+            margin-left: 0.3rem;
         }
-        /* 섹션 제목 */
         .section-heading {
-            font-size: 1.1rem;
+            font-size: 1.08rem;
             font-weight: 700;
             color: #0f172a;
             margin: 0.25rem 0 0.2rem 0;
@@ -152,38 +221,23 @@ def inject_preview_theme() -> None:
         .section-sub {
             font-size: 0.78rem;
             color: #64748b;
-            margin: 0 0 0.75rem 0;
+            margin: 0 0 0.7rem 0;
         }
-        /* 다이어그램 카드 헤더 */
-        .diag-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: baseline;
-            gap: 0.5rem;
-            margin-bottom: 0.5rem;
+        .disclaimer-box {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-left: 4px solid #334155;
+            border-radius: 6px;
+            padding: 0.9rem 1.1rem;
+            font-size: 0.8rem;
+            line-height: 1.55;
+            color: #334155;
+            margin-top: 1.5rem;
         }
-        .diag-title {
-            font-size: 0.88rem;
-            font-weight: 600;
-            color: #0f172a;
-        }
-        .diag-stat {
-            font-family: "IBM Plex Mono", monospace;
-            font-variant-numeric: tabular-nums;
-            font-size: 0.75rem;
-            color: #64748b;
-        }
-        /* Streamlit 컨테이너·위젯 통일 스타일 */
         div[data-testid="stVerticalBlockBorderWrapper"] {
             background-color: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 8px;
-        }
-        div[data-testid="stFileUploader"] section {
-            background-color: #f8fafc;
-            border: 1px dashed #cbd5e1;
-            border-radius: 8px;
-            padding: 0.65rem 1rem;
         }
         div[data-testid="stDataFrame"] {
             background: #ffffff;
@@ -221,8 +275,25 @@ def inject_preview_theme() -> None:
     )
 
 
+def render_kpi_card(label: str, value: str, unit: str = "") -> None:
+    """잘림 없는 카드형 KPI를 렌더링합니다."""
+    unit_html = f'<span class="kpi-unit">{html.escape(unit)}</span>' if unit else ""
+    st.markdown(
+        f"""
+        <div class="kpi-card">
+            <div class="kpi-label">{html.escape(label)}</div>
+            <div class="kpi-value">{html.escape(value)}{unit_html}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# JSON 검증 및 파라미터 추출
+# ---------------------------------------------------------------------------
 def validate_struct_json(data: Any) -> list[str]:
-    """struct_analysis JSON 필수 키 및 기본 데이터 구조를 검증합니다."""
+    """struct_analysis JSON (anastruct_pynite_v1) 필수 키를 검증합니다."""
     errors: list[str] = []
     if not isinstance(data, dict):
         return ["JSON 최상위 구조는 객체(dict) 형태여야 합니다."]
@@ -260,267 +331,858 @@ def validate_struct_json(data: Any) -> list[str]:
     return errors
 
 
+def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
+    """업로드된 struct_analysis JSON에서 치수·단면·하중·지점 정보를 정규화해 추출합니다."""
+    geom = data["geometry"]
+    mat = data["material"]
+    loads = data["loads_kpa"]
+    nodes = data["nodes"]
+    elements = data["elements"]
+    supports = data["supports"]
+
+    span_m = float(geom["span_m"])
+    bay_m = float(geom["section_bay_m"])
+    roof_h_m = float(geom["roof_h_m"])
+
+    # eave_h_m: 명시 값 우선, 없으면 기둥 노드 최대 y 또는 노드 분포로 추정
+    if geom.get("eave_h_m") is not None:
+        eave_h_m = float(geom["eave_h_m"])
+    else:
+        ys = sorted({float(n["y_m"]) for n in nodes if float(n["y_m"]) > 1e-6})
+        eave_h_m = ys[0] if ys else 4.0
+
+    truss_height_m = float(geom.get("truss_height_m") or 0.0)
+
+    if geom.get("frame_spans") is not None:
+        frame_spans = max(1, int(geom["frame_spans"]))
+    else:
+        rafter_left_cnt = sum(1 for el in elements if el.get("role") == "rafter_left")
+        frame_spans = max(1, rafter_left_cnt or (len(supports) - 1))
+
+    base_support_raw = str(geom.get("base_support") or "").strip().lower()
+    if base_support_raw in ("fixed", "pinned"):
+        base_support = base_support_raw
+    else:
+        base_support = "fixed" if any(bool(s.get("rz")) for s in supports) else "pinned"
+
+    # 기둥 / 래프터 단면 A(m²), I(m⁴) 추출
+    col_a, col_i = 12.16e-4, 187.0e-8
+    raf_a, raf_i = 5.21e-4, 41.2e-8
+
+    sections_obj = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    if isinstance(sections_obj.get("column"), dict):
+        col_a = float(sections_obj["column"].get("A_m2", col_a))
+        col_i = float(sections_obj["column"].get("I_m4", col_i))
+    if isinstance(sections_obj.get("rafter"), dict):
+        raf_a = float(sections_obj["rafter"].get("A_m2", raf_a))
+        raf_i = float(sections_obj["rafter"].get("I_m4", raf_i))
+
+    for el in elements:
+        role = str(el.get("role", ""))
+        if role.startswith("col_") and el.get("A_m2") and el.get("I_m4"):
+            col_a = float(el["A_m2"])
+            col_i = float(el["I_m4"])
+            break
+    for el in elements:
+        role = str(el.get("role", ""))
+        if role.startswith("rafter_") and el.get("A_m2") and el.get("I_m4"):
+            raf_a = float(el["A_m2"])
+            raf_i = float(el["I_m4"])
+            break
+
+    seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
+    json_seismic_cs = 0.08
+    has_json_seismic_cs = False
+    for cand in (
+        loads.get("seismic_cs"),
+        seismic_meta.get("cs"),
+        seismic_meta.get("seismic_cs"),
+    ):
+        if cand is not None:
+            try:
+                v = float(cand)
+                if math.isfinite(v):
+                    json_seismic_cs = max(0.0, min(0.40, v))
+                    has_json_seismic_cs = True
+                    break
+            except (TypeError, ValueError):
+                pass
+
+    return {
+        "span_m": span_m,
+        "section_bay_m": bay_m,
+        "eave_h_m": eave_h_m,
+        "roof_h_m": roof_h_m,
+        "truss_height_m": truss_height_m,
+        "frame_spans": frame_spans,
+        "base_support": base_support,
+        "E_mpa": float(mat["E_mpa"]),
+        "Fy_mpa": float(mat.get("Fy_mpa") or 275.0),
+        "col_A_m2": col_a,
+        "col_I_m4": col_i,
+        "raf_A_m2": raf_a,
+        "raf_I_m4": raf_i,
+        "DL": float(loads["DL"]),
+        "LL_crop": float(loads["LL_crop"]),
+        "LL_maint": float(loads["LL_maint"]),
+        "Snow": float(loads["Snow"]),
+        "Wind_qz": float(loads["Wind_qz"]),
+        "seismic_cs": json_seismic_cs,
+        "has_json_seismic_cs": has_json_seismic_cs,
+    }
+
+
 def safe_rel_error_pct(py_val: float, js_val: Any) -> float | None:
-    """JS DSM 결과 대비 Python anastruct 상대 오차(%)를 계산합니다."""
+    """JS 1D DSM 결과 대비 PyNite 3D 상대 오차(%)를 계산합니다."""
     if js_val is None:
         return None
     try:
         js_num = float(js_val)
     except (TypeError, ValueError):
         return None
-
     if abs(js_num) < 1e-9:
         return 0.0 if abs(py_val) < 1e-6 else None
     return round(abs(py_val - js_num) / abs(js_num) * 100.0, 2)
 
 
-def extract_max_support_reactions(
-    ss: SystemElements,
-    support_node_ids: list[int],
-) -> tuple[float, float]:
-    """지점 절점의 최대 수직(Ry) 및 수평(Rx) 반력 절대값(kN)을 안전하게 추출합니다."""
-    fy_vals: list[float] = []
-    fx_vals: list[float] = []
-
-    for nid in support_node_ids:
-        res = ss.get_node_results_system(node_id=nid)
-        if isinstance(res, dict):
-            if res.get("Fy") is not None:
-                fy_vals.append(abs(float(res["Fy"])))
-            if res.get("Fx") is not None:
-                fx_vals.append(abs(float(res["Fx"])))
-
-    if not fy_vals and not fx_vals:
-        all_nodes = ss.get_node_results_system()
-        for row in all_nodes:
-            if isinstance(row, dict):
-                if row.get("Fy") is not None:
-                    fy_vals.append(abs(float(row["Fy"])))
-                if row.get("Fx") is not None:
-                    fx_vals.append(abs(float(row["Fx"])))
-            elif isinstance(row, (tuple, list)) and len(row) >= 3:
-                if row[1] is not None:
-                    fx_vals.append(abs(float(row[1])))
-                if row[2] is not None:
-                    fy_vals.append(abs(float(row[2])))
-
-    max_ry = max(fy_vals) if fy_vals else 0.0
-    max_rx = max(fx_vals) if fx_vals else 0.0
-    return max_ry, max_rx
+# ---------------------------------------------------------------------------
+# PyNite 버전 호환 어댑터 (Pynite v1.x / legacy PyNite v0.0.x 공용)
+# ---------------------------------------------------------------------------
+def _pn_nodes(model: Any) -> dict[str, Any]:
+    nodes = getattr(model, "nodes", None)
+    if nodes is not None:
+        return nodes
+    return getattr(model, "Nodes", {})
 
 
-def extract_max_member_forces(ss: SystemElements) -> tuple[float, float]:
-    """전체 부재의 최대 휨모멘트(kN·m) 및 최대 전단력(kN) 절대값을 추출합니다."""
-    el_results = ss.get_element_results()
-    max_m = 0.0
-    max_v = 0.0
-
-    for res in el_results:
-        m_max = abs(float(res.get("Mmax") or 0.0))
-        m_min = abs(float(res.get("Mmin") or 0.0))
-        q_max = abs(float(res.get("Qmax") or 0.0))
-        q_min = abs(float(res.get("Qmin") or 0.0))
-        max_m = max(max_m, m_max, m_min)
-        max_v = max(max_v, q_max, q_min)
-
-    return max_m, max_v
+def _pn_members(model: Any) -> dict[str, Any]:
+    members = getattr(model, "members", None)
+    if members is not None:
+        return members
+    return getattr(model, "Members", {})
 
 
-def extract_max_displacement_mm(ss: SystemElements) -> float:
-    """전체 부재의 최대 변위 크기(mm)를 추출합니다."""
-    max_disp_m = 0.0
-    try:
-        for res in ss.get_element_results():
-            for key in ("umax", "umin", "wmax", "wmin"):
-                val = res.get(key)
-                if val is not None:
-                    max_disp_m = max(max_disp_m, abs(float(val)))
-    except Exception:
-        pass
-    return round(max_disp_m * 1000.0, 2)
+def _pn_add_section_if_supported(
+    model: Any,
+    sec_name: str,
+    A: float,
+    Iy: float,
+    Iz: float,
+    J: float,
+    sec_registry: dict[str, tuple[float, float, float, float]],
+) -> None:
+    sec_registry[sec_name] = (A, Iy, Iz, J)
+    if hasattr(model, "add_section"):
+        model.add_section(sec_name, A=A, Iy=Iy, Iz=Iz, J=J)
 
 
-def extract_seismic_cs(data: dict[str, Any], default: float = DEFAULT_SEISMIC_CS) -> tuple[float, bool]:
-    """JSON의 loads_kpa.seismic_cs 또는 seismic.cs에서 등가정적 지진계수 Cs를 추출합니다."""
-    loads_kpa = data.get("loads_kpa") if isinstance(data.get("loads_kpa"), dict) else {}
-    seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
-    for candidate in (
-        loads_kpa.get("seismic_cs"),
-        seismic_meta.get("cs"),
-        seismic_meta.get("seismic_cs"),
-    ):
-        if candidate is not None:
+def _pn_add_member(
+    model: Any,
+    name: str,
+    i_node: str,
+    j_node: str,
+    mat_name: str,
+    sec_name: str,
+    sec_registry: dict[str, tuple[float, float, float, float]],
+) -> None:
+    if hasattr(model, "add_section"):
+        model.add_member(name, i_node, j_node, mat_name, sec_name)
+    else:
+        A, Iy, Iz, J = sec_registry[sec_name]
+        model.add_member(name, i_node, j_node, mat_name, Iy, Iz, J, A)
+
+
+def _pn_member_max_abs_moment(member: Any, combo: str) -> float:
+    """부재의 Mz, My 양방향 절대 최대 휨모멘트(kN·m)를 버전 호환 방식으로 추출합니다."""
+    best = 0.0
+    for direction in ("Mz", "My"):
+        for fn_name in ("max_moment", "min_moment"):
+            fn = getattr(member, fn_name, None)
+            if fn is None:
+                continue
             try:
-                val = float(candidate)
-                if math.isfinite(val):
-                    return max(0.0, min(0.40, val)), True
-            except (TypeError, ValueError):
-                pass
-    return float(default), False
+                val = fn(direction, combo_name=combo)
+            except TypeError:
+                try:
+                    val = fn(direction, combo)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+            if isinstance(val, (tuple, list)):
+                val = val[0]
+            if val is not None and not math.isnan(float(val)):
+                best = max(best, abs(float(val)))
+    return best
 
 
-def solve_combo_anastruct(
-    data: dict[str, Any],
-    factors: tuple[float, float, float, float, float, float],
-    seismic_cs: float | None = None,
-) -> tuple[SystemElements, list[int]]:
-    """단일 하중 조합에 대해 anastruct 1D 골조 해석을 수행합니다 (단위계: kN, m)."""
-    geom = data["geometry"]
-    mat = data["material"]
-    loads_kpa = data["loads_kpa"]
-    nodes = data["nodes"]
-    elements = data["elements"]
-    supports = data["supports"]
+def _pn_member_max_abs_shear(member: Any, combo: str) -> float:
+    """부재의 Fy, Fz 양방향 절대 최대 전단력(kN)을 버전 호환 방식으로 추출합니다."""
+    best = 0.0
+    for direction in ("Fy", "Fz"):
+        for fn_name in ("max_shear", "min_shear"):
+            fn = getattr(member, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                val = fn(direction, combo_name=combo)
+            except TypeError:
+                try:
+                    val = fn(direction, combo)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+            if isinstance(val, (tuple, list)):
+                val = val[0]
+            if val is not None and not math.isnan(float(val)):
+                best = max(best, abs(float(val)))
+    return best
 
-    span_w = float(geom["span_m"])
-    bay_s = float(geom["section_bay_m"])
-    roof_h = float(geom["roof_h_m"])
-    e_kpa = float(mat["E_mpa"]) * 1000.0  # MPa -> kN/m^2
+
+def _pn_member_max_abs_axial(member: Any, combo: str) -> float:
+    """부재의 절대 최대 축력(kN)을 버전 호환 방식으로 추출합니다."""
+    best = 0.0
+    for fn_name in ("max_axial", "min_axial"):
+        fn = getattr(member, fn_name, None)
+        if fn is None:
+            continue
+        try:
+            val = fn(combo_name=combo)
+        except TypeError:
+            try:
+                val = fn(combo)
+            except Exception:
+                continue
+        except Exception:
+            continue
+        if isinstance(val, (tuple, list)):
+            val = val[0]
+        if val is not None and not math.isnan(float(val)):
+            best = max(best, abs(float(val)))
+    return best
+
+
+def _pn_member_signed_axial(member: Any, combo: str) -> float:
+    """가새 축력의 부호(+압축/-인장 또는 PyNite 규약) 포함 절대 최대값을 반환합니다."""
+    mx_v = 0.0
+    mn_v = 0.0
+    for attr, target in (("max_axial", "mx"), ("min_axial", "mn")):
+        fn = getattr(member, attr, None)
+        if fn is None:
+            continue
+        try:
+            val = fn(combo_name=combo)
+        except TypeError:
+            try:
+                val = fn(combo)
+            except Exception:
+                continue
+        except Exception:
+            continue
+        if isinstance(val, (tuple, list)):
+            val = val[0]
+        if val is not None and not math.isnan(float(val)):
+            if target == "mx":
+                mx_v = float(val)
+            else:
+                mn_v = float(val)
+    return mx_v if abs(mx_v) >= abs(mn_v) else mn_v
+
+
+def _pn_analyze(model: Any) -> None:
+    """Pynite v1.x / legacy PyNite 해석 메서드를 호환 호출합니다."""
+    if hasattr(model, "analyze_linear"):
+        try:
+            model.analyze_linear(log=False, check_statics=False, sparse=True)
+            return
+        except TypeError:
+            try:
+                model.analyze_linear(log=False, check_statics=False)
+                return
+            except TypeError:
+                model.analyze_linear()
+                return
+    try:
+        model.analyze(log=False, check_statics=False, sparse=True)
+    except TypeError:
+        try:
+            model.analyze(log=False, check_statics=False)
+        except TypeError:
+            model.analyze()
+
+
+# ---------------------------------------------------------------------------
+# 3D FEA 모델 구축 및 해석 (PyNite FEModel3D)
+# ---------------------------------------------------------------------------
+def build_and_solve_pynite_3d(
+    params: dict[str, Any],
+    n_bays_z: int,
+    bracing_enabled: bool,
+    bracing_area_cm2: float,
+    valley_snow_factor: float,
+    seismic_cs: float,
+    include_eave_chord: bool = False,
+) -> dict[str, Any]:
+    """
+    온실 3D 입체 프레임 모델을 PyNite FEModel3D로 생성하고
+    KDS 41 12 00 하중 조합을 일괄 선형 정적 해석합니다. (단위계: kN, m)
+    """
+    if FEModel3D is None:
+        raise RuntimeError(
+            f"PyniteFEA 패키지를 불러올 수 없습니다: {PYNITE_IMPORT_ERROR}\n"
+            "`pip install PyniteFEA`로 설치해 주세요."
+        )
+
+    span_w = float(params["span_m"])
+    bay_s = float(params["section_bay_m"])
+    eave_h = float(params["eave_h_m"])
+    roof_h = float(params["roof_h_m"])
+    truss_h = float(params["truss_height_m"])
+    n_spans = int(params["frame_spans"])
+    is_fixed = params["base_support"] == "fixed"
 
     roof_slope_len = math.hypot(span_w / 2.0, roof_h)
     if roof_slope_len <= 1e-9:
-        raise ValueError("지붕 경사 길이가 0입니다. `span_m`과 `roof_h_m` 값을 확인해 주세요.")
+        raise ValueError("지붕 경사 길이가 0입니다. `span_m`과 `roof_h_m`을 확인해 주세요.")
     cos_alpha = (span_w / 2.0) / roof_slope_len
     sin_alpha = roof_h / roof_slope_len
 
-    dl = float(loads_kpa["DL"])
-    lc = float(loads_kpa["LL_crop"])
-    lm = float(loads_kpa["LL_maint"])
-    snow = float(loads_kpa["Snow"])
-    qz = float(loads_kpa["Wind_qz"])
+    e_kpa = float(params["E_mpa"]) * 1000.0  # MPa -> kN/m²
+    nu = 0.30
+    g_kpa = e_kpa / (2.0 * (1.0 + nu))
 
-    if len(factors) >= 6:
-        f_d, f_lc, f_lm, f_s, f_w, f_e = factors[:6]
-    else:
-        f_d, f_lc, f_lm, f_s, f_w = factors[:5]
-        f_e = 0.0
+    col_a = float(params["col_A_m2"])
+    col_i = float(params["col_I_m4"])
+    raf_a = float(params["raf_A_m2"])
+    raf_i = float(params["raf_I_m4"])
+    brace_a = max(float(bracing_area_cm2), 0.1) * 1e-4  # cm² -> m²
 
-    cs_val = float(seismic_cs) if seismic_cs is not None else extract_seismic_cs(data)[0]
-    grav_kpa = f_d * dl + f_lc * lc + f_lm * lm + f_s * snow
+    dl = float(params["DL"])
+    lc = float(params["LL_crop"])
+    lm = float(params["LL_maint"])
+    snow = float(params["Snow"])
+    qz = float(params["Wind_qz"])
 
-    ss = SystemElements()
-    node_map = {n["id"]: (float(n["x_m"]), float(n["y_m"])) for n in nodes}
-    elem_id_map: dict[int, int] = {}
+    model = FEModel3D()
+    # 자중은 JSON DL에 이미 포함되어 있으므로 rho=0.0으로 중복 계상 방지
+    model.add_material("Steel", E=e_kpa, G=g_kpa, nu=nu, rho=0.0)
 
-    for idx, el in enumerate(elements):
-        p1 = node_map[el["i"]]
-        p2 = node_map[el["j"]]
-        ea = e_kpa * float(el["A_m2"])
-        ei = e_kpa * float(el["I_m4"])
-        eid = ss.add_element(location=[p1, p2], EA=ea, EI=ei)
-        elem_id_map[idx] = eid
+    sec_registry: dict[str, tuple[float, float, float, float]] = {}
+    # 기둥: 정방형 각관 기준 양축 동일 단면2차모멘트(Iz=Iy=col_I), 폐단면 비틀림상수 J=1.5*I
+    _pn_add_section_if_supported(
+        model, "ColSec", A=col_a, Iy=col_i, Iz=col_i, J=1.5 * col_i, sec_registry=sec_registry
+    )
+    # 래프터: 면내 휨 Iz=raf_I, 면외 휨 Iy=0.6*raf_I, 비틀림 J=0.8*raf_I
+    _pn_add_section_if_supported(
+        model, "RafSec", A=raf_a, Iy=0.6 * raf_i, Iz=raf_i, J=0.8 * raf_i, sec_registry=sec_registry
+    )
+    # 장변 타이빔(거터/처마보) 및 마루 퍼린
+    _pn_add_section_if_supported(
+        model, "TieSec", A=raf_a, Iy=raf_i, Iz=raf_i, J=1.2 * raf_i, sec_registry=sec_registry
+    )
+    # 트러스 하현재 (선택)
+    _pn_add_section_if_supported(
+        model, "ChordSec", A=max(raf_a * 0.65, 2.0e-4), Iy=raf_i * 0.35, Iz=raf_i * 0.35, J=raf_i * 0.5, sec_registry=sec_registry
+    )
+    # X-가새 (양단 힌지 트러스 부재)
+    _pn_add_section_if_supported(
+        model, "BraceSec", A=brace_a, Iy=1.0e-8, Iz=1.0e-8, J=1.0e-8, sec_registry=sec_registry
+    )
 
-    support_node_ids: list[int] = []
-    for sup in supports:
-        px, py = node_map[sup["node"]]
-        nid = ss.find_node_id(vertex=[px, py])
-        if nid is None:
-            raise ValueError(f"지점 절점({sup['node']}) 좌표를 anastruct 모델에서 찾을 수 없습니다.")
-        support_node_ids.append(nid)
-        if sup.get("rz"):
-            ss.add_support_fixed(node_id=nid)
-        elif sup.get("rx", True) and sup.get("ry", True):
-            ss.add_support_hinged(node_id=nid)
-        elif sup.get("ry"):
-            ss.add_support_roll(node_id=nid, direction=2)
-        else:
-            ss.add_support_hinged(node_id=nid)
+    # 메타데이터 추적 컨테이너
+    node_coords: dict[str, tuple[float, float, float]] = {}
+    support_nodes: list[str] = []
+    eave_nodes: list[str] = []
+    ridge_nodes: list[str] = []
+    member_meta: dict[str, dict[str, Any]] = {}
 
-    for idx, el in enumerate(elements):
-        eid = elem_id_map[idx]
-        role = el.get("role", "")
-        qx, qy = 0.0, 0.0
+    def _add_node(name: str, x: float, y: float, z: float) -> None:
+        model.add_node(name, x, y, z)
+        node_coords[name] = (x, y, z)
 
-        if role == "col_windward":
-            qx = f_w * qz * 0.8 * bay_s
-        elif role == "col_leeward":
-            qx = f_w * qz * 0.5 * bay_s
-        elif role == "col_interior":
-            qx, qy = 0.0, 0.0
-        elif role in ("rafter_left", "rafter_right"):
-            # 중력하중: 전역 y축 하향 (-)
-            qy = -grav_kpa * bay_s * cos_alpha
-            if f_w != 0.0:
-                cp = 0.65 if role == "rafter_left" else 0.45
-                p_norm = f_w * qz * cp * bay_s
-                if role == "rafter_left":
-                    qx += -p_norm * sin_alpha
-                    qy += +p_norm * cos_alpha
+    # 1) 3D 격자 절점 생성: X(스팬), Y(높이), Z(장변 베이)
+    n_frames_z = n_bays_z + 1
+    for z_idx in range(n_frames_z):
+        z_m = z_idx * bay_s
+        for s_idx in range(n_spans + 1):
+            x_m = s_idx * span_w
+            b_name = f"B_{s_idx}_{z_idx}"
+            e_name = f"E_{s_idx}_{z_idx}"
+            _add_node(b_name, x_m, 0.0, z_m)
+            _add_node(e_name, x_m, eave_h, z_m)
+            support_nodes.append(b_name)
+            eave_nodes.append(e_name)
+
+            # 지점 조건 (고정 / 핀)
+            model.def_support(
+                b_name,
+                support_DX=True,
+                support_DY=True,
+                support_DZ=True,
+                support_RX=is_fixed,
+                support_RY=is_fixed,
+                support_RZ=is_fixed,
+            )
+
+        for s_idx in range(n_spans):
+            x_r = s_idx * span_w + span_w / 2.0
+            r_name = f"R_{s_idx}_{z_idx}"
+            _add_node(r_name, x_r, eave_h + roof_h, z_m)
+            ridge_nodes.append(r_name)
+
+    def _register_member(
+        m_name: str,
+        i_node: str,
+        j_node: str,
+        sec_name: str,
+        category: str,
+        z_idx: int,
+        span_idx: int = -1,
+        role: str = "",
+        release_truss: bool = False,
+    ) -> None:
+        _pn_add_member(model, m_name, i_node, j_node, "Steel", sec_name, sec_registry)
+        if release_truss:
+            # 3D 트러스 부재 양단 모멘트 힌지 (Rxi/Rxj 비틀림 특이성 방지 위해 Ryi,Rzi,Ryj,Rzj만 해제)
+            model.def_releases(
+                m_name,
+                False,
+                False,
+                False,
+                False,
+                True,
+                True,
+                False,
+                False,
+                False,
+                False,
+                True,
+                True,
+            )
+        member_meta[m_name] = {
+            "i": i_node,
+            "j": j_node,
+            "category": category,
+            "z_idx": z_idx,
+            "span_idx": span_idx,
+            "role": role,
+            "is_interior_frame": (0 < z_idx < n_bays_z) if n_bays_z >= 2 else True,
+        }
+
+    # 2) 주골조 (기둥 + 좌/우 래프터 + 선택적 처마 트러스 하현재)
+    for z_idx in range(n_frames_z):
+        # 기둥
+        for s_idx in range(n_spans + 1):
+            role = (
+                "col_windward"
+                if s_idx == 0
+                else ("col_leeward" if s_idx == n_spans else "col_interior")
+            )
+            m_name = f"COL_{s_idx}_{z_idx}"
+            _register_member(
+                m_name,
+                f"B_{s_idx}_{z_idx}",
+                f"E_{s_idx}_{z_idx}",
+                "ColSec",
+                category="column",
+                z_idx=z_idx,
+                span_idx=s_idx,
+                role=role,
+            )
+
+        # 래프터
+        for s_idx in range(n_spans):
+            m_left = f"RAF_L_{s_idx}_{z_idx}"
+            m_right = f"RAF_R_{s_idx}_{z_idx}"
+            _register_member(
+                m_left,
+                f"E_{s_idx}_{z_idx}",
+                f"R_{s_idx}_{z_idx}",
+                "RafSec",
+                category="rafter",
+                z_idx=z_idx,
+                span_idx=s_idx,
+                role="rafter_left",
+            )
+            _register_member(
+                m_right,
+                f"R_{s_idx}_{z_idx}",
+                f"E_{s_idx + 1}_{z_idx}",
+                "RafSec",
+                category="rafter",
+                z_idx=z_idx,
+                span_idx=s_idx,
+                role="rafter_right",
+            )
+
+            # 선택적 처마 타이(트러스 하현재)
+            if include_eave_chord and truss_h > 0.0:
+                m_chord = f"CHORD_{s_idx}_{z_idx}"
+                _register_member(
+                    m_chord,
+                    f"E_{s_idx}_{z_idx}",
+                    f"E_{s_idx + 1}_{z_idx}",
+                    "ChordSec",
+                    category="chord",
+                    z_idx=z_idx,
+                    span_idx=s_idx,
+                    role="truss_chord",
+                    release_truss=True,
+                )
+
+    # 3) 장변 타이빔(거터/처마보) 및 마루 퍼린
+    for b_idx in range(n_bays_z):
+        for s_idx in range(n_spans + 1):
+            m_tie = f"TIE_E_{s_idx}_{b_idx}"
+            _register_member(
+                m_tie,
+                f"E_{s_idx}_{b_idx}",
+                f"E_{s_idx}_{b_idx + 1}",
+                "TieSec",
+                category="tie_beam",
+                z_idx=b_idx,
+                span_idx=s_idx,
+                role="eave_tie",
+            )
+        for s_idx in range(n_spans):
+            m_purlin = f"PUR_R_{s_idx}_{b_idx}"
+            _register_member(
+                m_purlin,
+                f"R_{s_idx}_{b_idx}",
+                f"R_{s_idx}_{b_idx + 1}",
+                "TieSec",
+                category="tie_beam",
+                z_idx=b_idx,
+                span_idx=s_idx,
+                role="ridge_purlin",
+            )
+
+    # 4) 양 끝단 베이 측벽 및 지붕 X-가새 (양단 힌지 트러스 부재)
+    if bracing_enabled and n_bays_z >= 1:
+        end_bays = [0] if n_bays_z == 1 else [0, n_bays_z - 1]
+        for b_idx in end_bays:
+            # 좌/우 측벽 X-가새
+            for side_label, s_idx in (("L", 0), ("R", n_spans)):
+                _register_member(
+                    f"BR_W{side_label}_A_{b_idx}",
+                    f"B_{s_idx}_{b_idx}",
+                    f"E_{s_idx}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_wall",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_wall",
+                    release_truss=True,
+                )
+                _register_member(
+                    f"BR_W{side_label}_B_{b_idx}",
+                    f"E_{s_idx}_{b_idx}",
+                    f"B_{s_idx}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_wall",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_wall",
+                    release_truss=True,
+                )
+
+            # 지붕 좌/우 경사면 X-가새
+            for s_idx in range(n_spans):
+                # 좌경사면 (E_s -> R_s)
+                _register_member(
+                    f"BR_RL_A_{s_idx}_{b_idx}",
+                    f"E_{s_idx}_{b_idx}",
+                    f"R_{s_idx}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_roof",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_roof",
+                    release_truss=True,
+                )
+                _register_member(
+                    f"BR_RL_B_{s_idx}_{b_idx}",
+                    f"R_{s_idx}_{b_idx}",
+                    f"E_{s_idx}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_roof",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_roof",
+                    release_truss=True,
+                )
+                # 우경사면 (R_s -> E_{s+1})
+                _register_member(
+                    f"BR_RR_A_{s_idx}_{b_idx}",
+                    f"R_{s_idx}_{b_idx}",
+                    f"E_{s_idx + 1}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_roof",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_roof",
+                    release_truss=True,
+                )
+                _register_member(
+                    f"BR_RR_B_{s_idx}_{b_idx}",
+                    f"E_{s_idx + 1}_{b_idx}",
+                    f"R_{s_idx}_{b_idx + 1}",
+                    "BraceSec",
+                    category="brace_roof",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="brace_roof",
+                    release_truss=True,
+                )
+
+    # 5) 하중 케이스 정의 (DL, Lc, Lm, S, Wx, Wz, Ex, Ez)
+    for z_idx in range(n_frames_z):
+        # 양 끝단 박공 프레임은 절반 분담폭(0.5*bay_s), 내부 프레임은 전체 분담폭(bay_s)
+        trib_z = 0.5 * bay_s if (z_idx == 0 or z_idx == n_bays_z) else bay_s
+
+        # 5-1) 기둥 X방향 풍하중 (Wx)
+        if qz > 0.0:
+            col_w = f"COL_0_{z_idx}"
+            col_l = f"COL_{n_spans}_{z_idx}"
+            qx_w = qz * 0.8 * trib_z
+            qx_l = qz * 0.5 * trib_z
+            model.add_member_dist_load(col_w, "FX", qx_w, qx_w, case="Wx")
+            model.add_member_dist_load(col_l, "FX", qx_l, qx_l, case="Wx")
+
+        # 5-2) 래프터 중력하중(DL, Lc, Lm, S) 및 지붕 풍하중(Wx)
+        for s_idx in range(n_spans):
+            m_left = f"RAF_L_{s_idx}_{z_idx}"
+            m_right = f"RAF_R_{s_idx}_{z_idx}"
+
+            # PyNite 전역 'FY'는 부재 실길이 기준 분포하중이므로 수평투영하중 × cos(alpha) 적용
+            for case_name, q_kpa in (("DL", dl), ("Lc", lc), ("Lm", lm)):
+                if abs(q_kpa) > 1e-9:
+                    wy = -q_kpa * trib_z * cos_alpha
+                    model.add_member_dist_load(m_left, "FY", wy, wy, case=case_name)
+                    model.add_member_dist_load(m_right, "FY", wy, wy, case=case_name)
+
+            # 적설하중(S): 연동부 골짜기 편심 적설 계수(valley_snow_factor) 반영
+            if abs(snow) > 1e-9:
+                base_snow_y = -snow * trib_z * cos_alpha
+                if n_spans >= 2:
+                    # 다연동: 내부 골짜기(처마) 측에 편심 적설 집중 -> 마루 측 1.0배로 선형 분포
+                    # m_left: i=E_s(처마), j=R_s(마루)
+                    w1_l = base_snow_y * (valley_snow_factor if s_idx > 0 else 1.0)
+                    w2_l = base_snow_y
+                    # m_right: i=R_s(마루), j=E_{s+1}(처마)
+                    w1_r = base_snow_y
+                    w2_r = base_snow_y * (valley_snow_factor if s_idx < n_spans - 1 else 1.0)
                 else:
-                    qx += +p_norm * sin_alpha
-                    qy += +p_norm * cos_alpha
+                    # 단동: 풍하면(우측 경사면) 편심 적설 반영
+                    w1_l = base_snow_y
+                    w2_l = base_snow_y
+                    w1_r = base_snow_y * valley_snow_factor
+                    w2_r = base_snow_y * valley_snow_factor
 
-        # anastruct 전역 좌표계(x, y)로 직접 부과 (변환 오류 방지)
-        if abs(qx) > 1e-6:
-            ss.q_load(q=qx, element_id=eid, direction="x")
-        if abs(qy) > 1e-6:
-            ss.q_load(q=qy, element_id=eid, direction="y")
+                model.add_member_dist_load(m_left, "FY", w1_l, w2_l, case="S")
+                model.add_member_dist_load(m_right, "FY", w1_r, w2_r, case="S")
 
-    # 등가정적 수평 지진하중 (LC6: E = Cs * (DL + 0.25*Lc)) 처마 기둥 상단 절점 재하
-    if abs(f_e) > 1e-9 and cs_val > 0.0:
-        w_eff_kpa = dl + 0.25 * lc
-        if w_eff_kpa > 0.0:
-            if geom.get("eave_h_m") is not None:
-                eave_h = float(geom["eave_h_m"])
-            else:
-                col_top_ys = [
-                    max(node_map[el["i"]][1], node_map[el["j"]][1])
-                    for el in elements
-                    if str(el.get("role", "")).startswith("col_")
-                ]
-                if col_top_ys:
-                    eave_h = max(col_top_ys)
+            # 지붕 X방향 풍하중 (양압 + 수평 성분)
+            if qz > 0.0:
+                p_norm_l = qz * 0.65 * trib_z
+                p_norm_r = qz * 0.45 * trib_z
+                model.add_member_dist_load(
+                    m_left, "FX", -p_norm_l * sin_alpha, -p_norm_l * sin_alpha, case="Wx"
+                )
+                model.add_member_dist_load(
+                    m_left, "FY", +p_norm_l * cos_alpha, +p_norm_l * cos_alpha, case="Wx"
+                )
+                model.add_member_dist_load(
+                    m_right, "FX", +p_norm_r * sin_alpha, +p_norm_r * sin_alpha, case="Wx"
+                )
+                model.add_member_dist_load(
+                    m_right, "FY", +p_norm_r * cos_alpha, +p_norm_r * cos_alpha, case="Wx"
+                )
+
+        # 5-3) 등가정적 지진하중 Ex / Ez = Cs * (DL + 0.25 * Lc) 처마 절점 수평력
+        w_seis_kpa = dl + 0.25 * lc
+        if seismic_cs > 0.0 and w_seis_kpa > 0.0:
+            for s_idx in range(n_spans + 1):
+                trib_x = 0.5 * span_w if (s_idx == 0 or s_idx == n_spans) else span_w
+                v_node = seismic_cs * w_seis_kpa * trib_x * trib_z
+                e_node = f"E_{s_idx}_{z_idx}"
+                model.add_node_load(e_node, "FX", v_node, case="Ex")
+                model.add_node_load(e_node, "FZ", v_node, case="Ez")
+
+    # 5-4) 장변 방향 풍하중 (Wz): z=0 풍상측 박공벽(Cp=+0.8), z=n_bays_z 풍하측 박공벽(Cp=+0.5)
+    if qz > 0.0:
+        for z_idx, cp_gable in ((0, 0.8), (n_bays_z, 0.5)):
+            for s_idx in range(n_spans + 1):
+                trib_x = 0.5 * span_w if (s_idx == 0 or s_idx == n_spans) else span_w
+                qz_col = qz * cp_gable * trib_x
+                model.add_member_dist_load(f"COL_{s_idx}_{z_idx}", "FZ", qz_col, qz_col, case="Wz")
+            # 박공 지붕 삼각형 면적 풍하중 -> 마루 절점 집중하중
+            f_gable_roof = qz * cp_gable * (0.5 * span_w * roof_h)
+            for s_idx in range(n_spans):
+                model.add_node_load(f"R_{s_idx}_{z_idx}", "FZ", f_gable_roof, case="Wz")
+
+    # 6) KDS 41 12 00 하중 조합 등록
+    for cid, _, factors, _ in LOAD_COMBOS_3D:
+        model.add_load_combo(cid, factors)
+
+    # 7) 3D 선형 정적 해석 수행
+    _pn_analyze(model)
+
+    # 8) 조합별 결과 추출
+    pn_nodes = _pn_nodes(model)
+    pn_members = _pn_members(model)
+
+    combo_results: dict[str, dict[str, Any]] = {}
+    for cid, formula, _, _ in LOAD_COMBOS_3D:
+        # 지점 반력 (전체 지점 및 내부 대표 프레임 분리 집계)
+        ry_all: list[float] = []
+        rx_abs_all: list[float] = []
+        rz_abs_all: list[float] = []
+        rxn_by_node: dict[str, tuple[float, float, float]] = {}
+
+        for n_name in support_nodes:
+            nd = pn_nodes[n_name]
+            fx = float(nd.RxnFX.get(cid, 0.0))
+            fy = float(nd.RxnFY.get(cid, 0.0))
+            fz = float(nd.RxnFZ.get(cid, 0.0))
+            rxn_by_node[n_name] = (fx, fy, fz)
+            ry_all.append(fy)
+            rx_abs_all.append(abs(fx))
+            rz_abs_all.append(abs(fz))
+
+        max_ry_down = max(ry_all) if ry_all else 0.0
+        min_ry_uplift = min(ry_all) if ry_all else 0.0
+        max_rx = max(rx_abs_all) if rx_abs_all else 0.0
+        max_rz = max(rz_abs_all) if rz_abs_all else 0.0
+
+        # 절점 변위 (지붕 처짐 δv, 처마 횡변위 δx, 처마 장변변위 δz)
+        disp_by_node: dict[str, tuple[float, float, float]] = {}
+        for n_name in node_coords:
+            nd = pn_nodes[n_name]
+            disp_by_node[n_name] = (
+                float(nd.DX.get(cid, 0.0)),
+                float(nd.DY.get(cid, 0.0)),
+                float(nd.DZ.get(cid, 0.0)),
+            )
+
+        # 부재력 (주골조 기둥·래프터 Mmax/Vmax + 가새 최대 인장/압축 축력 분리 산정)
+        max_m = 0.0
+        max_v = 0.0
+        max_brace_tension = 0.0
+        max_brace_compression = 0.0
+        brace_axial_map: dict[str, float] = {}
+
+        for m_name, meta in member_meta.items():
+            mem = pn_members[m_name]
+            cat = meta["category"]
+            if cat in ("column", "rafter"):
+                max_m = max(max_m, _pn_member_max_abs_moment(mem, cid))
+                max_v = max(max_v, _pn_member_max_abs_shear(mem, cid))
+            elif cat in ("brace_wall", "brace_roof"):
+                mag = _pn_member_max_abs_axial(mem, cid)
+                # 절점 변위 신장량(delta_L = (u_j - u_i) · dir_vec)으로 PyNite 버전과 무관하게 인장(+)/압축(-) 확정
+                pi = node_coords[meta["i"]]
+                pj = node_coords[meta["j"]]
+                ui = disp_by_node[meta["i"]]
+                uj = disp_by_node[meta["j"]]
+                lx, ly, lz = pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]
+                mem_len = math.sqrt(lx * lx + ly * ly + lz * lz)
+                delta_l = (
+                    ((uj[0] - ui[0]) * lx + (uj[1] - ui[1]) * ly + (uj[2] - ui[2]) * lz) / mem_len
+                    if mem_len > 1e-9
+                    else 0.0
+                )
+                if delta_l >= 0.0:
+                    brace_axial_map[m_name] = +mag
+                    max_brace_tension = max(max_brace_tension, mag)
                 else:
-                    ys = sorted({pt[1] for pt in node_map.values() if pt[1] > 1e-6})
-                    eave_h = ys[0] if ys else 4.0
+                    brace_axial_map[m_name] = -mag
+                    max_brace_compression = max(max_brace_compression, mag)
 
-            eave_entries: dict[Any, tuple[float, float, str]] = {}
-            for el in elements:
-                role = str(el.get("role", ""))
-                if role.startswith("col_"):
-                    ni_id, nj_id = el["i"], el["j"]
-                    pi, pj = node_map[ni_id], node_map[nj_id]
-                    top_id, top_pt = (nj_id, pj) if pj[1] >= pi[1] else (ni_id, pi)
-                    if abs(top_pt[1] - eave_h) <= 1e-2:
-                        eave_entries[top_id] = (top_pt[0], top_pt[1], role)
+        roof_dv_mm = max(
+            (abs(disp_by_node[n][1]) * 1000.0 for n in (ridge_nodes + eave_nodes)),
+            default=0.0,
+        )
+        eave_dx_mm = max(
+            (abs(disp_by_node[n][0]) * 1000.0 for n in eave_nodes),
+            default=0.0,
+        )
+        eave_dz_mm = max(
+            (abs(disp_by_node[n][2]) * 1000.0 for n in eave_nodes),
+            default=0.0,
+        )
 
-            if not eave_entries:
-                for n in nodes:
-                    px, py = float(n["x_m"]), float(n["y_m"])
-                    if abs(py - eave_h) <= 1e-2:
-                        eave_entries[n["id"]] = (px, py, "")
+        combo_results[cid] = {
+            "combo_id": cid,
+            "formula": formula,
+            "ry_max_kn": round(max_ry_down, 2),
+            "ry_min_kn": round(min_ry_uplift, 2),
+            "rx_max_kn": round(max_rx, 2),
+            "rz_max_kn": round(max_rz, 2),
+            "m_max_knm": round(max_m, 2),
+            "v_max_kn": round(max_v, 2),
+            "roof_dv_mm": round(roof_dv_mm, 2),
+            "eave_dx_mm": round(eave_dx_mm, 2),
+            "eave_dz_mm": round(eave_dz_mm, 2),
+            "brace_tension_max_kn": round(max_brace_tension, 2),
+            "brace_compression_max_kn": round(max_brace_compression, 2),
+            "brace_axial_max_kn": round(max(max_brace_tension, max_brace_compression), 2),
+            "rxn_by_node": rxn_by_node,
+            "disp_by_node": disp_by_node,
+            "brace_axial_map": brace_axial_map,
+        }
 
-            if eave_entries:
-                xs = [pt[0] for pt in eave_entries.values()]
-                min_x, max_x = min(xs), max(xs)
-                applied_nids: set[int] = set()
-                for px, py, role in eave_entries.values():
-                    nid = ss.find_node_id(vertex=[px, py])
-                    if nid is None or nid in applied_nids:
-                        continue
-                    applied_nids.add(nid)
-                    is_outer = (
-                        role in ("col_windward", "col_leeward")
-                        or abs(px - min_x) <= 1e-3
-                        or abs(px - max_x) <= 1e-3
-                    )
-                    trib_w = 0.5 * span_w if is_outer else span_w
-                    fx_seis = f_e * cs_val * w_eff_kpa * bay_s * trib_w
-                    if abs(fx_seis) > 1e-6:
-                        ss.point_load(node_id=nid, Fx=fx_seis)
-
-    ss.solve()
-    return ss, support_node_ids
+    return {
+        "node_coords": node_coords,
+        "support_nodes": support_nodes,
+        "eave_nodes": eave_nodes,
+        "ridge_nodes": ridge_nodes,
+        "member_meta": member_meta,
+        "combo_results": combo_results,
+        "n_nodes": len(node_coords),
+        "n_members": len(member_meta),
+        "n_braces": sum(1 for m in member_meta.values() if m["category"].startswith("brace_")),
+    }
 
 
+@st.cache_resource(show_spinner="PyNiteFEA 3D 입체 프레임 해석을 수행하는 중입니다...")
+def run_cached_3d_analysis(
+    file_hash: str,
+    params_key: tuple[Any, ...],
+    _params: dict[str, Any],
+    n_bays_z: int,
+    bracing_enabled: bool,
+    bracing_area_cm2: float,
+    valley_snow_factor: float,
+    seismic_cs: float,
+    include_eave_chord: bool,
+) -> dict[str, Any]:
+    """동일 입력·파라미터에 대한 PyNite 3D 해석 결과를 캐시합니다."""
+    _ = (file_hash, params_key)
+    return build_and_solve_pynite_3d(
+        params=_params,
+        n_bays_z=n_bays_z,
+        bracing_enabled=bracing_enabled,
+        bracing_area_cm2=bracing_area_cm2,
+        valley_snow_factor=valley_snow_factor,
+        seismic_cs=seismic_cs,
+        include_eave_chord=include_eave_chord,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 기본 내장 샘플 JSON (업로드 전 즉시 실행 가능)
+# ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
 def get_sample_struct_json() -> dict[str, Any]:
-    """프리뷰와 동일한 3연동 온실(8.0m × 3연동, He 4.0m, Hr 1.8m, 고정 지점) 샘플 JSON을 생성합니다."""
+    """3연동 온실(8.0m × 3연동, He 4.0m, Hr 1.8m, 고정 지점) 샘플 struct_analysis JSON."""
     span_m = 8.0
     frame_spans = 3
     eave_h = 4.0
     roof_h = 1.8
     bay_m = 4.0
+    truss_h = 0.6
 
     nodes: list[dict[str, Any]] = []
     for i in range(frame_spans + 1):
@@ -552,30 +1214,15 @@ def get_sample_struct_json() -> dict[str, Any]:
                 "role": role,
             }
         )
-
     for i in range(frame_spans):
         left_eave = frame_spans + 1 + i
         right_eave = frame_spans + 1 + i + 1
         ridge = (frame_spans + 1) * 2 + i
         elements.append(
-            {
-                "id": len(elements) + 1,
-                "i": left_eave,
-                "j": ridge,
-                "A_m2": raf_a,
-                "I_m4": raf_i,
-                "role": "rafter_left",
-            }
+            {"id": len(elements) + 1, "i": left_eave, "j": ridge, "A_m2": raf_a, "I_m4": raf_i, "role": "rafter_left"}
         )
         elements.append(
-            {
-                "id": len(elements) + 1,
-                "i": ridge,
-                "j": right_eave,
-                "A_m2": raf_a,
-                "I_m4": raf_i,
-                "role": "rafter_right",
-            }
+            {"id": len(elements) + 1, "i": ridge, "j": right_eave, "A_m2": raf_a, "I_m4": raf_i, "role": "rafter_right"}
         )
 
     supports = [{"node": i, "rx": True, "ry": True, "rz": True} for i in range(frame_spans + 1)]
@@ -588,127 +1235,161 @@ def get_sample_struct_json() -> dict[str, Any]:
             "frame_spans": frame_spans,
             "eave_h_m": eave_h,
             "roof_h_m": roof_h,
+            "truss_height_m": truss_h,
             "section_bay_m": bay_m,
             "base_support": "fixed",
         },
-        "material": {
-            "E_mpa": 205000,
-            "Fy_mpa": 275,
-        },
+        "material": {"E_mpa": 205000, "Fy_mpa": 275},
         "loads_kpa": {
             "DL": 0.25,
             "LL_crop": 0.15,
             "LL_maint": 0.20,
             "Snow": 0.50,
             "Wind_qz": 0.55,
-            "seismic_cs": DEFAULT_SEISMIC_CS,
+            "seismic_cs": 0.08,
         },
-        "seismic": {
-            "cs": DEFAULT_SEISMIC_CS,
-        },
+        "seismic": {"cs": 0.08},
         "nodes": nodes,
         "elements": elements,
         "supports": supports,
-        "governing": {
-            "uls_combo_id": "LC3",
-        },
-        "results_by_combo": [],
+        "governing": {"uls_combo_id": "LC3"},
+        "results_by_combo": [
+            {"id": "LC1", "maxRyDown_kN": 11.12, "maxRx_kN": 0.21, "maxM_kNm": 8.42, "maxV_kN": 5.31},
+            {"id": "LC2", "maxRyDown_kN": 35.15, "maxRx_kN": 0.68, "maxM_kNm": 26.62, "maxV_kN": 16.78},
+            {"id": "LC3", "maxRyDown_kN": 39.72, "maxRx_kN": 0.77, "maxM_kNm": 30.08, "maxV_kN": 18.96},
+            {"id": "LC4", "maxRyDown_kN": 9.85, "maxRx_kN": 7.62, "maxM_kNm": 12.14, "maxV_kN": 7.62},
+            {"id": "LC5", "maxRyDown_kN": 0.00, "maxRx_kN": 7.68, "maxM_kNm": 13.05, "maxV_kN": 7.68},
+            {"id": "LC6", "maxRyDown_kN": 17.56, "maxRx_kN": 6.18, "maxM_kNm": 14.32, "maxV_kN": 6.18},
+            {"id": "SLS", "maxRyDown_kN": 22.40, "maxRx_kN": 3.45, "maxM_kNm": 16.95, "maxV_kN": 10.68},
+        ],
     }
-
-    drift = {
-        "LC1": (1.003, 0.996, 1.004, 0.998),
-        "LC2": (0.997, 1.004, 0.995, 1.005),
-        "LC3": (1.002, 0.996, 1.003, 0.997),
-        "LC4": (0.995, 1.008, 1.010, 0.993),
-        "LC5": (1.005, 0.994, 0.990, 1.008),
-        "LC6": (1.002, 0.997, 1.004, 0.996),
-        "SLS": (1.001, 0.997, 1.003, 0.998),
-    }
-    results_by_combo = []
-    for cid, _, factors in LOAD_COMBOS:
-        ss, sup_ids = solve_combo_anastruct(sample, factors, seismic_cs=DEFAULT_SEISMIC_CS)
-        max_ry, max_rx = extract_max_support_reactions(ss, sup_ids)
-        max_m, max_v = extract_max_member_forces(ss)
-        d_ry, d_rx, d_m, d_v = drift[cid]
-        results_by_combo.append(
-            {
-                "id": cid,
-                "maxRyDown_kN": round(max_ry * d_ry, 2),
-                "maxRx_kN": round(max_rx * d_rx, 2),
-                "maxM_kNm": round(max_m * d_m, 2),
-                "maxV_kN": round(max_v * d_v, 2),
-            }
-        )
-    sample["results_by_combo"] = results_by_combo
     return sample
 
 
-@st.cache_resource(show_spinner="7개 하중 조합(LC1~LC6, SLS)에 대해 Python anastruct 해석을 수행하는 중입니다...")
-def run_all_combos(
-    solve_key: str,
-    _data: dict[str, Any],
-    seismic_cs: float = DEFAULT_SEISMIC_CS,
-) -> tuple[pd.DataFrame, dict[str, SystemElements], dict[str, dict[str, float]]]:
-    """7개 하중 조합(LC1~LC6, SLS)을 모두 해석하고 교차 검증표와 해석 시스템 객체를 반환합니다."""
-    _ = solve_key
-    js_results = {
-        r["id"]: r
-        for r in _data.get("results_by_combo", [])
+# ---------------------------------------------------------------------------
+# 데이터프레임 구성 및 스타일링
+# ---------------------------------------------------------------------------
+def build_tables(
+    data: dict[str, Any],
+    result_main: dict[str, Any],
+    result_braced: dict[str, Any] | None,
+    result_unbraced: dict[str, Any] | None,
+    bracing_enabled: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    1) 3D 상세 결과표(full_3d_df: 반력, 양압, 처짐, 가새 최대 인장/압축 축력)
+    2) JS 1D DSM vs PyNite 3D 교차 검증표(cross_df: CSV 호환 컬럼 + 브레이싱 ON/OFF 비교)
+    를 생성합니다.
+    """
+    js_map = {
+        str(r["id"]): r
+        for r in data.get("results_by_combo", [])
         if isinstance(r, dict) and "id" in r
     }
-    governing_uls = _data.get("governing", {}).get("uls_combo_id", "LC3")
+    governing_uls = str(data.get("governing", {}).get("uls_combo_id", "LC3"))
 
-    comparison_rows: list[dict[str, Any]] = []
-    solved_systems: dict[str, SystemElements] = {}
-    combo_stats: dict[str, dict[str, float]] = {}
+    rows_3d: list[dict[str, Any]] = []
+    rows_cross: list[dict[str, Any]] = []
 
-    for cid, cname, factors in LOAD_COMBOS:
-        ss, support_node_ids = solve_combo_anastruct(_data, factors, seismic_cs=seismic_cs)
-        solved_systems[cid] = ss
+    for cid, formula, _, include_in_csv in LOAD_COMBOS_3D:
+        res = result_main["combo_results"][cid]
+        res_on = result_braced["combo_results"][cid] if result_braced is not None else None
+        res_off = result_unbraced["combo_results"][cid] if result_unbraced is not None else None
 
-        max_ry, max_rx = extract_max_support_reactions(ss, support_node_ids)
-        max_m, max_v = extract_max_member_forces(ss)
-        max_disp_mm = extract_max_displacement_mm(ss)
+        # 브레이싱 ON vs OFF 처마 횡변위 감소율(%) = (OFF - ON) / OFF * 100
+        drift_red_x: float | None = None
+        drift_red_z: float | None = None
+        on_dx: float | None = res_on["eave_dx_mm"] if res_on is not None else None
+        off_dx: float | None = res_off["eave_dx_mm"] if res_off is not None else None
+        if res_on is not None and res_off is not None:
+            if res_off["eave_dx_mm"] > 1e-6:
+                drift_red_x = round(
+                    (res_off["eave_dx_mm"] - res_on["eave_dx_mm"]) / res_off["eave_dx_mm"] * 100.0,
+                    1,
+                )
+            if res_off["eave_dz_mm"] > 1e-6:
+                drift_red_z = round(
+                    (res_off["eave_dz_mm"] - res_on["eave_dz_mm"]) / res_off["eave_dz_mm"] * 100.0,
+                    1,
+                )
 
-        combo_stats[cid] = {
-            "max_ry": round(max_ry, 2),
-            "max_rx": round(max_rx, 2),
-            "max_m": round(max_m, 2),
-            "max_v": round(max_v, 2),
-            "max_disp_mm": max_disp_mm,
-        }
+        combo_label = f"{cid} (ULS)" if cid == governing_uls else cid
 
-        js = js_results.get(cid, {})
-        js_ry = js.get("maxRyDown_kN")
-        js_rx = js.get("maxRx_kN")
-        js_m = js.get("maxM_kNm")
-        js_v = js.get("maxV_kN")
-
-        combo_display = f"{cid} (ULS)" if cid == governing_uls else cid
-        comparison_rows.append(
+        rows_3d.append(
             {
-                "조합": combo_display,
-                "조합식": cname,
-                "JS Ry(kN)": round(float(js_ry), 2) if js_ry is not None else None,
-                "Py Ry(kN)": round(max_ry, 2),
-                "JS Rx(kN)": round(float(js_rx), 2) if js_rx is not None else None,
-                "Py Rx(kN)": round(max_rx, 2),
-                "JS Mmax(kN·m)": round(float(js_m), 2) if js_m is not None else None,
-                "Py Mmax(kN·m)": round(max_m, 2),
-                "M 오차(%)": safe_rel_error_pct(max_m, js_m),
-                "JS Vmax(kN)": round(float(js_v), 2) if js_v is not None else None,
-                "Py Vmax(kN)": round(max_v, 2),
-                "V 오차(%)": safe_rel_error_pct(max_v, js_v),
+                "조합": combo_label,
+                "조합식": formula,
+                "Ry(kN)": res["ry_max_kn"],
+                "Ry_min(kN)": res["ry_min_kn"],
+                "Rx(kN)": res["rx_max_kn"],
+                "Rz(kN)": res["rz_max_kn"],
+                "Mmax(kN·m)": res["m_max_knm"],
+                "Vmax(kN)": res["v_max_kn"],
+                "지붕 δv(mm)": res["roof_dv_mm"],
+                "처마 δx(mm)": res["eave_dx_mm"],
+                "처마 δz(mm)": res["eave_dz_mm"],
+                "가새 인장(kN)": res["brace_tension_max_kn"] if bracing_enabled else None,
+                "가새 압축(kN)": res["brace_compression_max_kn"] if bracing_enabled else None,
             }
         )
 
-    return pd.DataFrame(comparison_rows), solved_systems, combo_stats
+        if include_in_csv:
+            js = js_map.get(cid, {})
+            js_ry = js.get("maxRyDown_kN")
+            js_rx = js.get("maxRx_kN")
+            js_m = js.get("maxM_kNm")
+            js_v = js.get("maxV_kN")
+
+            rows_cross.append(
+                {
+                    "조합": combo_label,
+                    "조합식": formula,
+                    "JS Ry(kN)": round(float(js_ry), 2) if js_ry is not None else None,
+                    "Py Ry(kN)": res["ry_max_kn"],
+                    "JS Rx(kN)": round(float(js_rx), 2) if js_rx is not None else None,
+                    "Py Rx(kN)": res["rx_max_kn"],
+                    "JS Mmax(kN·m)": round(float(js_m), 2) if js_m is not None else None,
+                    "Py Mmax(kN·m)": res["m_max_knm"],
+                    "M 오차(%)": safe_rel_error_pct(res["m_max_knm"], js_m),
+                    "JS Vmax(kN)": round(float(js_v), 2) if js_v is not None else None,
+                    "Py Vmax(kN)": res["v_max_kn"],
+                    "V 오차(%)": safe_rel_error_pct(res["v_max_kn"], js_v),
+                    "처마 δx(mm)": res["eave_dx_mm"],
+                    "ON δx(mm)": on_dx,
+                    "OFF δx(mm)": off_dx,
+                    "횡변위 감소율(%)": drift_red_x,
+                    "장변변위 감소율(%)": drift_red_z,
+                }
+            )
+
+    return pd.DataFrame(rows_3d), pd.DataFrame(rows_cross)
 
 
-def style_error_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
-    """오차 기준을 초과하는 M/V 오차 셀을 시각적으로 강조합니다."""
+def style_3d_dataframe(df: pd.DataFrame) -> Any:
+    """3D 결과표에서 양압 인발(Ry_min < 0) 셀을 강조합니다."""
 
-    def highlight_exceed(val: Any) -> str:
+    def highlight_uplift(val: Any) -> str:
+        if pd.isna(val):
+            return ""
+        try:
+            if float(val) < -0.05:
+                return "background-color: #fff7ed; color: #c2410c; font-weight: 600;"
+        except (TypeError, ValueError):
+            pass
+        return ""
+
+    num_cols = [c for c in df.columns if c not in ("조합", "조합식")]
+    fmt = {c: (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}") for c in num_cols}
+    styler = df.style.format(fmt)
+    if hasattr(styler, "map"):
+        return styler.map(highlight_uplift, subset=["Ry_min(kN)"])
+    return styler.applymap(highlight_uplift, subset=["Ry_min(kN)"])
+
+
+def style_cross_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
+    """교차 검증표에서 오차 허용 기준 초과 셀과 횡변위 감소율 셀을 강조합니다."""
+
+    def highlight_err(val: Any) -> str:
         if pd.isna(val):
             return ""
         try:
@@ -718,197 +1399,588 @@ def style_error_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
             pass
         return ""
 
-    num_cols = [
-        "JS Ry(kN)",
-        "Py Ry(kN)",
-        "JS Rx(kN)",
-        "Py Rx(kN)",
-        "JS Mmax(kN·m)",
-        "Py Mmax(kN·m)",
-        "M 오차(%)",
-        "JS Vmax(kN)",
-        "Py Vmax(kN)",
-        "V 오차(%)",
-    ]
-    fmt_map = {col: lambda v: "-" if pd.isna(v) else f"{float(v):.2f}" for col in num_cols}
-    styler = df.style.format(fmt_map)
+    def highlight_reduction(val: Any) -> str:
+        if pd.isna(val):
+            return ""
+        try:
+            if float(val) > 5.0:
+                return "background-color: #ecfdf5; color: #047857; font-weight: 600;"
+        except (TypeError, ValueError):
+            pass
+        return ""
 
-    if hasattr(styler, "map"):
-        return styler.map(highlight_exceed, subset=["M 오차(%)", "V 오차(%)"])
-    return styler.applymap(highlight_exceed, subset=["M 오차(%)", "V 오차(%)"])
-
-
-def render_kpi_card(label: str, value: str, unit: str = "") -> None:
-    """프리뷰와 동일한 글자 잘림 없는 카드형 KPI를 렌더링합니다."""
-    unit_html = f'<span class="kpi-unit">{html.escape(unit)}</span>' if unit else ""
-    st.markdown(
-        f"""
-        <div class="kpi-card">
-            <div class="kpi-label">{html.escape(label)}</div>
-            <div class="kpi-value">{html.escape(value)}{unit_html}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_diagram_card(title: str, stat_text: str, plot_fn: Any) -> None:
-    """프리뷰와 동일한 화이트 카드 테두리 안에 anastruct 그래프를 렌더링합니다."""
-    with st.container(border=True):
-        st.markdown(
-            f"""
-            <div class="diag-header">
-                <span class="diag-title">{html.escape(title)}</span>
-                <span class="diag-stat">{html.escape(stat_text)}</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
+    num_cols = [c for c in df.columns if c not in ("조합", "조합식")]
+    fmt = {
+        c: (
+            (lambda v: "-" if pd.isna(v) else f"{float(v):.1f}%")
+            if "감소율" in c
+            else (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}")
         )
-        fig = None
+        for c in num_cols
+    }
+    styler = df.style.format(fmt)
+    err_cols = [c for c in ("M 오차(%)", "V 오차(%)") if c in df.columns]
+    red_cols = [c for c in ("횡변위 감소율(%)", "장변변위 감소율(%)") if c in df.columns]
+    if hasattr(styler, "map"):
+        if err_cols:
+            styler = styler.map(highlight_err, subset=err_cols)
+        if red_cols:
+            styler = styler.map(highlight_reduction, subset=red_cols)
+    else:
+        if err_cols:
+            styler = styler.applymap(highlight_err, subset=err_cols)
+        if red_cols:
+            styler = styler.applymap(highlight_reduction, subset=red_cols)
+    return styler
+
+
+# ---------------------------------------------------------------------------
+# Matplotlib 3D 시각화 (원형 프레임 vs 변형 형상 + 반력 화살표) & Plotly 3D 뷰어
+# ---------------------------------------------------------------------------
+def _compute_3d_scale_factor(
+    node_coords: dict[str, tuple[float, float, float]],
+    disp_map: dict[str, tuple[float, float, float]],
+    manual_scale: float | None = None,
+) -> float:
+    """3D 변형도 자동 확대 배율을 산정합니다."""
+    pts_x = np.array([c[0] for c in node_coords.values()], dtype=float)
+    pts_y = np.array([c[2] for c in node_coords.values()], dtype=float)
+    pts_z = np.array([c[1] for c in node_coords.values()], dtype=float)
+    char_dim = max(float(np.ptp(pts_x)), float(np.ptp(pts_y)), float(np.ptp(pts_z)), 1.0)
+
+    max_disp_m = max(
+        (math.sqrt(dx * dx + dy * dy + dz * dz) for dx, dy, dz in disp_map.values()),
+        default=0.0,
+    )
+    if manual_scale is not None and manual_scale > 0:
+        return float(manual_scale)
+    if max_disp_m > 1e-7:
+        raw_scale = (0.09 * char_dim) / max_disp_m
+        return float(np.clip(raw_scale, 5.0, 400.0))
+    return 1.0
+
+
+def _set_equal_3d_bounds(ax: Any, xs: np.ndarray, ys: np.ndarray, zs: np.ndarray) -> None:
+    """Matplotlib 3D 축 범위를 설정하고 set_box_aspect()를 구/신버전 안전하게 적용합니다."""
+    x_mid, y_mid = float(np.mean(xs)), float(np.mean(ys))
+    x_span = max(float(np.ptp(xs)), 1.0)
+    y_span = max(float(np.ptp(ys)), 1.0)
+    z_span = max(float(np.ptp(zs)), 1.0)
+    max_xy = max(x_span, y_span)
+    pad_xy = max_xy * 0.58
+    ax.set_xlim(x_mid - pad_xy, x_mid + pad_xy)
+    ax.set_ylim(y_mid - pad_xy, y_mid + pad_xy)
+    ax.set_zlim(-max(z_span * 0.35, 1.5), max(float(np.max(zs)) * 1.35, 4.0))
+    if hasattr(ax, "set_box_aspect"):
         try:
-            fig = plot_fn(figsize=(9, 4.4), show=False)
-            if fig is None:
-                st.info("표시할 다이어그램 데이터가 없습니다.")
-            else:
-                st.pyplot(fig, use_container_width=True)
-        except Exception as exc:
-            st.warning(f"{title} 렌더링 중 오류가 발생했습니다: {exc}")
-        finally:
-            if fig is not None:
-                plt.close(fig)
-
-
-def build_2x2_png_bytes(
-    ss: SystemElements,
-    combo_id: str,
-    stats: dict[str, float] | None = None,
-    dpi: int = 150,
-) -> bytes | None:
-    """선택된 하중 조합의 BMD, SFD, 반력도, 변형도를 2×2 격자 PNG(dpi=150)로 합성합니다."""
-    panels = [
-        (
-            f"BMD ({combo_id})"
-            + (f"  |  Mmax {stats['max_m']:.2f} kN·m" if stats else ""),
-            ss.show_bending_moment,
-        ),
-        (
-            f"SFD ({combo_id})"
-            + (f"  |  Vmax {stats['max_v']:.2f} kN" if stats else ""),
-            ss.show_shear_force,
-        ),
-        (
-            f"Reactions ({combo_id})"
-            + (
-                f"  |  Ry {stats['max_ry']:.2f} kN, Rx {stats['max_rx']:.2f} kN"
-                if stats
-                else ""
-            ),
-            ss.show_reaction_force,
-        ),
-        (
-            f"Displacement ({combo_id})"
-            + (f"  |  max {stats['max_disp_mm']:.2f} mm" if stats else ""),
-            ss.show_displacement,
-        ),
-    ]
-
-    rendered_images: list[tuple[str, Any]] = []
-    for title, plot_fn in panels:
-        sub_fig = None
-        try:
-            # anastruct의 show_*는 자체 Figure를 생성하므로 PNG 버퍼로 안전하게 캡처 후 해제
-            sub_fig = plot_fn(figsize=(7.2, 4.0), show=False)
-            if sub_fig is not None:
-                sub_buf = io.BytesIO()
-                sub_fig.savefig(
-                    sub_buf,
-                    format="png",
-                    dpi=dpi,
-                    bbox_inches="tight",
-                    facecolor="white",
-                )
-                sub_buf.seek(0)
-                img_arr = plt.imread(sub_buf, format="png")
-                rendered_images.append((title, img_arr))
-            else:
-                rendered_images.append((title, None))
+            ax.set_box_aspect((max_xy, max_xy, max(z_span * 1.45, max_xy * 0.42)))
         except Exception:
-            rendered_images.append((title, None))
-        finally:
-            if sub_fig is not None:
-                plt.close(sub_fig)
+            pass
 
-    if not any(img is not None for _, img in rendered_images):
-        return None
 
-    master_fig = None
+def _add_3d_segments(
+    ax: Any,
+    segs: list[list[tuple[float, float, float]]],
+    color: str,
+    linewidth: float,
+    linestyle: str = "-",
+    alpha: float = 0.9,
+) -> None:
+    """Line3DCollection으로 3D 선분을 추가하고, Matplotlib 버전 오류 시 ax.plot으로 안전 대체합니다."""
+    if not segs:
+        return
     try:
-        master_fig, axes = plt.subplots(2, 2, figsize=(14.4, 8.6), dpi=dpi, facecolor="white")
-        master_fig.suptitle(
-            f"Greenhouse 1D Structural Analysis Diagrams ({combo_id})",
+        coll = Line3DCollection(
+            segs,
+            colors=color,
+            linewidths=linewidth,
+            linestyles=linestyle,
+            alpha=alpha,
+        )
+        ax.add_collection3d(coll)
+    except Exception:
+        for p0, p1 in segs:
+            ax.plot(
+                [p0[0], p1[0]],
+                [p0[1], p1[1]],
+                [p0[2], p1[2]],
+                color=color,
+                linewidth=linewidth,
+                linestyle=linestyle,
+                alpha=alpha,
+            )
+
+
+def _draw_3d_arrow(
+    ax: Any,
+    x: float,
+    y: float,
+    z: float,
+    u: float,
+    v: float,
+    w: float,
+    color: str,
+    linewidth: float,
+    arrow_length_ratio: float = 0.25,
+) -> None:
+    """ax.quiver()로 3D 화살표를 그리고 실패 시 단순 3D 선분(ax.plot) + 마커로 대체합니다."""
+    try:
+        ax.quiver(
+            x,
+            y,
+            z,
+            u,
+            v,
+            w,
+            color=color,
+            linewidth=linewidth,
+            arrow_length_ratio=arrow_length_ratio,
+        )
+    except Exception:
+        ax.plot(
+            [x, x + u],
+            [y, y + v],
+            [z, z + w],
+            color=color,
+            linewidth=linewidth,
+        )
+        try:
+            ax.scatter([x + u], [y + v], [z + w], color=color, marker="o", s=14)
+        except Exception:
+            pass
+
+
+def build_3d_diagram_png_bytes(
+    result_3d: dict[str, Any],
+    combo_id: str,
+    elev: float = 24.0,
+    azim: float = -58.0,
+    manual_scale: float | None = None,
+    dpi: int = 150,
+) -> tuple[bytes | None, float, str | None]:
+    """
+    선택된 하중 조합에 대해:
+      - 좌측: 원형 3D 프레임(회색 점선) vs 변형된 3D 형상(실선, 확대 배율 자동) + 가새 축력 표시
+      - 우측: 지점 반력 3D 화살표 (압축/인발 색상 구분) 및 주요 수치 요약
+    를 2-패널 PNG 바이트로 렌더링합니다.
+    실패 시 예외를 숨기지 않고 (None, scale_factor, traceback_str)을 반환합니다.
+    """
+    node_coords: dict[str, tuple[float, float, float]] = result_3d["node_coords"]
+    member_meta: dict[str, dict[str, Any]] = result_3d["member_meta"]
+    support_nodes: list[str] = result_3d["support_nodes"]
+    res = result_3d["combo_results"][combo_id]
+    disp_map: dict[str, tuple[float, float, float]] = res["disp_by_node"]
+    rxn_map: dict[str, tuple[float, float, float]] = res["rxn_by_node"]
+    brace_ax_map: dict[str, float] = res["brace_axial_map"]
+
+    # 좌표 매핑: PyNite (X=스팬, Y=높이, Z=장변) -> Matplotlib 3D (x=X, y=Z, z=Y)
+    pts_x = np.array([c[0] for c in node_coords.values()], dtype=float)
+    pts_y = np.array([c[2] for c in node_coords.values()], dtype=float)
+    pts_z = np.array([c[1] for c in node_coords.values()], dtype=float)
+    scale_factor = _compute_3d_scale_factor(node_coords, disp_map, manual_scale)
+
+    def _orig_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        return (x, z, y)
+
+    def _def_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
+        return (x + dx * scale_factor, z + dz * scale_factor, y + dy * scale_factor)
+
+    fig = None
+    try:
+        fig = plt.figure(figsize=(15.2, 6.8), dpi=dpi, facecolor="white")
+        ax1 = fig.add_subplot(1, 2, 1, projection="3d", facecolor="white")
+        ax2 = fig.add_subplot(1, 2, 2, projection="3d", facecolor="white")
+
+        formula_ascii = COMBO_ASCII_MAP.get(combo_id, combo_id)
+        fig.suptitle(
+            f"PyNite 3D Frame Analysis - {combo_id}: {formula_ascii}",
             fontsize=13,
             fontweight="bold",
             color="#0f172a",
-            y=0.98,
+            y=0.97,
         )
-        for ax, (title, img_arr) in zip(axes.flat, rendered_images):
-            ax.set_facecolor("white")
-            ax.set_title(title, fontsize=10.5, fontweight="semibold", color="#1e293b", pad=6)
-            if img_arr is not None:
-                ax.imshow(img_arr)
-                ax.axis("off")
+
+        # ----- Panel 1: Undeflected (gray dashed) vs Deformed (solid) -----
+        orig_frame_segs: list[list[tuple[float, float, float]]] = []
+        orig_brace_segs: list[list[tuple[float, float, float]]] = []
+        def_col_segs: list[list[tuple[float, float, float]]] = []
+        def_raf_segs: list[list[tuple[float, float, float]]] = []
+        def_tie_segs: list[list[tuple[float, float, float]]] = []
+        def_brace_tens_segs: list[list[tuple[float, float, float]]] = []
+        def_brace_comp_segs: list[list[tuple[float, float, float]]] = []
+
+        for m_name, meta in member_meta.items():
+            ni, nj = meta["i"], meta["j"]
+            p0, p1 = _orig_pt(ni), _orig_pt(nj)
+            q0, q1 = _def_pt(ni), _def_pt(nj)
+            cat = meta["category"]
+
+            if cat.startswith("brace_"):
+                orig_brace_segs.append([p0, p1])
+                ax_val = brace_ax_map.get(m_name, 0.0)
+                if ax_val >= 0.0:
+                    def_brace_tens_segs.append([q0, q1])
+                else:
+                    def_brace_comp_segs.append([q0, q1])
             else:
-                ax.text(
-                    0.5,
-                    0.5,
-                    "No diagram data",
-                    ha="center",
-                    va="center",
-                    fontsize=10,
-                    color="#64748b",
-                    transform=ax.transAxes,
-                )
-                ax.set_xticks([])
-                ax.set_yticks([])
+                orig_frame_segs.append([p0, p1])
+                if cat == "column":
+                    def_col_segs.append([q0, q1])
+                elif cat == "rafter":
+                    def_raf_segs.append([q0, q1])
+                else:
+                    def_tie_segs.append([q0, q1])
 
-        master_fig.subplots_adjust(
-            left=0.02,
-            right=0.98,
-            top=0.91,
-            bottom=0.03,
-            wspace=0.06,
-            hspace=0.14,
-        )
-        out_buf = io.BytesIO()
-        master_fig.savefig(
-            out_buf,
-            format="png",
-            dpi=dpi,
-            bbox_inches="tight",
+        _add_3d_segments(ax1, orig_frame_segs, "#94a3b8", 0.9, "--", 0.75)
+        _add_3d_segments(ax1, orig_brace_segs, "#cbd5e1", 0.65, ":", 0.65)
+        _add_3d_segments(ax1, def_tie_segs, "#64748b", 1.2, "-", 0.90)
+        _add_3d_segments(ax1, def_col_segs, "#0f172a", 2.0, "-", 0.95)
+        _add_3d_segments(ax1, def_raf_segs, "#1d4ed8", 2.1, "-", 0.95)
+        _add_3d_segments(ax1, def_brace_tens_segs, "#059669", 1.35, "-", 0.90)
+        _add_3d_segments(ax1, def_brace_comp_segs, "#d97706", 1.35, "-", 0.90)
+
+        # 지점 마커
+        sup_pts = np.array([_orig_pt(n) for n in support_nodes], dtype=float)
+        if len(sup_pts) > 0:
+            ax1.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#dc2626", marker="^", s=34, zorder=5)
+
+        # 빈 3D plot([], [], []) 대신 안전한 2D Line2D 프록시 핸들로 범례 구성
+        legend_handles_1 = [
+            Line2D([0], [0], color="#94a3b8", linestyle="--", linewidth=1.1, label="Undeflected"),
+            Line2D([0], [0], color="#1d4ed8", linewidth=2.0, label="Deformed Frame"),
+        ]
+        if orig_brace_segs:
+            legend_handles_1.append(Line2D([0], [0], color="#059669", linewidth=1.5, label="Brace Tension (+)"))
+            legend_handles_1.append(Line2D([0], [0], color="#d97706", linewidth=1.5, label="Brace Comp. (-)"))
+        ax1.legend(
+            handles=legend_handles_1,
+            loc="upper left",
+            fontsize=7.8,
+            frameon=True,
             facecolor="white",
+            edgecolor="#e2e8f0",
         )
-        return out_buf.getvalue()
+
+        ax1.set_title(
+            f"Deformed 3D Shape (x{scale_factor:.1f}) | dv={res['roof_dv_mm']:.1f}mm, dx={res['eave_dx_mm']:.1f}mm, dz={res['eave_dz_mm']:.1f}mm",
+            fontsize=9.6,
+            fontweight="semibold",
+            color="#1e293b",
+            pad=8,
+        )
+        ax1.set_xlabel("Span X (m)", fontsize=8.5, labelpad=6)
+        ax1.set_ylabel("Bay Z (m)", fontsize=8.5, labelpad=6)
+        ax1.set_zlabel("Height Y (m)", fontsize=8.5, labelpad=4)
+        ax1.view_init(elev=elev, azim=azim)
+        _set_equal_3d_bounds(ax1, pts_x, pts_y, pts_z)
+
+        # ----- Panel 2: Support Reaction Arrows (3D) -----
+        _add_3d_segments(ax2, orig_frame_segs, "#cbd5e1", 1.0, "-", 0.85)
+        _add_3d_segments(ax2, orig_brace_segs, "#e2e8f0", 0.7, ":", 0.70)
+        if len(sup_pts) > 0:
+            ax2.scatter(sup_pts[:, 0], sup_pts[:, 1], sup_pts[:, 2], c="#0f172a", marker="s", s=26, zorder=5)
+
+        max_rxn_mag = max(
+            (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
+            default=1.0,
+        )
+        arrow_unit = max(float(np.ptp(pts_z)) * 0.42, 1.4) / max(max_rxn_mag, 1e-6)
+
+        for n_name in support_nodes:
+            px, py_plot, pz_plot = _orig_pt(n_name)
+            fx, fy, fz = rxn_map[n_name]
+            # 수직 반력 화살표 (Ry > 0: 상향 지지반력 파란색 / Ry < 0: 하향 인발 저항 빨간색)
+            if abs(fy) > 0.05:
+                v_len = fy * arrow_unit
+                v_color = "#dc2626" if fy < 0 else "#0284c7"
+                _draw_3d_arrow(
+                    ax2,
+                    px,
+                    py_plot,
+                    pz_plot - v_len,
+                    0.0,
+                    0.0,
+                    v_len,
+                    color=v_color,
+                    linewidth=1.7,
+                    arrow_length_ratio=0.25,
+                )
+            # 수평 반력 화살표 (Rx, Rz)
+            if math.hypot(fx, fz) > 0.05:
+                _draw_3d_arrow(
+                    ax2,
+                    px,
+                    py_plot,
+                    pz_plot,
+                    fx * arrow_unit,
+                    fz * arrow_unit,
+                    0.0,
+                    color="#7c3aed",
+                    linewidth=1.4,
+                    arrow_length_ratio=0.28,
+                )
+            if abs(fy) >= max_rxn_mag * 0.35 or fy < -0.5:
+                try:
+                    ax2.text(
+                        px,
+                        py_plot,
+                        pz_plot - max(0.45, abs(fy) * arrow_unit * 0.45),
+                        f"{fy:.1f}",
+                        fontsize=7.2,
+                        color="#b91c1c" if fy < 0 else "#0369a1",
+                        ha="center",
+                    )
+                except Exception:
+                    pass
+
+        legend_handles_2 = [
+            Line2D([0], [0], color="#0284c7", linewidth=1.8, label="Ry Compression (+)"),
+            Line2D([0], [0], color="#dc2626", linewidth=1.8, label="Ry Uplift (-)"),
+            Line2D([0], [0], color="#7c3aed", linewidth=1.5, label="Horizontal Rx / Rz"),
+        ]
+        ax2.legend(
+            handles=legend_handles_2,
+            loc="upper left",
+            fontsize=8,
+            frameon=True,
+            facecolor="white",
+            edgecolor="#e2e8f0",
+        )
+
+        ax2.set_title(
+            f"Support Reactions (kN) | Ry={res['ry_max_kn']:.2f}, Ry_min={res['ry_min_kn']:.2f}, Rx={res['rx_max_kn']:.2f}, Rz={res['rz_max_kn']:.2f}",
+            fontsize=9.6,
+            fontweight="semibold",
+            color="#1e293b",
+            pad=8,
+        )
+        ax2.set_xlabel("Span X (m)", fontsize=8.5, labelpad=6)
+        ax2.set_ylabel("Bay Z (m)", fontsize=8.5, labelpad=6)
+        ax2.set_zlabel("Height Y (m)", fontsize=8.5, labelpad=4)
+        ax2.view_init(elev=elev, azim=azim)
+        _set_equal_3d_bounds(ax2, pts_x, pts_y, pts_z)
+
+        for ax in (ax1, ax2):
+            ax.tick_params(labelsize=7.5, colors="#475569")
+            for axis_name, rgba in (
+                ("xaxis", (0.98, 0.99, 1.0, 0.6)),
+                ("yaxis", (0.98, 0.99, 1.0, 0.6)),
+                ("zaxis", (0.95, 0.97, 0.99, 0.7)),
+            ):
+                try:
+                    getattr(ax, axis_name).pane.set_facecolor(rgba)
+                except Exception:
+                    pass
+
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.05, wspace=0.06)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
+        return buf.getvalue(), scale_factor, None
     except Exception:
-        return None
+        return None, scale_factor, traceback.format_exc()
     finally:
-        if master_fig is not None:
-            plt.close(master_fig)
+        if fig is not None:
+            plt.close(fig)
 
 
-@st.cache_data(show_spinner=False)
-def get_cached_2x2_png(
-    file_hash: str,
+def build_plotly_3d_figure(
+    result_3d: dict[str, Any],
     combo_id: str,
-    _ss: SystemElements,
-    stats: dict[str, float],
-) -> bytes | None:
-    """동일 모델·하중 조합에 대한 2×2 다이어그램 PNG 바이트를 캐시합니다."""
-    _ = file_hash
-    return build_2x2_png_bytes(_ss, combo_id, stats, dpi=150)
+    scale_factor: float,
+) -> Any:
+    """마우스 회전·확대 가능한 Plotly 3D 인터랙티브 변형도 및 반력 벡터 뷰어를 생성합니다."""
+    if not PLOTLY_AVAILABLE or go is None:
+        return None
+
+    node_coords: dict[str, tuple[float, float, float]] = result_3d["node_coords"]
+    member_meta: dict[str, dict[str, Any]] = result_3d["member_meta"]
+    support_nodes: list[str] = result_3d["support_nodes"]
+    res = result_3d["combo_results"][combo_id]
+    disp_map: dict[str, tuple[float, float, float]] = res["disp_by_node"]
+    rxn_map: dict[str, tuple[float, float, float]] = res["rxn_by_node"]
+    brace_ax_map: dict[str, float] = res["brace_axial_map"]
+
+    def _orig_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        return (x, z, y)
+
+    def _def_pt(n_name: str) -> tuple[float, float, float]:
+        x, y, z = node_coords[n_name]
+        dx, dy, dz = disp_map.get(n_name, (0.0, 0.0, 0.0))
+        return (x + dx * scale_factor, z + dz * scale_factor, y + dy * scale_factor)
+
+    def _flatten_segs(
+        segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+    ) -> tuple[list[float | None], list[float | None], list[float | None]]:
+        xs: list[float | None] = []
+        ys: list[float | None] = []
+        zs: list[float | None] = []
+        for p0, p1 in segs:
+            xs.extend([p0[0], p1[0], None])
+            ys.extend([p0[1], p1[1], None])
+            zs.extend([p0[2], p1[2], None])
+        return xs, ys, zs
+
+    orig_frame: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_col: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_raf: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_tie: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_bt: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    def_bc: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+    for m_name, meta in member_meta.items():
+        p0, p1 = _orig_pt(meta["i"]), _orig_pt(meta["j"])
+        q0, q1 = _def_pt(meta["i"]), _def_pt(meta["j"])
+        cat = meta["category"]
+        if cat.startswith("brace_"):
+            if brace_ax_map.get(m_name, 0.0) >= 0.0:
+                def_bt.append((q0, q1))
+            else:
+                def_bc.append((q0, q1))
+        else:
+            orig_frame.append((p0, p1))
+            if cat == "column":
+                def_col.append((q0, q1))
+            elif cat == "rafter":
+                def_raf.append((q0, q1))
+            else:
+                def_tie.append((q0, q1))
+
+    fig = go.Figure()
+
+    def _add_trace_segs(
+        segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+        name: str,
+        color: str,
+        width: float,
+        dash: str = "solid",
+        opacity: float = 0.95,
+    ) -> None:
+        if not segs:
+            return
+        xs, ys, zs = _flatten_segs(segs)
+        fig.add_trace(
+            go.Scatter3d(
+                x=xs,
+                y=ys,
+                z=zs,
+                mode="lines",
+                name=name,
+                line=dict(color=color, width=width, dash=dash),
+                opacity=opacity,
+                hoverinfo="skip",
+            )
+        )
+
+    _add_trace_segs(orig_frame, "원형 프레임 (Undeflected)", "#94a3b8", 2.0, dash="dash", opacity=0.65)
+    _add_trace_segs(def_tie, "장변 타이빔/퍼린", "#64748b", 3.0)
+    _add_trace_segs(def_col, "변형 기둥", "#0f172a", 4.5)
+    _add_trace_segs(def_raf, "변형 래프터", "#1d4ed8", 4.5)
+    _add_trace_segs(def_bt, "X-가새 인장 (+)", "#059669", 3.2)
+    _add_trace_segs(def_bc, "X-가새 압축 (-)", "#d97706", 3.2)
+
+    # 지점 마커 + 반력 툴팁
+    sup_x, sup_y, sup_z, sup_text = [], [], [], []
+    rxn_comp_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    rxn_uplift_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    rxn_horiz_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+    pts_z_all = [c[1] for c in node_coords.values()]
+    z_height = max((max(pts_z_all) - min(pts_z_all)) if pts_z_all else 4.0, 1.0)
+    max_rxn_mag = max(
+        (math.sqrt(fx * fx + fy * fy + fz * fz) for fx, fy, fz in rxn_map.values()),
+        default=1.0,
+    )
+    arrow_unit = max(z_height * 0.38, 1.2) / max(max_rxn_mag, 1e-6)
+
+    for n_name in support_nodes:
+        px, py_p, pz_p = _orig_pt(n_name)
+        fx, fy, fz = rxn_map[n_name]
+        sup_x.append(px)
+        sup_y.append(py_p)
+        sup_z.append(pz_p)
+        sup_text.append(
+            f"<b>{n_name}</b><br>Ry={fy:.2f} kN<br>Rx={fx:.2f} kN<br>Rz={fz:.2f} kN"
+        )
+        if abs(fy) > 0.05:
+            v_len = fy * arrow_unit
+            seg = ((px, py_p, pz_p - v_len), (px, py_p, pz_p))
+            if fy < 0:
+                rxn_uplift_segs.append(seg)
+            else:
+                rxn_comp_segs.append(seg)
+        if math.hypot(fx, fz) > 0.05:
+            rxn_horiz_segs.append(((px, py_p, pz_p), (px + fx * arrow_unit, py_p + fz * arrow_unit, pz_p)))
+
+    _add_trace_segs(rxn_comp_segs, "수직 반력 Ry (+)", "#0284c7", 5.0)
+    _add_trace_segs(rxn_uplift_segs, "양압 인발 Ry (-)", "#dc2626", 5.0)
+    _add_trace_segs(rxn_horiz_segs, "수평 반력 Rx/Rz", "#7c3aed", 4.0)
+
+    fig.add_trace(
+        go.Scatter3d(
+            x=sup_x,
+            y=sup_y,
+            z=sup_z,
+            mode="markers",
+            name="지점 (Supports)",
+            marker=dict(size=5, color="#dc2626", symbol="diamond"),
+            text=sup_text,
+            hovertemplate="%{text}<extra></extra>",
+        )
+    )
+
+    # 주요 처마·마루 절점 변위 툴팁
+    def_node_x, def_node_y, def_node_z, def_node_text = [], [], [], []
+    for n_name in result_3d["eave_nodes"] + result_3d["ridge_nodes"]:
+        qx, qy, qz = _def_pt(n_name)
+        dx, dy, dz = disp_map[n_name]
+        def_node_x.append(qx)
+        def_node_y.append(qy)
+        def_node_z.append(qz)
+        def_node_text.append(
+            f"<b>{n_name}</b><br>dx={dx*1000:.2f} mm<br>dy={dy*1000:.2f} mm<br>dz={dz*1000:.2f} mm"
+        )
+    fig.add_trace(
+        go.Scatter3d(
+            x=def_node_x,
+            y=def_node_y,
+            z=def_node_z,
+            mode="markers",
+            name="처마·마루 절점",
+            marker=dict(size=3.2, color="#1d4ed8"),
+            text=def_node_text,
+            hovertemplate="%{text}<extra></extra>",
+        )
+    )
+
+    fig.update_layout(
+        title=dict(
+            text=f"PyNite 3D 인터랙티브 변형도 · 반력도 ({combo_id}, ×{scale_factor:.1f})",
+            font=dict(size=14, color="#0f172a"),
+        ),
+        height=560,
+        margin=dict(l=0, r=0, t=42, b=0),
+        paper_bgcolor="white",
+        legend=dict(orientation="h", yanchor="bottom", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+        scene=dict(
+            xaxis=dict(title="Span X (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
+            yaxis=dict(title="Bay Z (m)", backgroundcolor="#f8fafc", gridcolor="#e2e8f0"),
+            zaxis=dict(title="Height Y (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            aspectmode="data",
+            camera=dict(eye=dict(x=1.45, y=-1.55, z=0.85)),
+        ),
+    )
+    return fig
+
 
 
 def _load_pil_font(size: int, bold: bool = False) -> Any:
     """Matplotlib 내장 DejaVuSans 폰트를 우선 로드해 Linux 환경에서도 선명한 라벨을 렌더링합니다."""
+    if not PIL_AVAILABLE or ImageFont is None:
+        return None
     font_name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     candidates = [
         os.path.join(matplotlib.get_data_path(), "fonts", "ttf", font_name),
@@ -922,118 +1994,113 @@ def _load_pil_font(size: int, bold: bool = False) -> Any:
     return ImageFont.load_default()
 
 
-def build_combined_combo_png_bytes(
-    file_hash: str,
-    selected_combos: list[str],
-    solved_systems: dict[str, SystemElements],
-    combo_stats: dict[str, dict[str, float]],
-) -> bytes | None:
-    """선택된 하중 조합들의 2×2 다이어그램 PNG를 PIL.Image로 단일 통합 PNG로 합성합니다."""
-    valid_combos = [cid for cid in selected_combos if cid in solved_systems]
-    if not valid_combos:
-        return None
+def build_combined_3d_png_bytes(
+    combo_png_items: list[tuple[str, bytes, float]],
+    result_3d: dict[str, Any],
+    cols: int = 2,
+) -> tuple[bytes | None, str | None]:
+    """
+    선택된 여러 하중 조합의 3D 변형도/반력도 PNG 바이트를 PIL.Image로
+    1열 또는 2열 N행 단일 격자 이미지(pynite_3d_diagrams_multi.png)로 합성합니다.
+    """
+    if not combo_png_items:
+        return None, None
+    if len(combo_png_items) == 1:
+        return combo_png_items[0][1], None
+    if not PIL_AVAILABLE or Image is None or ImageDraw is None:
+        return None, "Pillow(PIL) 패키지를 불러올 수 없어 통합 PNG를 생성할 수 없습니다."
 
-    # 1개 선택: 기존 2×2 단일 PNG 그대로 반환
-    if len(valid_combos) == 1:
-        cid = valid_combos[0]
-        return get_cached_2x2_png(file_hash, cid, solved_systems[cid], combo_stats[cid])
+    n_items = len(combo_png_items)
+    grid_cols = 1 if cols <= 1 else min(2, n_items)
+    grid_rows = math.ceil(n_items / grid_cols)
 
-    cell_payloads: list[tuple[str, bytes]] = []
-    for cid in valid_combos:
-        png_data = get_cached_2x2_png(file_hash, cid, solved_systems[cid], combo_stats[cid])
-        if png_data is not None:
-            cell_payloads.append((cid, png_data))
-
-    if not cell_payloads:
-        return None
-    if len(cell_payloads) == 1:
-        return cell_payloads[0][1]
-
-    n_cells = len(cell_payloads)
-    # 2개: 1행 2열, 3~4개: 2×2 그리드, 5개 이상: 2열 N행 그리드
-    cols = 2
-    rows = math.ceil(n_cells / cols)
-
-    opened_images: list[tuple[str, Image.Image]] = []
-    canvas: Image.Image | None = None
+    opened_cells: list[tuple[str, float, Any]] = []
+    canvas = None
     try:
         resample_filter = getattr(Image, "Resampling", Image).LANCZOS
-        for cid, png_data in cell_payloads:
-            with io.BytesIO(png_data) as buf:
-                img = Image.open(buf).convert("RGB")
-                opened_images.append((cid, img))
+        for cid, png_bytes, scale_val in combo_png_items:
+            with io.BytesIO(png_bytes) as buf:
+                im = Image.open(buf).convert("RGB")
+                opened_cells.append((cid, scale_val, im))
 
-        # 셀 가로·세로 크기를 통일해 비율 왜곡 없이 깔끔한 격자 구성
-        target_cell_w = min(max(im.width for _, im in opened_images), 1600)
-        scaled_cells: list[tuple[str, Image.Image]] = []
-        max_cell_h = 0
-        for cid, im in opened_images:
-            if im.width != target_cell_w:
-                new_h = max(1, int(round(im.height * (target_cell_w / im.width))))
-                resized = im.resize((target_cell_w, new_h), resample_filter)
+        target_w = min(max(im.width for _, _, im in opened_cells), 1600)
+        scaled_cells: list[tuple[str, float, Any]] = []
+        max_h = 0
+        for cid, scale_val, im in opened_cells:
+            if im.width != target_w:
+                new_h = max(1, int(round(im.height * (target_w / im.width))))
+                resized = im.resize((target_w, new_h), resample_filter)
                 im.close()
                 im = resized
-            max_cell_h = max(max_cell_h, im.height)
-            scaled_cells.append((cid, im))
-        opened_images = scaled_cells
+            max_h = max(max_h, im.height)
+            scaled_cells.append((cid, scale_val, im))
+        opened_cells = scaled_cells
 
         outer_pad = 36
         gap_x = 28
         gap_y = 28
-        cell_header_h = 54
+        top_banner_h = 66
+        cell_header_h = 62
         cell_inner_pad = 12
-        top_banner_h = 64
 
-        box_w = target_cell_w + cell_inner_pad * 2
-        box_h = cell_header_h + max_cell_h + cell_inner_pad * 2
-
-        canvas_w = outer_pad * 2 + cols * box_w + (cols - 1) * gap_x
-        canvas_h = top_banner_h + outer_pad * 2 + rows * box_h + (rows - 1) * gap_y
+        box_w = target_w + cell_inner_pad * 2
+        box_h = cell_header_h + max_h + cell_inner_pad * 2
+        canvas_w = outer_pad * 2 + grid_cols * box_w + (grid_cols - 1) * gap_x
+        canvas_h = top_banner_h + outer_pad * 2 + grid_rows * box_h + (grid_rows - 1) * gap_y
 
         canvas = Image.new("RGB", (canvas_w, canvas_h), "#FFFFFF")
         draw = ImageDraw.Draw(canvas)
 
         banner_font = _load_pil_font(26, bold=True)
-        cell_font = _load_pil_font(20, bold=True)
-        sub_font = _load_pil_font(17, bold=False)
+        cell_title_font = _load_pil_font(20, bold=True)
+        cell_sub_font = _load_pil_font(15, bold=False)
 
-        combo_summary = ", ".join(cid for cid, _ in opened_images)
+        combo_list_str = ", ".join(cid for cid, _, _ in opened_cells)
         draw.text(
             (outer_pad, 24),
-            f"Greenhouse 1D Structural Multi-Combo Diagrams ({combo_summary})",
+            f"PyNite 3D Multi-Combo Diagrams ({combo_list_str})",
             fill="#0F172A",
             font=banner_font,
         )
 
-        for idx, (cid, im) in enumerate(opened_images):
-            r = idx // cols
-            c = idx % cols
+        for idx, (cid, scale_val, im) in enumerate(opened_cells):
+            r = idx // grid_cols
+            c = idx % grid_cols
             x0 = outer_pad + c * (box_w + gap_x)
             y0 = top_banner_h + outer_pad + r * (box_h + gap_y)
             x1 = x0 + box_w
             y1 = y0 + box_h
 
-            # 셀 카드 배경·헤더·테두리
             draw.rectangle([x0, y0, x1, y1], fill="#FFFFFF", outline="#CBD5E1", width=2)
             draw.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + cell_header_h], fill="#F8FAFC")
             draw.line([x0 + 1, y0 + cell_header_h, x1 - 1, y0 + cell_header_h], fill="#E2E8F0", width=2)
 
-            formula_text = COMBO_PNG_FORMULA_MAP.get(cid, COMBO_FORMULA_MAP.get(cid, ""))
-            draw.text((x0 + 16, y0 + 14), f"{cid}", fill="#0F172A", font=cell_font)
-            draw.text((x0 + 82, y0 + 16), f"|  {formula_text}", fill="#475569", font=sub_font)
+            res = result_3d["combo_results"][cid]
+            formula_ascii = COMBO_ASCII_MAP.get(cid, cid)
+            draw.text(
+                (x0 + 16, y0 + 8),
+                f"{cid}  |  {formula_ascii}  (x{scale_val:.1f})",
+                fill="#0F172A",
+                font=cell_title_font,
+            )
+            stats_line = (
+                f"Mmax {res['m_max_knm']:.2f} kNm | Vmax {res['v_max_kn']:.2f} kN | "
+                f"Ry_min {res['ry_min_kn']:.2f} kN | dv {res['roof_dv_mm']:.1f} mm | "
+                f"dx {res['eave_dx_mm']:.1f} mm | Brace T/C {res['brace_tension_max_kn']:.1f}/{res['brace_compression_max_kn']:.1f} kN"
+            )
+            draw.text((x0 + 16, y0 + 36), stats_line, fill="#475569", font=cell_sub_font)
 
-            # 다이어그램 이미지 중앙 배치
-            paste_x = x0 + cell_inner_pad + (target_cell_w - im.width) // 2
-            paste_y = y0 + cell_header_h + cell_inner_pad + (max_cell_h - im.height) // 2
+            paste_x = x0 + cell_inner_pad + (target_w - im.width) // 2
+            paste_y = y0 + cell_header_h + cell_inner_pad + (max_h - im.height) // 2
             canvas.paste(im, (paste_x, paste_y))
 
         out_buf = io.BytesIO()
         canvas.save(out_buf, format="PNG", optimize=True)
-        return out_buf.getvalue()
+        return out_buf.getvalue(), None
     except Exception:
-        return None
+        return None, traceback.format_exc()
     finally:
-        for _, im in opened_images:
+        for _, _, im in opened_cells:
             try:
                 im.close()
             except Exception:
@@ -1045,545 +2112,849 @@ def build_combined_combo_png_bytes(
                 pass
 
 
-@st.cache_data(show_spinner=False)
-def get_cached_combined_png(
-    file_hash: str,
-    selected_combos_key: tuple[str, ...],
-    _solved_systems: dict[str, SystemElements],
-    combo_stats: dict[str, dict[str, float]],
-) -> bytes | None:
-    """동일 모델·다중 조합 선택에 대한 통합 PNG 바이트를 캐시합니다."""
-    return build_combined_combo_png_bytes(
-        file_hash=file_hash,
-        selected_combos=list(selected_combos_key),
-        solved_systems=_solved_systems,
-        combo_stats=combo_stats,
-    )
+# ---------------------------------------------------------------------------
+# greenhouse_feed_app 역연동 출력 생성 (CSV / 번들 JSON)
+# ---------------------------------------------------------------------------
+CSV_EXPORT_COLUMNS = [
+    "조합",
+    "조합식",
+    "JS Ry(kN)",
+    "Py Ry(kN)",
+    "JS Rx(kN)",
+    "Py Rx(kN)",
+    "JS Mmax(kN·m)",
+    "Py Mmax(kN·m)",
+    "M 오차(%)",
+    "JS Vmax(kN)",
+    "Py Vmax(kN)",
+    "V 오차(%)",
+]
 
 
-def build_verification_bundle_bytes(
-    df: pd.DataFrame,
+def build_csv_bytes(cross_df: pd.DataFrame) -> bytes:
+    """기존 greenhouse_feed_app 컬럼 규격의 UTF-8 BOM CSV를 생성합니다."""
+    export_df = cross_df[CSV_EXPORT_COLUMNS].copy()
+    export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
+    return export_df.to_csv(index=False).encode("utf-8-sig")
+
+
+def build_bundle_json_bytes(
+    cross_df: pd.DataFrame,
+    full_3d_df: pd.DataFrame,
     combo_id: str,
     selected_combos: list[str],
     tolerance_pct: float,
     diagram_png_bytes: bytes | None,
     combined_diagram_png_bytes: bytes | None,
-    seismic_cs: float = DEFAULT_SEISMIC_CS,
+    pynite_3d_meta: dict[str, Any],
 ) -> bytes:
-    """greenhouse_feed_app 연동용 통합 번들 JSON 바이트를 생성합니다."""
-    export_df = df.copy()
+    """greenhouse_feed_app의 'Python 검증 번들/이미지 불러오기' 호환 번들 JSON을 생성합니다."""
+    export_df = cross_df[CSV_EXPORT_COLUMNS].copy()
     export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
     clean_rows = [
         {k: (None if pd.isna(v) else v) for k, v in rec.items()}
         for rec in export_df.to_dict(orient="records")
     ]
+
+    export_3d = full_3d_df.copy()
+    export_3d["조합"] = export_3d["조합"].str.replace(" (ULS)", "", regex=False)
+    clean_rows_3d = [
+        {k: (None if pd.isna(v) else v) for k, v in rec.items()}
+        for rec in export_3d.to_dict(orient="records")
+    ]
+
+    b64_png = (
+        base64.b64encode(diagram_png_bytes).decode("ascii")
+        if diagram_png_bytes is not None
+        else None
+    )
+    b64_multi_png = (
+        base64.b64encode(combined_diagram_png_bytes).decode("ascii")
+        if combined_diagram_png_bytes is not None
+        else None
+    )
+
     bundle = {
         "schema": "struct_verification_bundle_v1",
+        "solver": f"PyNiteFEA 3D ({PYNITE_IMPORT_NAME})",
         "combo_id": combo_id,
         "selected_combos": list(selected_combos),
         "tolerance_pct": float(tolerance_pct),
-        "seismic_cs": float(seismic_cs),
+        "pynite_3d_meta": pynite_3d_meta,
+        "engine_note": ENGINE_NOTE,
         "rows": clean_rows,
-        "diagram_png_base64": (
-            base64.b64encode(diagram_png_bytes).decode("ascii")
-            if diagram_png_bytes is not None
-            else None
-        ),
-        "combined_diagram_png_base64": (
-            base64.b64encode(combined_diagram_png_bytes).decode("ascii")
-            if combined_diagram_png_bytes is not None
-            else None
-        ),
+        "rows_3d": clean_rows_3d,
+        # greenhouse_feed_app 호환 키 (diagram_image & diagram_png_base64 동시 제공)
+        "diagram_image": b64_png,
+        "diagram_png_base64": b64_png,
+        "combined_diagram_png_base64": b64_multi_png,
     }
     return json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
-# ---------------------------------------------------------------------------
-# 테마 및 1D / 3D 해석 모드 전환기
-# ---------------------------------------------------------------------------
-inject_preview_theme()
+# ===========================================================================
+# Streamlit 앱 본문
+# ===========================================================================
+def run_pynite_3d_app(embedded: bool = False) -> None:
+    """PyNiteFEA 3D 입체 프레임 교차 검증기 Streamlit UI를 실행합니다."""
+    _ = embedded
+    inject_workbench_theme()
 
-MODE_1D = "1D 평면 골조 검증 (anastruct)"
-MODE_3D = "3D 입체 프레임 검증 (PyNiteFEA 3D)"
-_PYNITE_3D_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_pynite_3d.py")
-_HAS_PYNITE_3D_FILE = os.path.isfile(_PYNITE_3D_FILE)
+    st.markdown(
+        f"""
+        <div class="top-bar">
+            <div class="top-bar-brand">온실 3D 입체 프레임 구조해석 교차 검증기</div>
+            <div class="top-bar-meta">PyNiteFEA 3D ({html.escape(PYNITE_IMPORT_NAME or '미설치')}) · KDS 41 12 00 · kN, m</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-_q_mode = ""
-try:
-    _raw_mode = st.query_params.get("mode", "")
-    _q_mode = str(_raw_mode[0] if isinstance(_raw_mode, list) else _raw_mode).strip().lower()
-except Exception:
-    _q_mode = ""
+    if FEModel3D is None:
+        st.error(
+            "PyNiteFEA 라이브러리가 설치되어 있지 않아 3D 해석을 실행할 수 없습니다.\n\n"
+            f"- 오류 상세: `{PYNITE_IMPORT_ERROR}`\n"
+            "- 설치 명령: `pip install PyniteFEA`"
+        )
+        st.stop()
 
-if _q_mode == "1d":
-    _default_mode_idx = 0
-elif _q_mode == "3d":
-    _default_mode_idx = 1
-else:
-    _default_mode_idx = 1 if _HAS_PYNITE_3D_FILE else 0
+    # ---------------------------------------------------------------------------
+    # JSON 입력 워크벤치 (업로드 / 샘플 불러오기 / 샘플 저장)
+    # ---------------------------------------------------------------------------
+    sample_json = get_sample_struct_json()
+    sample_json_bytes = json.dumps(sample_json, ensure_ascii=False, indent=2).encode("utf-8")
 
-with st.container(border=True):
-    _m_col1, _m_col2 = st.columns([2.4, 2.6], vertical_alignment="center")
-    with _m_col1:
+    if "use_sample_3d" not in st.session_state:
+        st.session_state["use_sample_3d"] = True
+    if "last_upload_hash_3d" not in st.session_state:
+        st.session_state["last_upload_hash_3d"] = None
+    if "show_uploader_3d" not in st.session_state:
+        st.session_state["show_uploader_3d"] = False
+
+    with st.container(border=True):
+        header_slot = st.empty()
+        b1, b2, b3, _sp = st.columns([1.3, 1.35, 1.25, 2.6])
+        with b1:
+            if st.button("JSON 파일 업로드", type="primary", use_container_width=True):
+                st.session_state["show_uploader_3d"] = not st.session_state["show_uploader_3d"]
+        with b2:
+            if st.button("샘플 모델 불러오기", use_container_width=True):
+                st.session_state["use_sample_3d"] = True
+                st.session_state["show_uploader_3d"] = False
+        with b3:
+            st.download_button(
+                label="샘플 JSON 저장",
+                data=sample_json_bytes,
+                file_name="sample_struct_analysis.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+        uploaded_file = None
+        if st.session_state["show_uploader_3d"] or not st.session_state["use_sample_3d"]:
+            uploaded_file = st.file_uploader(
+                "struct_analysis JSON 파일 선택 (greenhouse_feed_app 내보내기 · anastruct_pynite_v1)",
+                type=["json"],
+                key="struct_json_uploader_3d",
+            )
+
+    if uploaded_file is not None:
+        uploaded_bytes = uploaded_file.getvalue()
+        upload_hash = hashlib.sha256(uploaded_bytes).hexdigest()
+        if upload_hash != st.session_state["last_upload_hash_3d"]:
+            st.session_state["last_upload_hash_3d"] = upload_hash
+            st.session_state["use_sample_3d"] = False
+    else:
+        uploaded_bytes = None
+        if not st.session_state["show_uploader_3d"]:
+            st.session_state["last_upload_hash_3d"] = None
+            st.session_state["use_sample_3d"] = True
+
+    if not st.session_state["use_sample_3d"] and uploaded_file is not None and uploaded_bytes is not None:
+        raw_bytes = uploaded_bytes
+        source_label = uploaded_file.name
+        try:
+            data = json.loads(raw_bytes.decode("utf-8-sig"))
+        except Exception as exc:
+            st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
+            st.stop()
+    else:
+        raw_bytes = sample_json_bytes
+        source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
+        data = sample_json
+
+    validation_errors = validate_struct_json(data)
+    if validation_errors:
+        st.error(
+            "지원하지 않는 JSON 구조입니다. `anastruct_pynite_v1` 스키마 내보내기 파일인지 확인해 주세요.\n\n"
+            + "\n".join(f"- {m}" for m in validation_errors)
+        )
+        st.stop()
+
+    params = extract_model_parameters(data)
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+    params_key = tuple(sorted(params.items()))
+
+    # 새 JSON 모델 로드 시 JSON의 seismic_cs 값으로 3D 지진계수 자동 동기화
+    if st.session_state.get("active_seismic_hash_3d") != file_hash:
+        st.session_state["active_seismic_hash_3d"] = file_hash
+        st.session_state["seismic_cs_3d"] = round(float(params.get("seismic_cs", 0.08)), 2)
+
+    # ---------------------------------------------------------------------------
+    # 사이드바: 3D 확장 모델링 파라미터
+    # ---------------------------------------------------------------------------
+    with st.sidebar:
+        st.markdown("### 3D 확장 모델링 파라미터")
+        st.caption("업로드된 2D 대표 골조 JSON을 Z방향(장변)으로 확장해 3D 입체 프레임을 구성합니다.")
+
+        n_bays_z = int(
+            st.slider(
+                "장변 베이 수 (n_bays_z)",
+                min_value=1,
+                max_value=10,
+                value=3,
+                step=1,
+                help="장변 방향(Z축) 베이 개수입니다. 프레임 수는 n_bays_z + 1개가 됩니다.",
+            )
+        )
+        bracing_enabled = st.toggle(
+            "양 끝단 측벽·지붕 X-가새 배치 (bracing_enabled)",
+            value=True,
+            help="양 끝단 베이의 좌/우 측벽 및 지붕 경사면에 양단 힌지(트러스) X-가새를 배치합니다.",
+        )
+        bracing_area_cm2 = float(
+            st.number_input(
+                "가새 단면적 (bracing_area_cm2, cm²)",
+                min_value=0.5,
+                max_value=25.0,
+                value=3.0,
+                step=0.5,
+                format="%.1f",
+                disabled=not bracing_enabled,
+            )
+        )
+        valley_snow_factor = float(
+            st.slider(
+                "연동부 골짜기 편심 적설 계수 (valley_snow_factor)",
+                min_value=1.0,
+                max_value=1.5,
+                value=1.0,
+                step=0.05,
+                format="%.2f",
+                help="다연동 골짜기(처마) 측 적설 편심 배율입니다. 1.0이면 균등 적설(1D DSM 기준)입니다.",
+            )
+        )
+        seismic_cs = float(
+            st.number_input(
+                "등가정적 지진계수 Cs (seismic_cs)",
+                min_value=0.0,
+                max_value=0.40,
+                step=0.01,
+                format="%.2f",
+                key="seismic_cs_3d",
+                help="Ex/Ez = Cs × (DL + 0.25·Lc)를 각 처마 절점 수평력으로 적용합니다. JSON에 seismic_cs가 포함되면 자동으로 동기화됩니다.",
+            )
+        )
+        if params.get("has_json_seismic_cs"):
+            st.caption(f"JSON 입력값 `Cs = {float(params['seismic_cs']):.2f}` 자동 로드됨")
+
+        st.divider()
+        st.markdown("### 비교 및 모델 옵션")
+        compare_bracing = st.toggle(
+            "브레이싱 ON vs OFF 횡변위 비교",
+            value=True,
+            help="브레이싱 미설치(OFF) 3D 모델을 병행 해석해 처마 횡변위 감소율(%)을 산출합니다.",
+        )
+        include_eave_chord = st.checkbox(
+            "처마 트러스 하현재 모델링 (truss_height_m > 0)",
+            value=False,
+            help="JSON에 truss_height_m이 정의된 경우 처마 수평 타이(양단 힌지)를 추가합니다. 1D DSM 교차 검증 시에는 해제를 권장합니다.",
+        )
+
+    # 3D 해석 실행 (메인 모델 + 브레이싱 ON vs OFF 비교 모델)
+    try:
+        result_main = run_cached_3d_analysis(
+            file_hash=file_hash,
+            params_key=params_key,
+            _params=params,
+            n_bays_z=n_bays_z,
+            bracing_enabled=bracing_enabled,
+            bracing_area_cm2=bracing_area_cm2,
+            valley_snow_factor=valley_snow_factor,
+            seismic_cs=seismic_cs,
+            include_eave_chord=include_eave_chord,
+        )
+        result_braced = result_main if bracing_enabled else None
+        result_unbraced = result_main if not bracing_enabled else None
+        if compare_bracing:
+            if result_braced is None:
+                result_braced = run_cached_3d_analysis(
+                    file_hash=file_hash,
+                    params_key=params_key,
+                    _params=params,
+                    n_bays_z=n_bays_z,
+                    bracing_enabled=True,
+                    bracing_area_cm2=bracing_area_cm2,
+                    valley_snow_factor=valley_snow_factor,
+                    seismic_cs=seismic_cs,
+                    include_eave_chord=include_eave_chord,
+                )
+            if result_unbraced is None:
+                result_unbraced = run_cached_3d_analysis(
+                    file_hash=file_hash,
+                    params_key=params_key,
+                    _params=params,
+                    n_bays_z=n_bays_z,
+                    bracing_enabled=False,
+                    bracing_area_cm2=bracing_area_cm2,
+                    valley_snow_factor=valley_snow_factor,
+                    seismic_cs=seismic_cs,
+                    include_eave_chord=include_eave_chord,
+                )
+    except Exception as exc:
+        st.error(f"PyNite 3D 구조해석 중 오류가 발생했습니다: {exc}")
+        st.stop()
+
+    # 상단 워크벤치 메타 정보 업데이트
+    total_w = params["span_m"] * params["frame_spans"]
+    total_l = params["section_bay_m"] * n_bays_z
+    header_slot.markdown(
+        f"""
+        <div class="wb-title">struct_analysis JSON → PyNite 3D 입체 프레임 교차 검증 워크벤치</div>
+        <div class="wb-meta">
+            모델: {html.escape(source_label)} &nbsp;·&nbsp;
+            3D 외형: {total_w:.1f}m(X) × {total_l:.1f}m(Z) × {params["eave_h_m"] + params["roof_h_m"]:.1f}m(Y) &nbsp;·&nbsp;
+            3D 절점 {result_main["n_nodes"]}개 / 부재 {result_main["n_members"]}개 (X-가새 {result_main["n_braces"]}개)
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # ---------------------------------------------------------------------------
+    # 상단 요약 KPI (4컬럼)
+    # ---------------------------------------------------------------------------
+    st.write("")
+    schema_name = str(data.get("python_solver_schema", "-"))
+    raw_ver = str(data.get("engine_version", "-")).strip()
+    ver_disp = raw_ver if raw_ver.startswith(("v", "V")) or raw_ver == "-" else f"v{raw_ver}"
+    sup_label = "고정 지점 (Fixed)" if params["base_support"] == "fixed" else "핀 지점 (Pinned)"
+    brace_label = f"ON ({bracing_area_cm2:.1f} cm²)" if bracing_enabled else "OFF"
+
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        render_kpi_card("스키마 / 3D 솔버", f"{schema_name} / {ver_disp}")
+    with k2:
+        truss_note = f", Ht {params['truss_height_m']:.2f}m" if params["truss_height_m"] > 0 else ""
+        render_kpi_card(
+            "3D 골조 규모",
+            f"{params['span_m']:g}m × {params['frame_spans']}연동 × {n_bays_z}베이",
+            f"He {params['eave_h_m']:g}m{truss_note}",
+        )
+    with k3:
+        render_kpi_card("지점 / X-가새", f"{sup_label}", f"가새 {brace_label}")
+    with k4:
+        render_kpi_card(
+            "풍압 qz / 적설 / 지진 Cs",
+            f"{params['Wind_qz']:.2f} / {params['Snow']:.2f} kPa",
+            f"Cs {seismic_cs:.2f} · 골짜기 ×{valley_snow_factor:.2f}",
+        )
+
+    with st.expander("입력 단면 및 하중 파라미터 상세 보기", expanded=False):
+        c_a, c_b, c_c = st.columns(3)
+        with c_a:
+            st.markdown(
+                f"**기하 치수**\n"
+                f"- 스팬(`span_m`): `{params['span_m']:.2f} m` × `{params['frame_spans']}연동`\n"
+                f"- 장변 베이(`section_bay_m`): `{params['section_bay_m']:.2f} m` × `{n_bays_z}베이`\n"
+                f"- 처마고(`eave_h_m`): `{params['eave_h_m']:.2f} m`, 지붕고(`roof_h_m`): `{params['roof_h_m']:.2f} m`\n"
+                f"- 트러스고(`truss_height_m`): `{params['truss_height_m']:.2f} m`"
+            )
+        with c_b:
+            st.markdown(
+                f"**재료 및 단면 (kN, m)**\n"
+                f"- 탄성계수 `E`: `{params['E_mpa']:,.0f} MPa`, 항복강도 `Fy`: `{params['Fy_mpa']:,.0f} MPa`\n"
+                f"- 기둥: `A = {params['col_A_m2']*1e4:.2f} cm²`, `I = {params['col_I_m4']*1e8:.1f} cm⁴`\n"
+                f"- 래프터: `A = {params['raf_A_m2']*1e4:.2f} cm²`, `I = {params['raf_I_m4']*1e8:.1f} cm⁴`\n"
+                f"- X-가새: `A = {bracing_area_cm2:.2f} cm²` (양단 힌지)"
+            )
+        with c_c:
+            st.markdown(
+                f"**설계 하중 (kPa)**\n"
+                f"- 고정하중 `DL`: `{params['DL']:.2f} kPa`\n"
+                f"- 작물/유지활하중 `Lc / Lm`: `{params['LL_crop']:.2f} / {params['LL_maint']:.2f} kPa`\n"
+                f"- 적설하중 `Snow`: `{params['Snow']:.2f} kPa` (골짜기 ×`{valley_snow_factor:.2f}`)\n"
+                f"- 풍압 `Wind_qz`: `{params['Wind_qz']:.2f} kPa`, 지진 `Cs`: `{seismic_cs:.2f}`"
+            )
+
+    st.write("")
+
+    # ---------------------------------------------------------------------------
+    # 결과 테이블 생성
+    # ---------------------------------------------------------------------------
+    full_3d_df, cross_df = build_tables(
+        data=data,
+        result_main=result_main,
+        result_braced=result_braced,
+        result_unbraced=result_unbraced,
+        bracing_enabled=bracing_enabled,
+    )
+
+    # ---------------------------------------------------------------------------
+    # 섹션 1: JS 1D DSM vs PyNite 3D 교차 검증표
+    # ---------------------------------------------------------------------------
+    h_col, tol_col = st.columns([4.2, 1.0], vertical_alignment="bottom")
+    with h_col:
         st.markdown(
-            '<div style="font-size:0.86rem;font-weight:700;color:#0f172a;">해석 엔진 모드 전환</div>'
-            '<div style="font-size:0.74rem;color:#64748b;">1D 평면 골조(anastruct)와 3D 입체 프레임(PyNiteFEA) 검증기를 전환합니다.</div>',
+            '<div class="section-heading">1. JS 1D DSM vs PyNite 3D 교차 검증표 (KDS 41 12 00)</div>'
+            '<div class="section-sub">JSON의 1D DSM 결과와 PyNite 3D 프레임 해석 결과의 반력·모멘트·전단력 오차(%) 및 X-가새 적용에 따른 처마 횡변위 감소율(%)을 비교합니다.</div>',
             unsafe_allow_html=True,
         )
-    with _m_col2:
-        selected_engine_mode = st.radio(
-            "해석 엔진 모드",
-            options=[MODE_1D, MODE_3D],
-            index=_default_mode_idx,
-            horizontal=True,
-            label_visibility="collapsed",
-            key="greenhouse_engine_mode_selector",
-        )
-
-if selected_engine_mode == MODE_3D:
-    if not _HAS_PYNITE_3D_FILE:
-        st.error(
-            "`app_pynite_3d.py` 파일을 찾을 수 없습니다.\n\n"
-            "GitHub 저장소 루트에 `app.py`, `app_pynite_3d.py`, `requirements.txt`를 함께 커밋한 뒤 재배포해 주세요."
-        )
-        st.stop()
-    try:
-        _mod_3d = importlib.import_module("app_pynite_3d")
-        if hasattr(_mod_3d, "run_pynite_3d_app"):
-            _mod_3d.run_pynite_3d_app(embedded=True)
-        else:
-            st.error(
-                "`app_pynite_3d.py`에 `run_pynite_3d_app()` 진입 함수가 없습니다. 최신 `app_pynite_3d.py`로 업데이트해 주세요."
+    with tol_col:
+        error_threshold = float(
+            st.number_input(
+                "오차 허용 기준 (%)",
+                min_value=0.5,
+                max_value=50.0,
+                value=DEFAULT_ERROR_THRESHOLD_PCT,
+                step=0.5,
+                format="%.1f",
             )
-    except Exception:
-        st.error("3D 입체 프레임 검증기(`app_pynite_3d.py`) 실행 중 오류가 발생했습니다.")
-        st.code(traceback.format_exc(), language="text")
-    st.stop()
-
-if SystemElements is None:
-    st.error(
-        "1D 해석에 필요한 `anastruct` 라이브러리가 설치되어 있지 않습니다.\n\n"
-        f"- 오류 상세: `{ANASTRUCT_IMPORT_ERROR}`\n"
-        "- 해결 방법: `requirements.txt`에 `anastruct>=1.7.1`을 추가하거나 상단에서 **3D 입체 프레임 검증 (PyNiteFEA 3D)** 모드를 선택해 주세요."
-    )
-    st.stop()
-
-st.markdown(
-    """
-    <div class="top-bar">
-        <div class="top-bar-brand">온실 1D 구조해석 교차 검증기</div>
-        <div class="top-bar-meta">Python anastruct · kN, m</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# ---------------------------------------------------------------------------
-# 샘플 및 파일 업로드 상태 관리
-# ---------------------------------------------------------------------------
-sample_json = get_sample_struct_json()
-sample_json_bytes = json.dumps(sample_json, ensure_ascii=False, indent=2).encode("utf-8")
-
-if "use_sample" not in st.session_state:
-    st.session_state["use_sample"] = True
-if "last_upload_hash" not in st.session_state:
-    st.session_state["last_upload_hash"] = None
-if "show_uploader" not in st.session_state:
-    st.session_state["show_uploader"] = False
-
-# 현재 모델 메타 표시를 위해 먼저 업로드 상태를 확인할 슬롯 준비
-workbench_card = st.container(border=True)
-with workbench_card:
-    header_placeholder = st.empty()
-
-    b1, b2, b3, _spacer = st.columns([1.3, 1.35, 1.25, 2.6])
-    with b1:
-        if st.button("JSON 파일 업로드", type="primary", use_container_width=True):
-            st.session_state["show_uploader"] = not st.session_state["show_uploader"]
-    with b2:
-        if st.button("샘플 모델 불러오기", use_container_width=True):
-            st.session_state["use_sample"] = True
-            st.session_state["show_uploader"] = False
-    with b3:
-        st.download_button(
-            label="샘플 JSON 저장",
-            data=sample_json_bytes,
-            file_name="sample_struct_analysis.json",
-            mime="application/json",
-            use_container_width=True,
         )
 
-    uploaded_file = None
-    if st.session_state["show_uploader"] or not st.session_state["use_sample"]:
-        uploaded_file = st.file_uploader(
-            "struct_analysis JSON 파일 선택 (greenhouse_feed_app7.html 내보내기 파일)",
-            type=["json"],
-            key="struct_json_uploader",
+    display_cross_cols = list(CSV_EXPORT_COLUMNS) + ["처마 δx(mm)"]
+    if compare_bracing and result_braced is not None and result_unbraced is not None:
+        display_cross_cols += ["ON δx(mm)", "OFF δx(mm)", "횡변위 감소율(%)"]
+
+    st.dataframe(
+        style_cross_dataframe(cross_df[display_cross_cols], error_threshold),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # 브레이싱 ON vs OFF 비교 요약 카드 (처마 횡변위 감소율 % + 가새 최대 인장/압축 축력)
+    if compare_bracing and result_braced is not None and result_unbraced is not None:
+        wx_on = result_braced["combo_results"]["LC4"]["eave_dx_mm"]
+        wx_off = result_unbraced["combo_results"]["LC4"]["eave_dx_mm"]
+        ex_on = result_braced["combo_results"]["LC6"]["eave_dx_mm"]
+        ex_off = result_unbraced["combo_results"]["LC6"]["eave_dx_mm"]
+        wz_on = result_braced["combo_results"]["LC4z"]["eave_dz_mm"]
+        wz_off = result_unbraced["combo_results"]["LC4z"]["eave_dz_mm"]
+
+        red_x = ((wx_off - wx_on) / wx_off * 100.0) if wx_off > 1e-6 else 0.0
+        red_ex = ((ex_off - ex_on) / ex_off * 100.0) if ex_off > 1e-6 else 0.0
+        red_z = ((wz_off - wz_on) / wz_off * 100.0) if wz_off > 1e-6 else 0.0
+
+        env_brace_t = max(
+            (r["brace_tension_max_kn"] for r in result_braced["combo_results"].values()),
+            default=0.0,
+        )
+        env_brace_c = max(
+            (r["brace_compression_max_kn"] for r in result_braced["combo_results"].values()),
+            default=0.0,
         )
 
-# 업로드 파일 파싱 또는 샘플 모델 로드
-if uploaded_file is not None:
-    uploaded_bytes = uploaded_file.getvalue()
-    upload_hash = hashlib.sha256(uploaded_bytes).hexdigest()
-    if upload_hash != st.session_state["last_upload_hash"]:
-        st.session_state["last_upload_hash"] = upload_hash
-        st.session_state["use_sample"] = False
-else:
-    uploaded_bytes = None
-    if not st.session_state["show_uploader"]:
-        st.session_state["last_upload_hash"] = None
-        st.session_state["use_sample"] = True
-
-if not st.session_state["use_sample"] and uploaded_file is not None and uploaded_bytes is not None:
-    raw_bytes = uploaded_bytes
-    source_label = uploaded_file.name
-    try:
-        data = json.loads(raw_bytes.decode("utf-8-sig"))
-    except Exception as exc:
-        st.error(f"JSON 파일을 파싱하는 중 오류가 발생했습니다: {exc}")
-        st.stop()
-else:
-    raw_bytes = sample_json_bytes
-    source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
-    data = sample_json
-
-validation_errors = validate_struct_json(data)
-if validation_errors:
-    st.error(
-        "지원하지 않는 JSON 구조입니다. `struct_analysis` 전용 내보내기 파일인지 확인해 주세요.\n\n"
-        + "\n".join(f"- {msg}" for msg in validation_errors)
-    )
-    st.stop()
-
-# 상단 워크벤치 카드 내부 제목 + 모델 메타 정보 업데이트
-header_placeholder.markdown(
-    f"""
-    <div class="wb-title">struct_analysis JSON 교차 검증 워크벤치</div>
-    <div class="wb-meta">
-        현재 모델: {html.escape(source_label)} &nbsp;·&nbsp; 단위계: kN, m &nbsp;·&nbsp;
-        절점 {len(data["nodes"])}개 / 부재 {len(data["elements"])}개
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-schema_name = str(data.get("python_solver_schema", "-"))
-if schema_name != "anastruct_pynite_v1":
-    st.warning(
-        f"스키마 버전이 `anastruct_pynite_v1`이 아닙니다 (감지된 값: `{schema_name}`). "
-        "필수 키가 존재하여 해석을 계속 진행하지만 결과를 주의 깊게 확인해 주세요."
-    )
-
-st.write("")
-
-# ---------------------------------------------------------------------------
-# 상단 요약 KPI (4컬럼 카드형)
-# ---------------------------------------------------------------------------
-geom = data["geometry"]
-loads_kpa = data["loads_kpa"]
-supports = data["supports"]
-
-raw_ver = str(data.get("engine_version", "-")).strip()
-ver_display = raw_ver if raw_ver.startswith(("v", "V")) or raw_ver == "-" else f"v{raw_ver}"
-
-span_w = geom.get("span_m", "-")
-frame_spans = geom.get("frame_spans", "-")
-eave_h = geom.get("eave_h_m", "-")
-
-base_support = geom.get("base_support")
-if base_support == "fixed":
-    support_label = "고정 지점"
-elif base_support == "pinned":
-    support_label = "핀 지점"
-else:
-    support_label = "고정 지점" if any(s.get("rz") for s in supports) else "핀 지점"
-
-qz_val = float(loads_kpa["Wind_qz"])
-snow_val = float(loads_kpa["Snow"])
-
-file_hash = hashlib.sha256(raw_bytes).hexdigest()
-json_seismic_cs, has_json_seismic_cs = extract_seismic_cs(data)
-
-# 새 JSON 모델 로드 시 JSON의 seismic_cs 값으로 1D 지진계수 동기화
-if st.session_state.get("active_seismic_hash_1d") != file_hash:
-    st.session_state["active_seismic_hash_1d"] = file_hash
-    st.session_state["seismic_cs_1d"] = round(float(json_seismic_cs), 2)
-
-with st.sidebar:
-    st.markdown("### 1D 지진하중(LC6) 파라미터")
-    seismic_cs = float(
-        st.number_input(
-            "등가정적 지진계수 Cs (seismic_cs)",
-            min_value=0.0,
-            max_value=0.40,
-            step=0.01,
-            format="%.2f",
-            key="seismic_cs_1d",
-            help="LC6 (1.2D + 1.0E + 1.0Lc + 0.2S)에 적용할 지진계수 Cs입니다. JSON에 seismic_cs가 포함되면 자동으로 동기화됩니다.",
+        st.write("")
+        st.markdown(
+            '<div class="section-sub" style="margin-bottom:0.45rem;font-weight:600;color:#334155;">'
+            "브레이싱 ON vs OFF 비교 요약 (처마 횡변위 감소율 및 X-가새 최대 인장/압축 축력)"
+            "</div>",
+            unsafe_allow_html=True,
         )
-    )
-    if has_json_seismic_cs:
-        st.caption(f"JSON 입력값 `Cs = {json_seismic_cs:.2f}` 자동 로드됨")
-    else:
-        st.caption(f"JSON에 `seismic_cs`가 없어 기본값 `{DEFAULT_SEISMIC_CS:.2f}` 적용 중")
+        bc1, bc2, bc3, bc4 = st.columns(4)
+        with bc1:
+            render_kpi_card(
+                "X방향 풍하중 (LC4) δx 감소율",
+                f"{red_x:.1f}% 감소",
+                f"OFF {wx_off:.2f} → ON {wx_on:.2f} mm",
+            )
+        with bc2:
+            render_kpi_card(
+                "지진하중 (LC6) δx 감소율",
+                f"{red_ex:.1f}% 감소",
+                f"OFF {ex_off:.2f} → ON {ex_on:.2f} mm",
+            )
+        with bc3:
+            render_kpi_card(
+                "장변 풍하중 (LC4z) δz 감소율",
+                f"{red_z:.1f}% 감소",
+                f"OFF {wz_off:.2f} → ON {wz_on:.2f} mm",
+            )
+        with bc4:
+            render_kpi_card(
+                "X-가새 최대 축력 (전 조합 포락)",
+                f"인장 {env_brace_t:.2f} / 압축 {env_brace_c:.2f}",
+                "kN",
+            )
+        st.write("")
 
-k1, k2, k3, k4 = st.columns(4)
-with k1:
-    render_kpi_card("스키마 / 엔진 버전", f"{schema_name} / {ver_display}")
-with k2:
-    render_kpi_card("대표 골조", f"{span_w} m × {frame_spans}연동", f"He {eave_h} m")
-with k3:
-    render_kpi_card("지점 조건", support_label)
-with k4:
-    render_kpi_card("풍압 qz / 적설 / 지진 Cs", f"{qz_val:.2f} / {snow_val:.2f} kPa", f"Cs {seismic_cs:.2f}")
+    # 오차 점검 알림
+    exceeded_msgs: list[str] = []
+    has_js_ref = cross_df["M 오차(%)"].notna().any() or cross_df["V 오차(%)"].notna().any()
+    for _, row in cross_df.iterrows():
+        m_err, v_err = row["M 오차(%)"], row["V 오차(%)"]
+        parts = []
+        if pd.notna(m_err) and float(m_err) > error_threshold:
+            parts.append(f"M 오차 {float(m_err):.2f}%")
+        if pd.notna(v_err) and float(v_err) > error_threshold:
+            parts.append(f"V 오차 {float(v_err):.2f}%")
+        if parts:
+            exceeded_msgs.append(f"**{row['조합']}** ({', '.join(parts)})")
 
-st.write("")
+    if exceeded_msgs:
+        st.warning(
+            f"허용 오차 기준({error_threshold:.1f}%) 초과 조합: "
+            + " · ".join(exceeded_msgs)
+            + "\n\n3D 공간 강성(지붕·측벽 X-가새 하중 분배), 연동부 골짜기 편심 적설(`valley_snow_factor`), 또는 1D/3D 지점 조건 차이에 의한 영향인지 확인해 주세요."
+        )
+    elif has_js_ref:
+        st.success(
+            f"1D DSM 비교 대상 하중 조합이 모두 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다."
+        )
 
-# ---------------------------------------------------------------------------
-# 7개 하중 조합(LC1~LC6, SLS) 해석 실행
-# ---------------------------------------------------------------------------
-solve_key = f"{file_hash}:cs={seismic_cs:.4f}"
-try:
-    df, solved_systems, combo_stats = run_all_combos(solve_key, data, seismic_cs=seismic_cs)
-except Exception as exc:
-    st.error(f"Python anastruct 구조해석 중 오류가 발생했습니다: {exc}")
-    st.stop()
+    st.write("")
 
-# 선택 하중 조합 상태 동기화 (새 모델 로드 시 지배 ULS 조합으로 초기화)
-governing_uls = data.get("governing", {}).get("uls_combo_id", "LC3")
-combo_ids = [c[0] for c in LOAD_COMBOS]
-default_cid = governing_uls if governing_uls in combo_ids else "LC3"
-
-if st.session_state.get("active_model_hash") != file_hash:
-    st.session_state["active_model_hash"] = file_hash
-    st.session_state["selected_combo_id"] = default_cid
-elif st.session_state.get("selected_combo_id") not in combo_ids:
-    st.session_state["selected_combo_id"] = default_cid
-
-selected_cid = str(st.session_state["selected_combo_id"])
-
-# ---------------------------------------------------------------------------
-# 섹션 1: 하중 조합별 교차 검증표
-# ---------------------------------------------------------------------------
-header_col, tol_col = st.columns([4.2, 1.0], vertical_alignment="bottom")
-with header_col:
+    # ---------------------------------------------------------------------------
+    # 섹션 2: 3D 입체 프레임 조합별 상세 해석 결과표 (반력, 양압, 처짐, 가새 축력)
+    # ---------------------------------------------------------------------------
     st.markdown(
-        '<div class="section-heading">1. 하중 조합별 교차 검증표 (JS DSM vs Python anastruct)</div>'
-        '<div class="section-sub">7개 하중 조합(LC1~LC6 지진 포함, SLS)에 대해 반력(Ry, Rx), 최대 휨모멘트(Mmax), 최대 전단력(Vmax) 및 상대 오차를 비교합니다.</div>',
+        '<div class="section-heading">2. 3D 입체 프레임 하중 조합별 상세 결과 (PyNiteFEA)</div>'
+        '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz) 및 X-가새 최대 인장/압축 축력을 출력합니다.</div>',
         unsafe_allow_html=True,
     )
-with tol_col:
-    error_threshold = st.number_input(
-        "오차 허용 기준 (%)",
-        min_value=0.1,
-        max_value=50.0,
-        value=DEFAULT_ERROR_THRESHOLD_PCT,
-        step=0.5,
-        format="%.1f",
-    )
-
-st.dataframe(
-    style_error_dataframe(df, error_threshold),
-    use_container_width=True,
-    hide_index=True,
-)
-
-# 오차 기준 초과 및 NG 조합 점검 안내
-exceeded_messages: list[str] = []
-exceeded_combo_ids: list[str] = []
-has_js_comparison = df["M 오차(%)"].notna().any() or df["V 오차(%)"].notna().any()
-
-ng_combo_ids_from_json = {
-    str(r.get("id"))
-    for r in data.get("results_by_combo", [])
-    if isinstance(r, dict)
-    and (
-        str(r.get("status", "")).upper() == "NG"
-        or str(r.get("judge", "")).upper() == "NG"
-        or r.get("ok") is False
-    )
-}
-
-for _, row in df.iterrows():
-    raw_cid = str(row["조합"]).replace(" (ULS)", "")
-    m_err = row["M 오차(%)"]
-    v_err = row["V 오차(%)"]
-    issues: list[str] = []
-    if pd.notna(m_err) and float(m_err) > error_threshold:
-        issues.append(f"M 오차 {float(m_err):.2f}%")
-    if pd.notna(v_err) and float(v_err) > error_threshold:
-        issues.append(f"V 오차 {float(v_err):.2f}%")
-    if issues:
-        exceeded_messages.append(f"**{row['조합']}** ({', '.join(issues)})")
-        if raw_cid in combo_ids and raw_cid not in exceeded_combo_ids:
-            exceeded_combo_ids.append(raw_cid)
-
-default_multi_combos = [
-    cid for cid in combo_ids if cid in exceeded_combo_ids or cid in ng_combo_ids_from_json
-]
-if not default_multi_combos:
-    default_multi_combos = [selected_cid]
-
-if exceeded_messages:
-    st.warning(
-        f"허용 오차 기준({error_threshold:.1f}%)을 초과한 하중 조합이 감지되었습니다: "
-        + " · ".join(exceeded_messages)
-        + "\n\n지붕 경사 투영 하중, 부재 축방향 분산하중 처리 방식, 또는 지점 자유도(고정/핀) 일치 여부를 확인해 주세요."
-    )
-elif has_js_comparison:
-    max_m_err = df["M 오차(%)"].dropna().max() if df["M 오차(%)"].notna().any() else 0.0
-    max_v_err = df["V 오차(%)"].dropna().max() if df["V 오차(%)"].notna().any() else 0.0
-    st.success(
-        f"모든 하중 조합이 허용 오차 기준({error_threshold:.1f}%) 이내로 교차 검증되었습니다. "
-        f"(최대 M 오차: {float(max_m_err):.2f}%, 최대 V 오차: {float(max_v_err):.2f}%)"
-    )
-else:
-    st.info("업로드된 JSON에 `results_by_combo` 비교 데이터가 없어 Python anastruct 계산 결과만 표시합니다.")
-
-# 다중 하중 조합 통합 PNG 선택 UI (NG/오차 초과 조합 자동 기본 선택)
-multi_sync_key = (solve_key, round(float(error_threshold), 2))
-if st.session_state.get("multi_sync_key") != multi_sync_key:
-    st.session_state["multi_sync_key"] = multi_sync_key
-    st.session_state["multi_selected_combos"] = default_multi_combos
-
-with st.container(border=True):
-    ms_col, multi_dl_col = st.columns([3.4, 1.4], vertical_alignment="bottom")
-    with ms_col:
-        multi_selected_combos = st.multiselect(
-            "다중 조합 통합 PNG 내보내기 대상 선택 (2개 이상 비교 가능)",
-            options=combo_ids,
-            key="multi_selected_combos",
-            format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
-            + (" [오차 초과]" if cid in exceeded_combo_ids else "")
-            + (" [NG]" if cid in ng_combo_ids_from_json else ""),
-        )
-
-    combined_png_bytes = (
-        get_cached_combined_png(
-            solve_key,
-            tuple(multi_selected_combos),
-            solved_systems,
-            combo_stats,
-        )
-        if multi_selected_combos
-        else None
-    )
-
-    with multi_dl_col:
-        multi_btn_label = (
-            f"통합 PNG 다운로드 ({len(multi_selected_combos)}개 조합)"
-            if multi_selected_combos
-            else "통합 PNG 다운로드 (조합 선택)"
-        )
-        st.download_button(
-            label=multi_btn_label,
-            data=combined_png_bytes or b"",
-            file_name="anastruct_diagrams_multi.png",
-            mime="image/png",
-            disabled=combined_png_bytes is None,
-            use_container_width=True,
-        )
-
-    if not multi_selected_combos:
-        st.caption("통합 PNG를 생성하려면 비교할 하중 조합을 1개 이상 선택해 주세요.")
-
-# 기존 다운로드 영역 (3열: CSV / 단일 2×2 PNG / 통합 번들 JSON)
-csv_df = df.copy()
-csv_df["조합"] = csv_df["조합"].str.replace(" (ULS)", "", regex=False)
-csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
-
-png_bytes = get_cached_2x2_png(
-    solve_key,
-    selected_cid,
-    solved_systems[selected_cid],
-    combo_stats[selected_cid],
-)
-bundle_bytes = build_verification_bundle_bytes(
-    df=df,
-    combo_id=selected_cid,
-    selected_combos=multi_selected_combos,
-    tolerance_pct=error_threshold,
-    diagram_png_bytes=png_bytes,
-    combined_diagram_png_bytes=combined_png_bytes,
-    seismic_cs=seismic_cs,
-)
-
-dl_csv_col, dl_png_col, dl_bundle_col = st.columns(3)
-with dl_csv_col:
-    st.download_button(
-        label="교차 검증표 CSV 다운로드 (UTF-8 BOM)",
-        data=csv_bytes,
-        file_name="struct_verification.csv",
-        mime="text/csv",
+    st.dataframe(
+        style_3d_dataframe(full_3d_df),
         use_container_width=True,
-    )
-with dl_png_col:
-    st.download_button(
-        label=f"2×2 다이어그램 PNG 다운로드 ({selected_cid})",
-        data=png_bytes or b"",
-        file_name="anastruct_diagrams.png",
-        mime="image/png",
-        disabled=png_bytes is None,
-        use_container_width=True,
-    )
-with dl_bundle_col:
-    st.download_button(
-        label=f"통합 번들 JSON 다운로드 ({selected_cid})",
-        data=bundle_bytes,
-        file_name="struct_verification_bundle.json",
-        mime="application/json",
-        use_container_width=True,
+        hide_index=True,
     )
 
-st.write("")
+    # 양압 인발 발생 여부 요약
+    lc5_ry_min = result_main["combo_results"]["LC5"]["ry_min_kn"]
+    if lc5_ry_min < -0.05:
+        st.warning(
+            f"`LC5 (0.9D + 1.3Wx)`에서 지점 인발력(양압) **`{lc5_ry_min:.2f} kN`**이 감지되었습니다. "
+            "기초 자중 및 앵커볼트 인발 저항력을 반드시 검토해 주세요."
+        )
 
-# ---------------------------------------------------------------------------
-# 섹션 2: 구조해석 다이어그램 (2×2 카드 레이아웃)
-# ---------------------------------------------------------------------------
-diag_head_col, diag_sel_col = st.columns([3.4, 1.8], vertical_alignment="bottom")
-with diag_head_col:
+    st.write("")
+
+    # ---------------------------------------------------------------------------
+    # 섹션 3: 3D 변형도 및 반력도 다중 조합 비교 시각화 (Matplotlib 3D 그리드 + Plotly 3D)
+    # ---------------------------------------------------------------------------
     st.markdown(
-        '<div class="section-heading">2. 구조해석 다이어그램 (2×2 레이아웃)</div>'
-        '<div class="section-sub">하중 조합을 전환해 BMD · SFD · 반력도 · 변형도를 확인하세요.</div>',
+        '<div class="section-heading">3. 3D 변형 형상 및 지점 반력 시각화 (다중 하중 조합 동시 비교)</div>'
+        '<div class="section-sub">여러 하중 조합의 원형 프레임(회색 점선) vs 변형 3D 형상(실선) 및 지점 반력 화살표를 동일한 시점·배율 기준으로 나란히 비교합니다.</div>',
         unsafe_allow_html=True,
     )
 
-with diag_sel_col:
-    selected_cid = st.selectbox(
-        "하중 조합 선택",
-        options=combo_ids,
-        key="selected_combo_id",
+    combo_ids_all = [c[0] for c in LOAD_COMBOS_3D]
+    governing_uls = str(data.get("governing", {}).get("uls_combo_id", "LC3"))
+    default_combo = governing_uls if governing_uls in combo_ids_all else "LC3"
+
+    preferred_defaults = [cid for cid in ("LC3", "LC4", "LC5", "LC6") if cid in combo_ids_all]
+    default_multi_combos = preferred_defaults if preferred_defaults else [default_combo]
+
+    selected_combos = st.multiselect(
+        "비교할 하중 조합 선택 (다중 선택 가능)",
+        options=combo_ids_all,
+        default=default_multi_combos,
         format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}"
         + (" [지배 ULS]" if cid == governing_uls else ""),
     )
 
-ss_plot = solved_systems[selected_cid]
-stats = combo_stats[selected_cid]
+    # 공통 시점·배율 및 단일 번들/PNG 기준 조합 컨트롤
+    ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1.6, 1.0, 1.0, 1.1, 1.1])
+    with ctrl1:
+        primary_options = selected_combos if selected_combos else combo_ids_all
+        primary_default_idx = (
+            0
+            if selected_combos
+            else (primary_options.index(default_combo) if default_combo in primary_options else 0)
+        )
+        primary_combo = st.selectbox(
+            "단일 PNG · 번들 기준 조합",
+            options=primary_options,
+            index=primary_default_idx,
+            format_func=lambda cid: f"{cid}" + (" [ULS]" if cid == governing_uls else ""),
+            help="단일 pynite_3d_diagrams.png 및 struct_verification_bundle.json의 대표 이미지 기준 조합입니다.",
+        )
+    with ctrl2:
+        view_elev = float(st.slider("시점 고도각 (Elev)", min_value=5, max_value=75, value=24, step=1))
+    with ctrl3:
+        view_azim = float(st.slider("시점 방위각 (Azim)", min_value=-180, max_value=180, value=-58, step=2))
+    with ctrl4:
+        auto_scale = st.checkbox("변형 배율 자동", value=True)
+        manual_scale_val = (
+            None
+            if auto_scale
+            else float(st.number_input("수동 배율", min_value=1.0, max_value=500.0, value=40.0, step=5.0))
+        )
+    with ctrl5:
+        multi_png_layout = st.radio(
+            "통합 PNG 배치",
+            options=["2열 그리드", "1열 세로"],
+            index=0,
+            horizontal=False,
+        )
 
-row1_col1, row1_col2 = st.columns(2)
-with row1_col1:
-    render_diagram_card(
-        f"BMD · 휨모멘트도 ({selected_cid})",
-        f"Mmax {stats['max_m']:.2f} kN·m",
-        ss_plot.show_bending_moment,
-    )
-with row1_col2:
-    render_diagram_card(
-        f"SFD · 전단력도 ({selected_cid})",
-        f"Vmax {stats['max_v']:.2f} kN",
-        ss_plot.show_shear_force,
+    # 선택된 조합(및 기준 조합)에 대해 3D PNG 렌더링 수행
+    rendered_map: dict[str, tuple[bytes | None, float, str | None]] = {}
+    combos_to_render = list(dict.fromkeys((selected_combos or []) + [primary_combo]))
+    for cid in combos_to_render:
+        rendered_map[cid] = build_3d_diagram_png_bytes(
+            result_3d=result_main,
+            combo_id=cid,
+            elev=view_elev,
+            azim=view_azim,
+            manual_scale=manual_scale_val,
+            dpi=150,
+        )
+
+    diagram_png_bytes, primary_scale, primary_err_tb = rendered_map[primary_combo]
+
+    combo_png_items: list[tuple[str, bytes, float]] = [
+        (cid, rendered_map[cid][0], rendered_map[cid][1])
+        for cid in selected_combos
+        if rendered_map[cid][0] is not None
+    ]
+    multi_grid_cols = 2 if multi_png_layout == "2열 그리드" else 1
+    combined_3d_png_bytes, combined_3d_err_tb = build_combined_3d_png_bytes(
+        combo_png_items=combo_png_items,
+        result_3d=result_main,
+        cols=multi_grid_cols,
     )
 
-row2_col1, row2_col2 = st.columns(2)
-with row2_col1:
-    render_diagram_card(
-        f"반력도 · Reaction Force ({selected_cid})",
-        f"Ry max {stats['max_ry']:.2f} kN · Rx max {stats['max_rx']:.2f} kN",
-        ss_plot.show_reaction_force,
+    tab_grid, tab_plotly = st.tabs(
+        [
+            f"다중 조합 3D 비교 그리드 (Matplotlib · {len(selected_combos)}개)",
+            "인터랙티브 3D 뷰어 (Plotly · 회전/확대)",
+        ]
     )
-with row2_col2:
-    render_diagram_card(
-        f"변형도 · Displacement ({selected_cid})",
-        f"δmax {stats['max_disp_mm']:.2f} mm",
-        ss_plot.show_displacement,
+
+    with tab_grid:
+        if not selected_combos:
+            st.info("상단에서 비교할 하중 조합을 1개 이상 선택해 주세요.")
+        else:
+            n_cols = 1 if len(selected_combos) == 1 else 2
+            for row_start in range(0, len(selected_combos), n_cols):
+                row_combos = selected_combos[row_start : row_start + n_cols]
+                cols = st.columns(n_cols) if n_cols > 1 else [st.container()]
+                for col_slot, cid in zip(cols, row_combos):
+                    png_b, sc_val, err_tb = rendered_map[cid]
+                    c_res = result_main["combo_results"][cid]
+                    uls_tag = " [지배 ULS]" if cid == governing_uls else ""
+                    with col_slot:
+                        with st.container(border=True):
+                            st.markdown(
+                                f"**{cid}** · {COMBO_FORMULA_MAP[cid]}{uls_tag} "
+                                f"&nbsp;·&nbsp; 확대 배율 **×{sc_val:.1f}**"
+                            )
+                            st.caption(
+                                f"Mmax `{c_res['m_max_knm']:.2f} kN·m` · Vmax `{c_res['v_max_kn']:.2f} kN` · "
+                                f"Ry_min `{c_res['ry_min_kn']:.2f} kN` · "
+                                f"δv `{c_res['roof_dv_mm']:.2f} mm` · δx `{c_res['eave_dx_mm']:.2f} mm` · "
+                                f"가새 최대축력 `{c_res['brace_axial_max_kn']:.2f} kN` "
+                                f"(인장 `{c_res['brace_tension_max_kn']:.2f}` / 압축 `{c_res['brace_compression_max_kn']:.2f}`)"
+                            )
+                            if err_tb:
+                                st.error(f"{cid} Matplotlib 3D PNG 생성 중 오류가 발생했습니다.")
+                                st.code(err_tb, language="text")
+                            elif png_b is not None:
+                                st.image(png_b, use_container_width=True)
+                            else:
+                                st.warning(f"{cid} 3D 이미지를 생성하지 못했습니다.")
+
+    with tab_plotly:
+        if PLOTLY_AVAILABLE:
+            plotly_target_opts = selected_combos if selected_combos else [primary_combo]
+            plotly_cid = st.selectbox(
+                "인터랙티브 3D 뷰어 표시 조합",
+                options=plotly_target_opts,
+                index=0,
+                key="plotly_3d_combo_selector",
+                format_func=lambda cid: f"{cid} · {COMBO_FORMULA_MAP[cid]}",
+            )
+            p_res = result_main["combo_results"][plotly_cid]
+            p_scale = rendered_map[plotly_cid][1]
+            st.caption(
+                f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
+                f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
+                f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
+                f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
+            )
+            try:
+                plotly_fig = build_plotly_3d_figure(result_main, plotly_cid, p_scale)
+                if plotly_fig is not None:
+                    st.plotly_chart(plotly_fig, use_container_width=True)
+            except Exception:
+                st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
+                st.code(traceback.format_exc(), language="text")
+        else:
+            st.warning(
+                "현재 실행 환경에 `plotly` 패키지가 설치되어 있지 않아 인터랙티브 3D 뷰어를 표시할 수 없습니다.\n\n"
+                f"- 감지된 오류: `{PLOTLY_IMPORT_ERROR}`\n"
+                "- 해결 방법: GitHub 저장소 루트의 `requirements.txt`에 **`plotly>=5.20.0`**을 추가해 커밋(또는 로컬에서 `pip install plotly`)한 뒤 앱을 재배포/새로고침해 주세요."
+            )
+
+    if combined_3d_err_tb:
+        st.error("다중 조합 통합 PNG 합성 중 오류가 발생했습니다.")
+        st.code(combined_3d_err_tb, language="text")
+
+    st.write("")
+
+    # ---------------------------------------------------------------------------
+    # 섹션 4: greenhouse_feed_app 역연동 다운로드 (4열: CSV / 단일 PNG / 다중 통합 PNG / 번들 JSON)
+    # ---------------------------------------------------------------------------
+    st.markdown(
+        '<div class="section-heading">4. greenhouse_feed_app 역연동 파일 내보내기</div>'
+        '<div class="section-sub">교차 검증표 CSV, 단일 3D PNG, 선택된 다중 조합 통합 3D PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON을 다운로드합니다.</div>',
+        unsafe_allow_html=True,
     )
+
+    csv_bytes = build_csv_bytes(cross_df)
+    pynite_3d_meta = {
+        "n_bays_z": n_bays_z,
+        "bracing_enabled": bracing_enabled,
+        "bracing_area_cm2": bracing_area_cm2,
+        "valley_snow_factor": valley_snow_factor,
+        "seismic_cs": seismic_cs,
+        "include_eave_chord": include_eave_chord,
+        "span_m": params["span_m"],
+        "section_bay_m": params["section_bay_m"],
+        "eave_h_m": params["eave_h_m"],
+        "roof_h_m": params["roof_h_m"],
+        "truss_height_m": params["truss_height_m"],
+        "frame_spans": params["frame_spans"],
+        "base_support": params["base_support"],
+        "n_nodes": result_main["n_nodes"],
+        "n_members": result_main["n_members"],
+        "n_braces": result_main["n_braces"],
+    }
+    bundle_json_bytes = build_bundle_json_bytes(
+        cross_df=cross_df,
+        full_3d_df=full_3d_df,
+        combo_id=primary_combo,
+        selected_combos=selected_combos if selected_combos else [primary_combo],
+        tolerance_pct=error_threshold,
+        diagram_png_bytes=diagram_png_bytes,
+        combined_diagram_png_bytes=combined_3d_png_bytes,
+        pynite_3d_meta=pynite_3d_meta,
+    )
+
+    d1, d2, d3, d4 = st.columns(4)
+    with d1:
+        st.download_button(
+            label="교차 검증표 CSV",
+            data=csv_bytes,
+            file_name="struct_verification.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with d2:
+        st.download_button(
+            label=f"단일 3D PNG ({primary_combo})",
+            data=diagram_png_bytes or b"",
+            file_name="pynite_3d_diagrams.png",
+            mime="image/png",
+            disabled=diagram_png_bytes is None,
+            use_container_width=True,
+        )
+    with d3:
+        st.download_button(
+            label=f"다중 통합 3D PNG ({len(combo_png_items)}개)",
+            data=combined_3d_png_bytes or b"",
+            file_name="pynite_3d_diagrams_multi.png",
+            mime="image/png",
+            disabled=combined_3d_png_bytes is None,
+            use_container_width=True,
+        )
+    with d4:
+        st.download_button(
+            label=f"통합 번들 JSON ({primary_combo})",
+            data=bundle_json_bytes,
+            file_name="struct_verification_bundle.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+    # ---------------------------------------------------------------------------
+    # 하단 엔진 및 건축 인허가 안내 문구 (engine_note 동일)
+    # ---------------------------------------------------------------------------
+    st.markdown(
+        f"""
+        <div class="disclaimer-box">
+            <strong>[해석 엔진 및 건축 인허가 안내]</strong><br/>
+            {html.escape(ENGINE_NOTE)}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def run_unified_app() -> None:
+    """1D(anastruct) / 3D(PyNiteFEA) 통합 교차 검증기 메인 진입점(app.py)입니다."""
+    inject_workbench_theme()
+
+    mode_1d = "1D 평면 골조 검증 (anastruct)"
+    mode_3d = "3D 입체 프레임 검증 (PyNiteFEA 3D)"
+    backup_1d_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_1d_backup.py")
+    has_1d_backup = os.path.isfile(backup_1d_file)
+
+    q_mode = ""
+    try:
+        raw_mode = st.query_params.get("mode", "")
+        q_mode = str(raw_mode[0] if isinstance(raw_mode, list) else raw_mode).strip().lower()
+    except Exception:
+        q_mode = ""
+
+    default_mode_idx = 0 if q_mode == "1d" else 1
+
+    with st.container(border=True):
+        m_col1, m_col2 = st.columns([2.4, 2.6], vertical_alignment="center")
+        with m_col1:
+            st.markdown(
+                '<div style="font-size:0.86rem;font-weight:700;color:#0f172a;">해석 엔진 모드 전환</div>'
+                '<div style="font-size:0.74rem;color:#64748b;">1D 평면 골조(anastruct · <code>app_1d_backup.py</code>)와 3D 입체 프레임(PyNiteFEA · <code>app.py</code>) 검증기를 전환합니다.</div>',
+                unsafe_allow_html=True,
+            )
+        with m_col2:
+            selected_engine_mode = st.radio(
+                "해석 엔진 모드",
+                options=[mode_1d, mode_3d],
+                index=default_mode_idx,
+                horizontal=True,
+                label_visibility="collapsed",
+                key="greenhouse_engine_mode_selector",
+            )
+
+    if selected_engine_mode == mode_1d:
+        if not has_1d_backup:
+            st.error(
+                "`app_1d_backup.py` 파일을 찾을 수 없습니다.\n\n"
+                "GitHub 저장소 루트에 `app.py`, `app_1d_backup.py`, `requirements.txt`를 함께 커밋한 뒤 재배포해 주세요."
+            )
+            st.stop()
+        try:
+            app_dir = os.path.dirname(os.path.abspath(__file__))
+            if app_dir and app_dir not in sys.path:
+                sys.path.insert(0, app_dir)
+            mod_1d = importlib.import_module("app_1d_backup")
+            if hasattr(mod_1d, "run_anastruct_1d_app"):
+                mod_1d.run_anastruct_1d_app(embedded=True)
+            else:
+                st.error(
+                    "`app_1d_backup.py`에 `run_anastruct_1d_app()` 진입 함수가 없습니다. 최신 `app_1d_backup.py`로 업데이트해 주세요."
+                )
+        except Exception:
+            st.error("1D 평면 골조 검증기(`app_1d_backup.py`) 실행 중 오류가 발생했습니다.")
+            st.code(traceback.format_exc(), language="text")
+        st.stop()
+
+    run_pynite_3d_app(embedded=True)
+
+
+if __name__ == "__main__":
+    st.set_page_config(
+        page_title="온실 1D / 3D 구조해석 교차 검증기",
+        layout="wide",
+    )
+    run_unified_app()
