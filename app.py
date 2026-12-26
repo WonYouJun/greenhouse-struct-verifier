@@ -4028,6 +4028,7 @@ M_MAX_FRAME_KNM: float = __M_MAX_KNM__      # 프레임 최대 휨모멘트 (참
 MAX_TOP_CHORD_KN: float = __MAX_TOP_CHORD_KN__  # 트러스 상현재 단부 최대 축력 (압축)
 MAX_BOT_CHORD_KN: float = __MAX_BOT_CHORD_KN__  # 트러스 하현재 단부 최대 축력 (인장)
 MAX_WEB_KN: float = __MAX_WEB_KN__              # 트러스 사재 최대 축력 (참고용)
+DIAG_FORCE_KN: float = __MAX_WEB_KN__           # 대각선 사재 절단면 축력 (kN, 0.0이면 미적용)
 
 # 단면 규격 및 트러스 기하 (mm)
 COL_SPEC: str = __COL_SPEC__
@@ -4048,6 +4049,7 @@ BOLT_HOLE_DIA_MM: float = 18.0      # M16 볼트용 표준 구멍 직경 (18mm)
 INCLUDE_GUTTER_BRACKET: bool = True # 기둥 상단 처마 거터 브래킷 포함 여부
 FIX_BOLT_HOLES: bool = True         # 볼트 홀 내면 구속조건(ConstraintFixed) 추가 여부
 APPLY_COL_SHEAR: bool = True        # 기둥 수평 전단력(V_COL_KN) 동시 재하 여부
+APPLY_DIAG_FORCE: bool = True       # 대각선 사재 절단면 축력(DIAG_FORCE_KN) 재하 여부
 
 # 강재 물성 (SS275 기준)
 MATERIAL_NAME: str = "SS275 Structural Steel"
@@ -4061,6 +4063,9 @@ MATERIAL_DENSITY_KG_M3: float = 7850.0
 MESH_MAX_SIZE_MM: float = 24.0
 MESH_MIN_SIZE_MM: float = 4.0
 MESH_ELEMENT_ORDER: str = "2nd"         # 2차 사면체 요소(C3D10) 권장
+
+# 기본 작업 디렉터리 (권한 오류 및 CalculiX spooles 임시 파일 오류 방지)
+DEFAULT_WORK_DIR: str = r"C:\\temp_freecad"
 
 
 # ===========================================================================
@@ -4137,8 +4142,37 @@ def compute_submodel_layout() -> dict[str, Any]:
         bolt_centers.append((x_col_face, -bolt_y_off, zb))
         bolt_centers.append((x_col_face, +bolt_y_off, zb))
 
-    # 트러스 사재 패널 피치 (서브모델 길이 내 1~2개 사재 배치)
-    half_panel = min(max(TRUSS_PANEL_DX_MM * 0.5, truss_h * 0.85), CHORD_LENGTH_MM * 0.44)
+    # 트러스 사재 패널 피치 및 대각선 사재 노드 배치 (기둥 측 거셋플레이트에서 시작)
+    z_clear_bot = z_bot + ch_h / 2.0
+    z_clear_top = z_top - ch_h / 2.0
+    half_panel = min(max(TRUSS_PANEL_DX_MM * 0.5, truss_h * 0.85), CHORD_LENGTH_MM * 0.38)
+
+    diag_segments: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    x_cur = x_ep_outer + 55.0
+    z_cur = z_top
+    diag_cut_info: dict[str, Any] | None = None
+
+    while x_cur + half_panel <= x_chord_end - 80.0:
+        x_nxt = x_cur + half_panel
+        z_nxt = z_bot if abs(z_cur - z_top) < 1.0 else z_top
+        diag_segments.append(((x_cur, 0.0, z_cur), (x_nxt, 0.0, z_nxt)))
+        x_cur, z_cur = x_nxt, z_nxt
+
+    # 서브모델 절단면(X = x_chord_end)을 통과하는 연속 사재 단부 추가 (DiagForce 하중면 제공)
+    x_rem = x_chord_end - x_cur
+    if x_rem > 120.0:
+        x_target = x_cur + half_panel
+        z_target = z_bot if abs(z_cur - z_top) < 1.0 else z_top
+        t_cut = x_rem / max(half_panel, 1.0)
+        z_at_cut = z_cur + t_cut * (z_target - z_cur)
+        margin_z = web_h + 25.0
+        if (z_clear_bot + margin_z) <= z_at_cut <= (z_clear_top - margin_z):
+            diag_segments.append(((x_cur, 0.0, z_cur), (x_target, 0.0, z_target)))
+            diag_cut_info = {
+                "p_from": (x_cur, 0.0, z_cur),
+                "p_to": (x_target, 0.0, z_target),
+                "z_at_cut": z_at_cut,
+            }
 
     return {
         "col_h": col_h,
@@ -4154,6 +4188,8 @@ def compute_submodel_layout() -> dict[str, Any]:
         "col_len": col_len,
         "z_top": z_top,
         "z_bot": z_bot,
+        "z_clear_bot": z_clear_bot,
+        "z_clear_top": z_clear_top,
         "x_col_face": x_col_face,
         "x_ep_outer": x_ep_outer,
         "x_chord_end": x_chord_end,
@@ -4162,6 +4198,8 @@ def compute_submodel_layout() -> dict[str, Any]:
         "ep_z_max": ep_z_max,
         "bolt_centers": bolt_centers,
         "half_panel": half_panel,
+        "diag_segments": diag_segments,
+        "diag_cut_info": diag_cut_info,
     }
 
 
@@ -4203,41 +4241,41 @@ def _make_inclined_web_tube(
     t: float,
     clip_box: Any,
 ) -> Any:
-    """XZ 평면 내 대각 사재 중공 사각관을 생성하고 상·하현재 내부 침투분을 깔끔히 트리밍합니다."""
-    v1 = FreeCAD.Vector(*p1)
-    v2 = FreeCAD.Vector(*p2)
-    axis = v2.sub(v1)
-    L = axis.Length
-    if L < 10.0:
+    """
+    XZ 평면 내 대각선 트러스 사재(Diagonal Web Bar) 중공 사각관 솔리드를
+    Part.makeBox + Placement 회전으로 안정 생성하고, clip_box로 상·하현재 및 절단면에 밀착 트리밍합니다.
+    """
+    dx = p2[0] - p1[0]
+    dz = p2[2] - p1[2]
+    length = math.hypot(dx, dz)
+    if length < 10.0:
         return None
-    u = FreeCAD.Vector(axis.x / L, axis.y / L, axis.z / L)
-    # XZ 평면 법선 = Y축
-    w = FreeCAD.Vector(0.0, 1.0, 0.0)
-    v = w.cross(u)
-    v.normalize()
 
-    # 양단을 약간 연장해 압출한 뒤 clip_box와 common 연산해 현재 면에 밀착 절단
-    ext = max(h, 40.0)
-    p_start = v1.sub(u.multiply(ext))
-    full_axis = u.multiply(L + 2.0 * ext)
+    # 양단을 충분히 연장한 뒤 3D 솔리드 차집합 -> 회전 배치 -> clip_box 교집합으로 돌출·겹침 방지
+    ext = max(h * 2.0, 80.0)
+    full_len = length + 2.0 * ext
+    mid = FreeCAD.Vector(
+        0.5 * (p1[0] + p2[0]),
+        0.5 * (p1[1] + p2[1]),
+        0.5 * (p1[2] + p2[2]),
+    )
+    angle_deg = -math.degrees(math.atan2(dz, dx))
+    rot = FreeCAD.Rotation(FreeCAD.Vector(0.0, 1.0, 0.0), angle_deg)
 
-    def _rect_face(hh: float, bb: float) -> Any:
-        dh = v.multiply(hh / 2.0)
-        db = w.multiply(bb / 2.0)
-        c1 = p_start.add(dh).add(db)
-        c2 = p_start.add(dh).sub(db)
-        c3 = p_start.sub(dh).sub(db)
-        c4 = p_start.sub(dh).add(db)
-        return Part.Face(Part.makePolygon([c1, c2, c3, c4, c1]))
-
-    outer_f = _rect_face(h, b)
+    outer = Part.makeBox(full_len, b, h, FreeCAD.Vector(-full_len / 2.0, -b / 2.0, -h / 2.0))
     if h - 2.0 * t > 2.0 and b - 2.0 * t > 2.0:
-        profile_f = outer_f.cut(_rect_face(h - 2.0 * t, b - 2.0 * t))
+        inner = Part.makeBox(
+            full_len + 4.0,
+            b - 2.0 * t,
+            h - 2.0 * t,
+            FreeCAD.Vector(-(full_len + 4.0) / 2.0, -(b - 2.0 * t) / 2.0, -(h - 2.0 * t) / 2.0),
+        )
+        tube = outer.cut(inner)
     else:
-        profile_f = outer_f
+        tube = outer
 
-    raw_tube = profile_f.extrude(full_axis)
-    return raw_tube.common(clip_box)
+    tube.Placement = FreeCAD.Placement(mid, rot)
+    return tube.common(clip_box)
 
 
 def build_joint_solid(FreeCAD: Any, Part: Any, lay: dict[str, Any]) -> Any:
@@ -4334,37 +4372,30 @@ def build_joint_solid(FreeCAD: Any, Part: Any, lay: dict[str, Any]) -> Any:
         )
         parts.extend([g_top, g_bot])
 
-    # 7) 대각 사재 (Warren 지그재그 2개 사재: 상부 접합점 -> 하부 패널점 -> 상부 2차 패널점)
+    # 7) 대각선 트러스 사재(Diagonal Web Bar) — 기둥 측 거셋플레이트에서 상·하현재 연결 + 절단면 연속 사재
+    #    현재 벽두께 절반 이내(embed_z)만 살짝 삽입해 중공 내부 침투 없이 깔끔하게 fuse 일체화
+    embed_z = min(1.2, lay["ch_t"] * 0.45)
     clip_box = Part.makeBox(
-        CHORD_LENGTH_MM - 20.0,
+        CHORD_LENGTH_MM - 0.5,
         max(lay["web_b"], lay["ch_b"]) + 40.0,
-        (z_clear_top - z_clear_bot) + 2.0 * overlap,
+        (z_clear_top - z_clear_bot) + 2.0 * embed_z,
         FreeCAD.Vector(
-            lay["x_ep_outer"] + 1.0,
+            lay["x_ep_outer"] + 0.5,
             -(max(lay["web_b"], lay["ch_b"]) + 40.0) / 2.0,
-            z_clear_bot - overlap,
+            z_clear_bot - embed_z,
         ),
     )
-    x_w0 = lay["x_ep_outer"] + 65.0
-    x_w1 = x_w0 + lay["half_panel"]
-    x_w2 = min(x_w1 + lay["half_panel"], lay["x_chord_end"] - 80.0)
 
-    w1 = _make_inclined_web_tube(
-        Part, FreeCAD, (x_w0, 0.0, lay["z_top"]), (x_w1, 0.0, lay["z_bot"]), lay["web_h"], lay["web_b"], lay["web_t"], clip_box
-    )
-    if w1 is not None:
-        parts.append(w1)
-
-    if x_w2 - x_w1 > 120.0:
-        w2 = _make_inclined_web_tube(
-            Part, FreeCAD, (x_w1, 0.0, lay["z_bot"]), (x_w2, 0.0, lay["z_top"]), lay["web_h"], lay["web_b"], lay["web_t"], clip_box
+    for p1_w, p2_w in lay["diag_segments"]:
+        web_solid = _make_inclined_web_tube(
+            Part, FreeCAD, p1_w, p2_w, lay["web_h"], lay["web_b"], lay["web_t"], clip_box
         )
-        if w2 is not None:
-            parts.append(w2)
+        if web_solid is not None:
+            parts.append(web_solid)
 
-    # 8) 단일 FEM 솔리드 병합 (multiFuse + removeSplitter -> 안정적인 사면체 메쉬)
+    # 8) 단일 FEM 솔리드 병합 (fuse + removeSplitter -> 안정적인 사면체 메쉬)
     try:
-        fused = parts[0].multiFuse(parts[1:])
+        fused = parts[0].fuse(parts[1:])
         try:
             fused = fused.removeSplitter()
         except Exception:
@@ -4454,14 +4485,24 @@ def _make_dir_edge(doc: Any, Part: Any, FreeCAD: Any, name: str, p1: tuple[float
 
 
 def _set_force_value(force_obj: Any, force_n: float) -> None:
-    """FreeCAD 0.20 / 0.21 / 1.0 버전 차이를 흡수해 하중(N)을 안전하게 설정합니다."""
+    """
+    FreeCAD 26.3 / 1.0+(App::PropertyForce: 내부 단위 mN=kg·mm/s²) 및
+    구버전 0.20/0.21(PropertyFloat: N) 모두에서 정확히 N(뉴턴) 단위로 하중을 설정합니다.
+    (PropertyForce에 순수 float을 대입하면 mN으로 해석되어 1,000배 작게 적용되므로
+    반드시 'N' 단위가 명시된 문자열을 우선 대입합니다.)
+    """
+    val_n = float(force_n)
     try:
-        force_obj.Force = float(force_n)
+        force_obj.Force = f"{val_n:.2f} N"
     except Exception:
-        force_obj.Force = f"{float(force_n):.2f} N"
+        force_obj.Force = val_n
 
 
-def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem: bool = False) -> None:
+def generate_truss_joint_fem(
+    out_dir: str = DEFAULT_WORK_DIR,
+    run_mesh: bool = False,
+    run_fem: bool = False,
+) -> None:
     """FreeCAD FEM 해석 문서(truss_joint_fem.FCStd)와 STEP 서브모델을 생성합니다."""
     try:
         import FreeCAD  # type: ignore
@@ -4472,7 +4513,8 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
             "PC에 설치된 FreeCAD GUI 또는 `freecadcmd generate_truss_joint_fem.py`로 실행해 주세요."
         ) from exc
 
-    os.makedirs(out_dir, exist_ok=True)
+    work_dir = out_dir or DEFAULT_WORK_DIR
+    os.makedirs(work_dir, exist_ok=True)
     doc = FreeCAD.newDocument("TrussJoint_FEM_Analysis")
     lay = compute_submodel_layout()
 
@@ -4481,6 +4523,7 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
         f"(조합 {GOVERNING_COMBO_ID}: P_col={P_COL_KN:.2f} kN, V_col={V_COL_KN:.2f} kN, "
         f"상현재={MAX_TOP_CHORD_KN:.2f} kN, 하현재={MAX_BOT_CHORD_KN:.2f} kN)"
     )
+    print(f"[INFO] 작업 디렉터리: {work_dir}")
 
     # 1) 3D 서브모델 솔리드 생성 및 등록
     joint_solid = build_joint_solid(FreeCAD, Part, lay)
@@ -4491,7 +4534,7 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
         joint_obj.ViewObject.ShapeColor = (0.30, 0.45, 0.62)
 
     # 참고용 STEP 형상 파일도 함께 저장
-    step_path = os.path.join(out_dir, "truss_joint_submodel.step")
+    step_path = os.path.join(work_dir, "truss_joint_submodel.step")
     try:
         joint_solid.exportStep(step_path)
         print(f"[OK] 접합부 서브모델 STEP 저장: {step_path}")
@@ -4504,19 +4547,24 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
     except ImportError as fem_err:
         print(f"[WARN] ObjectsFem 모듈을 불러오지 못했습니다({fem_err}). 형상 문서만 저장합니다.")
         doc.recompute()
-        doc.saveAs(os.path.join(out_dir, "truss_joint_fem.FCStd"))
+        doc.saveAs(os.path.join(work_dir, "truss_joint_fem.FCStd"))
         return
 
     analysis = ObjectsFem.makeAnalysis(doc, "FEM_Analysis_TrussJoint")
 
-    # CalculiX 솔버 객체
+    # CalculiX 솔버 객체 (WorkingDir을 작업 디렉터리로 고정해 spooles 임시 파일 오류 방지)
     try:
         solver = ObjectsFem.makeSolverCalculiX(doc, "SolverCalculiX")
     except Exception:
         solver = ObjectsFem.makeSolverCalculixCcxTools(doc, "SolverCalculiX")
     if hasattr(solver, "AnalysisType"):
         solver.AnalysisType = "static"
+    if hasattr(solver, "WorkingDir"):
+        solver.WorkingDir = work_dir
+    elif hasattr(solver, "WorkingDirectory"):
+        solver.WorkingDirectory = work_dir
     analysis.addObject(solver)
+    print(f"[OK] CalculiX 솔버 작업 경로 설정: {work_dir}")
 
     # SS275 강재 물성 (E = 205,000 MPa, nu = 0.30, Fy = 275 MPa, 허용응력 참고 120 MPa)
     mat_obj = ObjectsFem.makeMaterialSolid(doc, "Material_SS275")
@@ -4608,6 +4656,28 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
         analysis.addObject(f_bot)
         print(f"[OK] 하중조건(하현재 인장 {MAX_BOT_CHORD_KN:.2f} kN): {bot_end_faces}")
 
+    # 하중조건 4: 대각선 트러스 사재 절단면 축력 (선택 사항: APPLY_DIAG_FORCE & DIAG_FORCE_KN > 0)
+    diag_cut = lay.get("diag_cut_info")
+    if APPLY_DIAG_FORCE and diag_cut is not None and abs(DIAG_FORCE_KN) > 0.01:
+        diag_end_faces = _find_planar_faces(
+            joint_solid,
+            "x",
+            lay["x_chord_end"],
+            tol=2.0,
+            z_range=(lay["z_clear_bot"] + 15.0, lay["z_clear_top"] - 15.0),
+        )
+        if diag_end_faces:
+            p_from = diag_cut["p_from"]
+            p_to = diag_cut["p_to"]
+            dir_diag = _make_dir_edge(doc, Part, FreeCAD, "Dir_DiagWeb", p_from, p_to)
+            f_diag = ObjectsFem.makeConstraintForce(doc, "ConstraintForce_DiagWeb")
+            f_diag.References = [(joint_obj, diag_end_faces)]
+            _set_force_value(f_diag, abs(DIAG_FORCE_KN) * 1000.0)
+            f_diag.Direction = (dir_diag, ["Edge1"])
+            f_diag.Reversed = bool(DIAG_FORCE_KN < 0.0)
+            analysis.addObject(f_diag)
+            print(f"[OK] 하중조건(트러스 사재 축력 DiagForce={DIAG_FORCE_KN:.2f} kN): {diag_end_faces}")
+
     # 3) Gmsh FEM 메쉬 객체 사전 등록 (GUI에서 더블클릭 후 Apply로 즉시 생성 가능)
     mesh_obj = None
     try:
@@ -4649,6 +4719,8 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
             from femtools import ccxtools  # type: ignore
 
             fea = ccxtools.FemToolsCcx(analysis, solver)
+            if hasattr(fea, "working_dir"):
+                fea.working_dir = work_dir
             fea.purge_results()
             fea.run()
             print("[OK] CalculiX FEM 해석 완료 — 결과 객체(CCX_Results)에서 von Mises 응력(MPa)을 확인하세요.")
@@ -4660,7 +4732,7 @@ def generate_truss_joint_fem(out_dir: str = ".", run_mesh: bool = False, run_fem
     # fea.run()
 
     # 6) FreeCAD FEM 프로젝트 파일 저장 (truss_joint_fem.FCStd)
-    fcstd_path = os.path.join(out_dir, "truss_joint_fem.FCStd")
+    fcstd_path = os.path.join(work_dir, "truss_joint_fem.FCStd")
     try:
         doc.saveAs(fcstd_path)
         print(f"[OK] FreeCAD FEM 해석 파일 저장 완료: {fcstd_path}")
@@ -4680,8 +4752,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--out-dir",
         dest="out_dir",
-        default=".",
-        help="truss_joint_fem.FCStd / truss_joint_submodel.step 저장 폴더 (기본값: 현재 폴더)",
+        default=DEFAULT_WORK_DIR,
+        help=f"truss_joint_fem.FCStd / truss_joint_submodel.step 및 CalculiX 작업 폴더 (기본값: {DEFAULT_WORK_DIR})",
     )
     parser.add_argument(
         "--run-mesh",
