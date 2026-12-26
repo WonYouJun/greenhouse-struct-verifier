@@ -33,6 +33,7 @@ import os
 import re
 import sys
 import traceback
+import zipfile
 from typing import Any
 
 import matplotlib
@@ -1937,17 +1938,44 @@ def build_3d_diagram_png_bytes(
 
     fig = None
     try:
-        fig = plt.figure(figsize=(15.2, 6.8), dpi=dpi, facecolor="white")
+        fig = plt.figure(figsize=(15.2, 7.1), dpi=dpi, facecolor="white")
         ax1 = fig.add_subplot(1, 2, 1, projection="3d", facecolor="white")
         ax2 = fig.add_subplot(1, 2, 2, projection="3d", facecolor="white")
 
         formula_ascii = COMBO_ASCII_MAP.get(combo_id, combo_id)
         fig.suptitle(
-            f"PyNite 3D Frame Analysis - {combo_id}: {formula_ascii}",
-            fontsize=13,
+            f"PyNite 3D Frame Analysis - {combo_id}: {formula_ascii}  (Scale x{scale_factor:.1f})",
+            fontsize=12.6,
             fontweight="bold",
             color="#0f172a",
-            y=0.97,
+            y=0.975,
+        )
+        summary_parts = [
+            f"Mmax {res['m_max_knm']:.2f} kNm",
+            f"Vmax {res['v_max_kn']:.2f} kN",
+            f"Ry_min {res['ry_min_kn']:.2f} kN",
+            f"dv {res['roof_dv_mm']:.2f} mm",
+            f"dx {res['eave_dx_mm']:.2f} mm",
+            f"Brace T/C {res['brace_tension_max_kn']:.2f}/{res['brace_compression_max_kn']:.2f} kN",
+        ]
+        if result_3d.get("truss_girder_active"):
+            summary_parts.append(
+                f"TrussWeb T/C {res['truss_web_tension_max_kn']:.2f}/{res['truss_web_compression_max_kn']:.2f} kN"
+            )
+        fig.text(
+            0.5,
+            0.926,
+            "  |  ".join(summary_parts),
+            ha="center",
+            va="center",
+            fontsize=8.6,
+            color="#334155",
+            bbox=dict(
+                boxstyle="round,pad=0.32",
+                facecolor="#f8fafc",
+                edgecolor="#e2e8f0",
+                linewidth=0.9,
+            ),
         )
 
         # ----- Panel 1: Undeflected (gray dashed) vs Deformed (solid, realistic member thickness) -----
@@ -2149,7 +2177,7 @@ def build_3d_diagram_png_bytes(
                 except Exception:
                     pass
 
-        fig.subplots_adjust(left=0.02, right=0.98, top=0.89, bottom=0.05, wspace=0.06)
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.855, bottom=0.04, wspace=0.06)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
         return buf.getvalue(), scale_factor, None
@@ -2501,6 +2529,50 @@ def build_combined_3d_png_bytes(
                 pass
 
 
+def sanitize_filename_prefix(raw_prefix: str) -> str:
+    """파일명 접두어에서 경로·특수문자를 안전한 언더스코어 문자로 정제합니다."""
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", str(raw_prefix or "").strip())
+    return cleaned.strip("._")
+
+
+def extract_project_prefix(data: dict[str, Any]) -> str:
+    """입력 JSON에 프로젝트명 메타데이터가 있으면 파일명 접두어로 추출합니다."""
+    proj_obj = data.get("project") if isinstance(data.get("project"), dict) else {}
+    meta_obj = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    for cand in (
+        data.get("project_prefix"),
+        data.get("project_name"),
+        proj_obj.get("prefix"),
+        proj_obj.get("name"),
+        meta_obj.get("project_name"),
+        meta_obj.get("project"),
+    ):
+        if cand is not None and str(cand).strip():
+            return sanitize_filename_prefix(str(cand))
+    return ""
+
+
+def build_individual_3d_png_zip_bytes(
+    combo_png_items: list[tuple[str, bytes, float]],
+) -> tuple[bytes | None, str | None]:
+    """
+    선택된 조합별 개별 3D PNG 바이트를 순번·조합 ID 파일명 규칙
+    ({idx:02d}_pynite_3d_{combo_id}.png)으로 하나의 ZIP 아카이브에 묶어 반환합니다.
+    """
+    if not combo_png_items:
+        return None, None
+    try:
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, (cid, png_bytes, _scale_val) in enumerate(combo_png_items, start=1):
+                safe_cid = re.sub(r"[^A-Za-z0-9_-]+", "", str(cid)) or f"C{idx}"
+                entry_name = f"{idx:02d}_pynite_3d_{safe_cid}.png"
+                zf.writestr(entry_name, png_bytes)
+        return zip_buf.getvalue(), None
+    except Exception:
+        return None, traceback.format_exc()
+
+
 # ---------------------------------------------------------------------------
 # greenhouse_feed_app 역연동 출력 생성 (CSV / 번들 JSON)
 # ---------------------------------------------------------------------------
@@ -2789,6 +2861,19 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             f"사재 규격: `{params['arch_truss_web_spec']}` "
             f"(등가 A = `{params['truss_web_A_m2'] * 1e4:.2f} cm²`)"
         )
+
+        st.divider()
+        default_json_prefix = extract_project_prefix(data)
+        if st.session_state.get("active_prefix_hash_3d") != file_hash:
+            st.session_state["active_prefix_hash_3d"] = file_hash
+            st.session_state["project_prefix_3d"] = default_json_prefix
+        project_prefix_raw = st.text_input(
+            "프로젝트명 접두어 (ZIP 파일명, 선택)",
+            key="project_prefix_3d",
+            placeholder="예: 김제_3연동_유리온실",
+            help="입력 시 개별 PNG 일괄 ZIP 파일명 앞에 `{접두어}_`가 자동으로 붙습니다.",
+        )
+        project_prefix = sanitize_filename_prefix(project_prefix_raw)
 
     # 3D 해석 실행 (메인 모델 + 브레이싱 ON vs OFF 비교 모델)
     try:
@@ -3213,6 +3298,15 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         result_3d=result_main,
         cols=multi_grid_cols,
     )
+    zip_3d_png_bytes, zip_3d_err_tb = build_individual_3d_png_zip_bytes(
+        combo_png_items=combo_png_items,
+    )
+    n_zip_imgs = len(combo_png_items)
+    zip_file_name = (
+        f"{project_prefix}_pynite_3d_diagrams_{n_zip_imgs}개.zip"
+        if project_prefix
+        else f"pynite_3d_diagrams_{n_zip_imgs}개.zip"
+    )
 
     tab_grid, tab_plotly = st.tabs(
         [
@@ -3354,7 +3448,11 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         pynite_3d_meta=pynite_3d_meta,
     )
 
-    d1, d2, d3, d4 = st.columns(4)
+    if zip_3d_err_tb:
+        st.error("개별 PNG ZIP 아카이브 생성 중 오류가 발생했습니다.")
+        st.code(zip_3d_err_tb, language="text")
+
+    d1, d2, d3, d4, d5 = st.columns(5)
     with d1:
         st.download_button(
             label="교차 검증표 CSV",
@@ -3382,6 +3480,15 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             use_container_width=True,
         )
     with d4:
+        st.download_button(
+            label=f"개별 PNG 일괄 다운로드 (ZIP · {n_zip_imgs}개)",
+            data=zip_3d_png_bytes or b"",
+            file_name=zip_file_name,
+            mime="application/zip",
+            disabled=zip_3d_png_bytes is None,
+            use_container_width=True,
+        )
+    with d5:
         st.download_button(
             label=f"통합 번들 JSON ({primary_combo})",
             data=bundle_json_bytes,
