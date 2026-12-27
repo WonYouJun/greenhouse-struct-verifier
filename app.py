@@ -4110,14 +4110,17 @@ def build_3d_html_report_bytes(
     plotly_force_metric: str = "moment",
     selected_combos: list[str] | None = None,
     stage_results_list: list[tuple[str, str, str, dict[str, Any]]] | None = None,
+    a000_png_bytes: bytes | None = None,
+    a000_meta: dict[str, Any] | None = None,
 ) -> bytes:
     """
     단독 실행 가능한 3D 구조해석 교차 검증 리포트 HTML(인쇄/PDF 대응)을 생성합니다.
     - 표지/헤더, 1-1 요약표, 1-1 종합 평가 및 개선 제안, 1-2~1-5 단계별 상세표,
       2. 다중 조합 3D 정적 PNG 그리드(Base64), 3. 모델·하중조합·표시모드 선택형 인터랙티브 3D 뷰어,
+      4. 부지 배치 평면도 및 남측 입면도(A-000 PNG, 제공 시),
       하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
     """
-    del project_name, plotly_fig  # 표지 제목은 깔끔하게 고정하고, 3번 뷰어는 다중 모델 JSON으로 실시간 렌더링
+    del plotly_fig  # 3번 뷰어는 다중 모델 JSON으로 실시간 렌더링
     kst = timezone(timedelta(hours=9))
     generated_at = datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S (KST)")
 
@@ -4771,6 +4774,63 @@ def build_3d_html_report_bytes(
 })();
 """
 
+    # 4. 부지 배치 평면도 및 남측 입면도 (A-000)
+    a000_section_html = ""
+    if isinstance(a000_png_bytes, (bytes, bytearray)) and len(a000_png_bytes) > 0:
+        a000_b64 = base64.b64encode(bytes(a000_png_bytes)).decode("ascii")
+        meta_a000 = a000_meta if isinstance(a000_meta, dict) else {}
+        a000_proj = str(
+            meta_a000.get("project_name") or project_name or source_label or "GREENHOUSE PROJECT"
+        ).strip()
+        a000_span_m = float(meta_a000.get("span_m", span_m))
+        a000_frame_spans = int(meta_a000.get("frame_spans", frame_spans))
+        a000_gh_w_m = a000_span_m * a000_frame_spans
+        a000_len_m = float(meta_a000.get("length_m", total_length_m))
+        a000_mgmt_w_m = float(meta_a000.get("mgmt_width_m", 0.0))
+        a000_mgmt_side_code = _normalize_mgmt_side(meta_a000.get("mgmt_side", "east"))
+        a000_mgmt_side_kr = MGMT_SIDE_LABELS_KR.get(a000_mgmt_side_code, "동측(East)")
+        a000_corridor_w_m = float(meta_a000.get("corridor_w_m", 0.0))
+
+        a000_scale_str = (
+            f"{a000_span_m:.1f}m × {a000_frame_spans}연동 = {a000_gh_w_m:.1f}m "
+            f"(길이 L={a000_len_m:.1f}m)"
+        )
+        mgmt_detail_str = (
+            f"{a000_mgmt_side_kr} ({a000_mgmt_side_code} · 폭 {a000_mgmt_w_m:.1f}m)"
+            if a000_mgmt_w_m > 0.0
+            else f"{a000_mgmt_side_kr} ({a000_mgmt_side_code})"
+        )
+        corridor_part = f" · 중앙 복도 {a000_corridor_w_m:.1f}m" if a000_corridor_w_m > 0.0 else ""
+
+        a000_section_html = (
+            '<section class="card avoid-break page-break-before-print a000-drawing-section">'
+            '<h2 class="sec-heading">'
+            "4. 부지 배치 평면도 및 남측 입면도 (A-000) "
+            '<span class="sec-count-tag">UNIT: mm</span>'
+            "</h2>"
+            '<p class="sec-sub">'
+            f"프로젝트: <strong>{html.escape(a000_proj)}</strong> · "
+            "도면번호: <strong>A-000</strong> · "
+            f"재배동 규모: <strong>{html.escape(a000_scale_str)}</strong> · "
+            f"관리동 위치: <strong>{html.escape(mgmt_detail_str)}</strong>{html.escape(corridor_part)} · "
+            "단위: <strong>UNIT: mm</strong>"
+            "</p>"
+            '<figure class="a000-drawing-figure">'
+            '<div class="a000-drawing-box">'
+            f'<img src="data:image/png;base64,{a000_b64}" '
+            f'alt="{html.escape(a000_proj)} A-000 부지 배치 평면도 및 남측 입면도" />'
+            "</div>"
+            '<figcaption class="a000-caption">'
+            f"<strong>[A-000] {html.escape(a000_proj)}</strong> | "
+            f"재배동 {html.escape(a000_scale_str)} · 관리동 {html.escape(mgmt_detail_str)} · UNIT: mm<br/>"
+            "※ 본 A-000 도면은 Pre-FEED 및 3D 구조해석 입력 치수를 바탕으로 자동 생성된 "
+            "<strong>기본 배치 검토 참고용 도면</strong>입니다. "
+            "건축 인허가·실시설계 및 시공 단계에서는 건축사사무소의 최종 검토 및 상세 도면(관리동 내부 구획·기초 상세 등)을 기준으로 확정하시기 바랍니다."
+            "</figcaption>"
+            "</figure>"
+            "</section>"
+        )
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -5231,6 +5291,33 @@ def build_3d_html_report_bytes(
       font-size: 12px;
       margin: 6px 0;
     }}
+    .a000-drawing-figure {{
+      margin: 0;
+    }}
+    .a000-drawing-box {{
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 8px;
+      text-align: center;
+      overflow: hidden;
+    }}
+    .a000-drawing-box img {{
+      display: block;
+      width: 100%;
+      height: auto;
+      margin: 0 auto;
+    }}
+    .a000-caption {{
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      font-size: 11.2px;
+      line-height: 1.55;
+      color: #475569;
+    }}
     .disclaimer-footer {{
       background: #f8fafc;
       border: 1px solid #cbd5e1;
@@ -5616,6 +5703,21 @@ def build_3d_html_report_bytes(
       .print-only-note {{
         display: block !important;
       }}
+      .a000-drawing-box {{
+        padding: 4px;
+      }}
+      .a000-drawing-box img {{
+        max-height: 205mm;
+        width: auto;
+        max-width: 100%;
+        object-fit: contain;
+      }}
+      .a000-caption {{
+        margin-top: 5px;
+        padding: 5px 8px;
+        font-size: 8.6px;
+        line-height: 1.4;
+      }}
     }}
   </style>
 </head>
@@ -5710,6 +5812,8 @@ def build_3d_html_report_bytes(
         [PDF 인쇄 안내] 인터랙티브 3D 컬러 컨투어 뷰어는 웹 브라우저에서 HTML 파일을 열면 구조 모델·하중 조합·표시 모드를 자유롭게 선택해 마우스 회전·확대·호버 확인이 가능합니다. 인쇄본에서는 위 2번 섹션의 정적 3D 비교 이미지를 확인해 주세요.
       </div>
     </section>
+
+    {a000_section_html}
 
     <footer class="disclaimer-footer avoid-break">
       <strong>[해석 엔진 및 건축 인허가 안내]</strong><br/>
@@ -7420,6 +7524,39 @@ def _a000_lookup(containers: list[Any], keys: tuple[str, ...]) -> Any:
     return None
 
 
+MGMT_SIDE_LABELS_KR: dict[str, str] = {
+    "east": "동측(East)",
+    "west": "서측(West)",
+    "north": "북측(North)",
+    "south": "남측(South)",
+}
+MGMT_SIDE_SHORT_KR: dict[str, str] = {
+    "east": "동측",
+    "west": "서측",
+    "north": "북측",
+    "south": "남측",
+}
+
+
+def _normalize_mgmt_side(raw_val: Any) -> str:
+    """
+    관리동 배치 방향 문자열을 4방위(`east` / `west` / `north` / `south`)로 정규화합니다.
+    인식 불가 또는 미지정 시 기본값 `"east"`를 반환합니다.
+    """
+    side_str = str(raw_val).strip().lower() if raw_val is not None else ""
+    if not side_str:
+        return "east"
+    if side_str in ("east", "west", "north", "south"):
+        return side_str
+    if any(tok in side_str for tok in ("north", "top", "북", "상")):
+        return "north"
+    if any(tok in side_str for tok in ("south", "bottom", "남", "하")):
+        return "south"
+    if any(tok in side_str for tok in ("west", "left", "서", "좌")):
+        return "west"
+    return "east"
+
+
 def is_prefeed_json(data: Any) -> bool:
     """
     업로드된 JSON이 `anastruct_pynite_v1` 구조해석 스키마(`nodes`, `elements`, `supports`)가
@@ -7843,9 +7980,9 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
 
     supports = [{"node": i, "rx": True, "ry": True, "rz": True} for i in range(frame_spans + 1)]
 
-    # 관리동·복도·탱크 정규화 메타 (원본 키도 그대로 병합 보존)
+    # 관리동·복도·탱크 정규화 메타 (원본 키도 그대로 병합 보존 · 4방위 east/west/north/south 지원)
     mgmt_side_raw = _a000_lookup([env, inputs, raw], ("mgmt_bldg_side", "mgmt_side", "side")) or "east"
-    mgmt_side = "west" if any(t in str(mgmt_side_raw).lower() for t in ("west", "left", "서", "좌")) else "east"
+    mgmt_side = _normalize_mgmt_side(mgmt_side_raw)
     mgmt_width_m = _a000_to_float(
         _a000_lookup([env, inputs, raw], ("mgmt_bldg_width_m", "mgmt_width_m", "width_m")),
         default=32.0,
@@ -8118,13 +8255,12 @@ def extract_plan_drawing_meta(
     default_len_m = max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)
     length_m = _a000_to_float(explicit_len_raw, default=default_len_m, min_val=max(corridor_w_m + 2.0, 6.0))
 
-    # 관리동 방향 (기본 east)
+    # 관리동 방향 (4방위: east / west / north / south · 기본 east)
     mgmt_side_raw = _a000_lookup(
         [mgmt, env, inputs, m4, layout, geom, raw],
         ("side", "mgmt_bldg_side", "mgmt_side", "management_side", "position"),
     )
-    side_str = str(mgmt_side_raw).strip().lower() if mgmt_side_raw is not None else "east"
-    mgmt_side = "west" if any(tok in side_str for tok in ("west", "left", "서", "좌")) else "east"
+    mgmt_side = _normalize_mgmt_side(mgmt_side_raw)
 
     # 관리동 폭 (기본 32.0m)
     mgmt_width_raw = _a000_lookup(
@@ -8273,7 +8409,8 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     roof_h_m = float(plan_meta.get("roof_h_m", 1.0))
     corridor_w_m = float(plan_meta.get("corridor_w_m", section_bay_m))
     length_m = float(plan_meta.get("length_m", max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)))
-    mgmt_side = "west" if str(plan_meta.get("mgmt_side", "east")).lower() == "west" else "east"
+    mgmt_side = _normalize_mgmt_side(plan_meta.get("mgmt_side", "east"))
+    is_vertical_layout = mgmt_side in ("north", "south")
     mgmt_width_m = float(plan_meta.get("mgmt_width_m", 32.0))
     north_is_urethane = bool(plan_meta.get("north_is_urethane", False))
     project_name = str(plan_meta.get("project_name") or "그린하우스 A-000")
@@ -8285,32 +8422,51 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     raw_cnt = max(1, int(tanks.get("raw_tank_count", 2)))
     raw_dia_m = float(tanks.get("raw_tank_dia_m", math.sqrt(4.0 * raw_m3 / (math.pi * 5.0))))
 
-    # mm 환산 좌표
+    # mm 환산 좌표 (east/west 좌우 배치 vs north/south 상하 배치 분기)
     span_mm = span_m * scale
     gh_w = span_mm * frame_spans
+    gh_len = max(length_m * scale, corridor_w_m * scale * 2.2)
     mgmt_w = mgmt_width_m * scale
-    total_w = gh_w + mgmt_w
-    total_len = max(length_m * scale, corridor_w_m * scale * 2.2)
+    mgmt_d = mgmt_w  # north/south 배치 시 관리동 깊이(폭)로 사용
     eave_h = eave_h_m * scale
     roof_h = roof_h_m * scale
     total_h = eave_h + roof_h
 
-    # 중앙 복도 폭이 전체 길이의 40%를 넘지 않도록 도면 기하 안전장치
-    corr_w = min(corridor_w_m * scale, total_len * 0.36)
-    zone_h = (total_len - corr_w) / 2.0
-    corr_y0 = zone_h
-    corr_y1 = zone_h + corr_w
-
-    if mgmt_side == "east":
+    if is_vertical_layout:
+        total_w = gh_w
+        total_len = gh_len + mgmt_d
         gh_x0, gh_x1 = 0.0, gh_w
-        mgmt_x0, mgmt_x1 = gh_w, total_w
+        mgmt_x0, mgmt_x1 = 0.0, gh_w
+        if mgmt_side == "north":
+            gh_y0, gh_y1 = 0.0, gh_len
+            mgmt_y0, mgmt_y1 = gh_len, total_len
+        else:  # south
+            mgmt_y0, mgmt_y1 = 0.0, mgmt_d
+            gh_y0, gh_y1 = mgmt_d, total_len
     else:
-        mgmt_x0, mgmt_x1 = 0.0, mgmt_w
-        gh_x0, gh_x1 = mgmt_w, total_w
+        total_w = gh_w + mgmt_w
+        total_len = gh_len
+        gh_y0, gh_y1 = 0.0, gh_len
+        mgmt_y0, mgmt_y1 = 0.0, gh_len
+        if mgmt_side == "east":
+            gh_x0, gh_x1 = 0.0, gh_w
+            mgmt_x0, mgmt_x1 = gh_w, total_w
+        else:  # west
+            mgmt_x0, mgmt_x1 = 0.0, mgmt_w
+            gh_x0, gh_x1 = mgmt_w, total_w
+
+    # 중앙 복도 폭이 재배동 길이의 36%를 넘지 않도록 도면 기하 안전장치 (재배동 gh_y0~gh_y1 기준)
+    corr_w = min(corridor_w_m * scale, gh_len * 0.36)
+    zone_h = (gh_len - corr_w) / 2.0
+    corr_y0 = gh_y0 + zone_h
+    corr_y1 = corr_y0 + corr_w
 
     # X/Y 그리드 좌표를 먼저 계산해 다연동(예: 26연동×8m=208m)에서도 겹침 없는 스케일 산정
     x_grid_coords: list[float] = []
-    if mgmt_side == "west":
+    if is_vertical_layout:
+        for i in range(frame_spans + 1):
+            x_grid_coords.append(gh_x0 + i * span_mm)
+    elif mgmt_side == "west":
         x_grid_coords.append(0.0)
         for i in range(frame_spans + 1):
             x_grid_coords.append(gh_x0 + i * span_mm)
@@ -8319,7 +8475,17 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             x_grid_coords.append(gh_x0 + i * span_mm)
         x_grid_coords.append(total_w)
     x_grid_coords = sorted({round(v, 3) for v in x_grid_coords})
-    y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
+
+    if mgmt_side == "north":
+        y_grid_coords = [0.0, corr_y0, corr_y1, gh_len, total_len]
+        corr_y_pair_idx = (1, 2)
+    elif mgmt_side == "south":
+        y_grid_coords = [0.0, mgmt_d, corr_y0, corr_y1, total_len]
+        corr_y_pair_idx = (2, 3)
+    else:
+        y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
+        corr_y_pair_idx = (1, 2)
+    gh_y_grid_coords = [gh_y0, corr_y0, corr_y1, gh_y1]
 
     min_x_gap = (
         min(x_grid_coords[i + 1] - x_grid_coords[i] for i in range(len(x_grid_coords) - 1))
@@ -8450,8 +8616,16 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     # -----------------------------------------------------------------------
     # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
     # -----------------------------------------------------------------------
-    top_bubble_y = total_len + dim_step * 3.65 + bubble_r
-    left_bubble_x = -dim_step * 2.85 - bubble_r
+    top_bubble_y = (
+        total_len + dim_step * 2.75 + bubble_r
+        if is_vertical_layout
+        else total_len + dim_step * 3.65 + bubble_r
+    )
+    left_bubble_x = (
+        -dim_step * 3.95 - bubble_r
+        if is_vertical_layout
+        else -dim_step * 2.85 - bubble_r
+    )
 
     for idx, gx in enumerate(x_grid_coords, start=1):
         msp.add_line(
@@ -8462,13 +8636,16 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_circle((gx, top_bubble_y), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
         _add_text_centered(f"X{idx}", gx, top_bubble_y, bubble_txt_h, "A-GRID")
 
-    # 좌측 Y2/Y3 그리드 버블: 중앙 복도 폭이 좁아 버블이 겹칠 경우 Y2 하향 / Y3 상향 오프셋 + 꺾임선 처리
+    # 좌측 중앙 복도 인접 Y 그리드 버블(Y2/Y3 또는 south의 Y3/Y4): 폭이 좁아 겹칠 경우 상하 오프셋 + 꺾임선 처리
     y_bubble_ys = list(y_grid_coords)
     min_y_bubble_gap = bubble_r * 2.45
-    if len(y_bubble_ys) >= 4 and (y_bubble_ys[2] - y_bubble_ys[1]) < min_y_bubble_gap:
-        shift_y = (min_y_bubble_gap - (y_bubble_ys[2] - y_bubble_ys[1])) * 0.5
-        y_bubble_ys[1] = max(y_bubble_ys[0] + min_y_bubble_gap * 0.75, y_bubble_ys[1] - shift_y)
-        y_bubble_ys[2] = min(y_bubble_ys[3] - min_y_bubble_gap * 0.75, y_bubble_ys[2] + shift_y)
+    c0_idx, c1_idx = corr_y_pair_idx
+    if len(y_bubble_ys) > c1_idx and (y_bubble_ys[c1_idx] - y_bubble_ys[c0_idx]) < min_y_bubble_gap:
+        shift_y = (min_y_bubble_gap - (y_bubble_ys[c1_idx] - y_bubble_ys[c0_idx])) * 0.5
+        low_bound = y_bubble_ys[c0_idx - 1] + min_y_bubble_gap * 0.75
+        high_bound = y_bubble_ys[c1_idx + 1] - min_y_bubble_gap * 0.75
+        y_bubble_ys[c0_idx] = max(low_bound, y_bubble_ys[c0_idx] - shift_y)
+        y_bubble_ys[c1_idx] = min(high_bound, y_bubble_ys[c1_idx] + shift_y)
 
     jog_x = left_bubble_x + bubble_r + max(grid_ext * 0.45, bubble_r * 0.85)
     for idx, (gy, by) in enumerate(zip(y_grid_coords, y_bubble_ys), start=1):
@@ -8493,13 +8670,13 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         _add_text_centered(f"Y{idx}", left_bubble_x, by, bubble_txt_h, "A-GRID")
 
     # -----------------------------------------------------------------------
-    # 2. A-DIM: 상단 3단 치수선 & 좌측 치수선
+    # 2. A-DIM: 상단 치수선 & 좌측 치수선
     # -----------------------------------------------------------------------
     dim_y1 = total_len + dim_step * 0.95
     dim_y2 = total_len + dim_step * 1.95
     dim_y3 = total_len + dim_step * 2.95
 
-    # 상단 1단: 스팬 간격 + 관리동 폭
+    # 상단 1단: 스팬 간격 (+ east/west 시 관리동 폭)
     # 다연동(>6스팬) 시 모든 스팬 치수 틱은 유지하되 대표 1스팬(8,000) + 중앙 합산(8,000 × N = 합계)으로 표기해 겹침 원천 방지
     if frame_spans > 6:
         tick_1 = max(180.0, txt_sm * 0.38)
@@ -8513,7 +8690,6 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
                 (gx_i + tick_1 * 0.6, dim_y1 + tick_1 * 0.6),
                 dxfattribs={"layer": "A-DIM"},
             )
-        # 대표 첫 스팬 1개만 단위 스팬 치수 표기 + 재배동 중앙에 통합 스팬식 표기
         _add_text_centered(
             f"{span_mm:,.0f}",
             gh_x0 + span_mm * 0.5,
@@ -8528,7 +8704,8 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             txt_sm * 0.86,
             "A-DIM",
         )
-        _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y1, f"{mgmt_w:,.0f}", text_h=txt_sm * 0.86)
+        if not is_vertical_layout:
+            _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y1, f"{mgmt_w:,.0f}", text_h=txt_sm * 0.86)
     else:
         for i in range(len(x_grid_coords) - 1):
             xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
@@ -8536,17 +8713,22 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             seg_txt_h = min(txt_sm * 0.90, max(280.0, seg_mm * 0.17))
             _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}", text_h=seg_txt_h)
 
-    # 상단 2단: 재배동 + 관리동
-    _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
-    _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y2, f"관리동 {mgmt_w:,.0f} ({mgmt_w / scale:.1f}m)")
+    if is_vertical_layout:
+        # 상단 2단: 전체 폭 (= 재배동 폭)
+        _add_h_dim(0.0, total_w, total_len, dim_y2, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
+    else:
+        # 상단 2단: 재배동 + 관리동
+        _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
+        _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y2, f"관리동 {mgmt_w:,.0f} ({mgmt_w / scale:.1f}m)")
+        # 상단 3단: 전체 폭
+        _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
 
-    # 상단 3단: 전체 폭
-    _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
-
-    # 좌측 1단: 하부/상부 재배구역은 치수선 바깥(좌측), 좁은 중앙 복도는 축소 폰트로 안쪽(우측) 분리 배치
+    # 좌측 1단: 재배동 내 하부/상부 재배구역(좌측) · 중앙 복도(우측 분리) (+ north/south 시 관리동 깊이)
     dim_x1 = -dim_step * 0.98
     dim_x2 = -dim_step * 2.12
-    _add_v_dim(0.0, corr_y0, 0.0, dim_x1, f"하부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
+    dim_x3 = -dim_step * 3.22
+
+    _add_v_dim(gh_y0, corr_y0, 0.0, dim_x1, f"하부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
     _add_v_dim(
         corr_y0,
         corr_y1,
@@ -8557,32 +8739,64 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         text_h=txt_sm * 0.72,
         offset_mult=1.22,
     )
-    _add_v_dim(corr_y1, total_len, 0.0, dim_x1, f"상부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
+    _add_v_dim(corr_y1, gh_y1, 0.0, dim_x1, f"상부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
 
-    # 좌측 2단: 전체 길이
-    _add_v_dim(
-        0.0,
-        total_len,
-        0.0,
-        dim_x2,
-        f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)",
-        text_side="left",
-        offset_mult=1.18,
-    )
+    if is_vertical_layout:
+        _add_v_dim(mgmt_y0, mgmt_y1, 0.0, dim_x1, f"관리동 {mgmt_d:,.0f}", text_side="left", offset_mult=1.18)
+        # 좌측 2단: 재배동 길이 / 관리동 깊이
+        _add_v_dim(
+            gh_y0,
+            gh_y1,
+            0.0,
+            dim_x2,
+            f"재배동 {gh_len:,.0f} ({gh_len / scale:.1f}m)",
+            text_side="left",
+            offset_mult=1.18,
+        )
+        _add_v_dim(
+            mgmt_y0,
+            mgmt_y1,
+            0.0,
+            dim_x2,
+            f"관리동 {mgmt_d:,.0f} ({mgmt_d / scale:.1f}m)",
+            text_side="left",
+            offset_mult=1.18,
+        )
+        # 좌측 3단: 전체 길이
+        _add_v_dim(
+            0.0,
+            total_len,
+            0.0,
+            dim_x3,
+            f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)",
+            text_side="left",
+            offset_mult=1.18,
+        )
+    else:
+        # 좌측 2단: 전체 길이
+        _add_v_dim(
+            0.0,
+            total_len,
+            0.0,
+            dim_x2,
+            f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)",
+            text_side="left",
+            offset_mult=1.18,
+        )
 
     # -----------------------------------------------------------------------
     # 3. A-WALL: 재배동 외곽선, 관리동 외곽선, 중앙 복도, 북측 단열벽
     # -----------------------------------------------------------------------
     wall_t = max(180.0, ref_dim * 0.005)
     # 재배동 외곽 (이중선)
-    _add_rect(gh_x0, 0.0, gh_x1, total_len, "A-WALL")
-    _add_rect(gh_x0 + wall_t, wall_t, gh_x1 - wall_t, total_len - wall_t, "A-WALL")
+    _add_rect(gh_x0, gh_y0, gh_x1, gh_y1, "A-WALL")
+    _add_rect(gh_x0 + wall_t, gh_y0 + wall_t, gh_x1 - wall_t, gh_y1 - wall_t, "A-WALL")
 
     # 관리동 외곽 (이중선)
-    _add_rect(mgmt_x0, 0.0, mgmt_x1, total_len, "A-WALL")
-    _add_rect(mgmt_x0 + wall_t, wall_t, mgmt_x1 - wall_t, total_len - wall_t, "A-WALL")
+    _add_rect(mgmt_x0, mgmt_y0, mgmt_x1, mgmt_y1, "A-WALL")
+    _add_rect(mgmt_x0 + wall_t, mgmt_y0 + wall_t, mgmt_x1 - wall_t, mgmt_y1 - wall_t, "A-WALL")
 
-    # 중앙 복도 (Corridor)
+    # 중앙 복도 (Corridor) — 재배동(gh_y0~gh_y1) 내부 기준
     msp.add_line((gh_x0, corr_y0), (gh_x1, corr_y0), dxfattribs={"layer": "A-WALL"})
     msp.add_line((gh_x0, corr_y1), (gh_x1, corr_y1), dxfattribs={"layer": "A-WALL"})
     _add_text_centered(
@@ -8595,26 +8809,26 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     _add_text_centered(
         f"상부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
         (gh_x0 + gh_x1) * 0.5,
-        (corr_y1 + total_len) * 0.5,
+        (corr_y1 + gh_y1) * 0.5,
         txt_md * 0.88,
         "G-TEXT",
     )
     _add_text_centered(
         f"하부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
         (gh_x0 + gh_x1) * 0.5,
-        corr_y0 * 0.5,
+        (gh_y0 + corr_y0) * 0.5,
         txt_md * 0.88,
         "G-TEXT",
     )
 
-    # 재배동 기둥 마커 (스팬 경계 × Y 그리드)
+    # 재배동 기둥 마커 (스팬 경계 × 재배동 Y 그리드)
     col_half = max(140.0, wall_t * 0.75)
     for i in range(frame_spans + 1):
         cx = gh_x0 + i * span_mm
-        for cy in y_grid_coords:
+        for cy in gh_y_grid_coords:
             _add_rect(cx - col_half, cy - col_half, cx + col_half, cy + col_half, "A-WALL")
 
-    # 북측 100mm 우레탄 판넬 단열벽 강조 (굵은 이중선 + 사선 해치)
+    # 북측 100mm 우레탄 판넬 단열벽 강조 (최상단 북측 외벽 y = total_len 기준 굵은 이중선 + 사선 해치)
     if north_is_urethane:
         ins_t = max(380.0, wall_t * 2.2)
         _add_rect(0.0, total_len, total_w, total_len + ins_t, "A-WALL")
@@ -8640,11 +8854,11 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     # -----------------------------------------------------------------------
     for s_idx in range(frame_spans):
         sx0 = gh_x0 + s_idx * span_mm
-        # 스팬당 벤로 행잉거터/서브거터 개념 점선 2열
+        # 스팬당 벤로 행잉거터/서브거터 개념 점선 2열 (재배동 gh_y0~gh_y1 기준)
         for frac in (0.33, 0.67):
             gx = sx0 + span_mm * frac
-            msp.add_line((gx, wall_t), (gx, corr_y0), dxfattribs={"layer": "S-BRAC"})
-            msp.add_line((gx, corr_y1), (gx, total_len - wall_t), dxfattribs={"layer": "S-BRAC"})
+            msp.add_line((gx, gh_y0 + wall_t), (gx, corr_y0), dxfattribs={"layer": "S-BRAC"})
+            msp.add_line((gx, corr_y1), (gx, gh_y1 - wall_t), dxfattribs={"layer": "S-BRAC"})
 
     # 좌/우 외곽 베이 X-가새 (하부·상부 재배구역 각 양끝 베이)
     outer_span_indices = [0] if frame_spans == 1 else [0, frame_spans - 1]
@@ -8652,21 +8866,23 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     for s_idx in outer_span_indices:
         bx0 = gh_x0 + s_idx * span_mm
         bx1 = bx0 + span_mm
-        # 남측 외곽 베이 X-가새
-        msp.add_line((bx0, 0.0), (bx1, br_bay_h), dxfattribs={"layer": "S-BRAC"})
-        msp.add_line((bx1, 0.0), (bx0, br_bay_h), dxfattribs={"layer": "S-BRAC"})
-        # 북측 외곽 베이 X-가새
-        msp.add_line((bx0, total_len - br_bay_h), (bx1, total_len), dxfattribs={"layer": "S-BRAC"})
-        msp.add_line((bx1, total_len - br_bay_h), (bx0, total_len), dxfattribs={"layer": "S-BRAC"})
+        # 재배동 남측 외곽 베이 X-가새
+        msp.add_line((bx0, gh_y0), (bx1, gh_y0 + br_bay_h), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((bx1, gh_y0), (bx0, gh_y0 + br_bay_h), dxfattribs={"layer": "S-BRAC"})
+        # 재배동 북측 외곽 베이 X-가새
+        msp.add_line((bx0, gh_y1 - br_bay_h), (bx1, gh_y1), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((bx1, gh_y1 - br_bay_h), (bx0, gh_y1), dxfattribs={"layer": "S-BRAC"})
 
     # -----------------------------------------------------------------------
     # 5. M-TANK: 관리동 내부 설비 탱크 원형 배치 & 참고 실 구획
     # -----------------------------------------------------------------------
-    pad = max(450.0, min(mgmt_w, total_len) * 0.035)
+    mgmt_box_w = max(mgmt_x1 - mgmt_x0, 1000.0)
+    mgmt_box_h = max(mgmt_y1 - mgmt_y0, 1000.0)
+    pad = max(450.0, min(mgmt_box_w, mgmt_box_h) * 0.035)
     in_x0 = mgmt_x0 + pad
     in_x1 = mgmt_x1 - pad
-    in_y0 = pad
-    in_y1 = total_len - pad
+    in_y0 = mgmt_y0 + pad
+    in_y1 = mgmt_y1 - pad
     in_w = max(in_x1 - in_x0, 1000.0)
     in_h = max(in_y1 - in_y0, 1000.0)
 
@@ -8838,23 +9054,46 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_line((bx0, elev_y0), (bx1, sl_y), dxfattribs={"layer": "S-BRAC"})
         msp.add_line((bx1, elev_y0), (bx0, sl_y), dxfattribs={"layer": "S-BRAC"})
 
-    # 관리동 남측 입면 외곽 (파라펫 포함)
+    # 관리동 남측 입면 외곽 (east/west: 재배동 옆 배치 | south: 전면 윤곽 병기 | north: 배면 배치 안내)
     mgmt_roof_y = sl_y + min(roof_h * 0.65, 800.0)
-    _add_rect(mgmt_x0, elev_y0, mgmt_x1, mgmt_roof_y, "A-WALL")
-    msp.add_line((mgmt_x0, sl_y), (mgmt_x1, sl_y), dxfattribs={"layer": "A-WALL"})
-    # 관리동 출입 셔터/도어 심볼
-    door_w = min(4000.0, mgmt_w * 0.22)
-    door_h = min(4200.0, eave_h * 0.72)
-    door_cx = (mgmt_x0 + mgmt_x1) * 0.5
-    _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "A-WALL")
-    _add_text_centered("관리동 입면", door_cx, elev_y0 + door_h + (mgmt_roof_y - (elev_y0 + door_h)) * 0.5, elev_txt_h, "G-TEXT")
-    _add_text_centered(
-        f"재배동 입면 ({frame_spans}연동 Venlo)",
-        (gh_x0 + gh_x1) * 0.5,
-        elev_y0 + eave_h * 0.5,
-        elev_txt_h,
-        "G-TEXT",
-    )
+    if not is_vertical_layout:
+        _add_rect(mgmt_x0, elev_y0, mgmt_x1, mgmt_roof_y, "A-WALL")
+        msp.add_line((mgmt_x0, sl_y), (mgmt_x1, sl_y), dxfattribs={"layer": "A-WALL"})
+        # 관리동 출입 셔터/도어 심볼
+        door_w = min(4000.0, mgmt_w * 0.22)
+        door_h = min(4200.0, eave_h * 0.72)
+        door_cx = (mgmt_x0 + mgmt_x1) * 0.5
+        _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "A-WALL")
+        _add_text_centered("관리동 입면", door_cx, elev_y0 + door_h + (mgmt_roof_y - (elev_y0 + door_h)) * 0.5, elev_txt_h, "G-TEXT")
+        _add_text_centered(
+            f"재배동 입면 ({frame_spans}연동 Venlo)",
+            (gh_x0 + gh_x1) * 0.5,
+            elev_y0 + eave_h * 0.5,
+            elev_txt_h,
+            "G-TEXT",
+        )
+    elif mgmt_side == "south":
+        # 남측 관리동 전면 윤곽(파라펫 + 중앙 출입 셔터)을 재배동 벤로 지붕과 동일 X폭으로 병기
+        _add_rect(mgmt_x0, elev_y0, mgmt_x1, mgmt_roof_y, "M-TANK")
+        door_w = min(4800.0, total_w * 0.08)
+        door_h = min(4200.0, eave_h * 0.68)
+        door_cx = total_w * 0.5
+        _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "M-TANK")
+        _add_text_centered(
+            f"전면: 관리동 입면 / 배면: 재배동 ({frame_spans}연동 Venlo)",
+            total_w * 0.5,
+            elev_y0 + eave_h * 0.52,
+            elev_txt_h,
+            "G-TEXT",
+        )
+    else:  # north
+        _add_text_centered(
+            f"재배동 입면 ({frame_spans}연동 Venlo · 배면 북측 관리동)",
+            total_w * 0.5,
+            elev_y0 + eave_h * 0.5,
+            elev_txt_h,
+            "G-TEXT",
+        )
 
     # 입면 우측 높이 치수선 (측고 / 지붕고 / 총고)
     edim_x1 = total_w + dim_step * 0.95
@@ -8928,7 +9167,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
 
     # 표제란 항목 구성
     kst_date = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d (KST)")
-    side_kr = "동측(East)" if mgmt_side == "east" else "서측(West)"
+    side_kr = MGMT_SIDE_LABELS_KR.get(mgmt_side, "동측(East)")
     north_kr = "우레탄 판넬 100mm" if north_is_urethane else "표준 유리/피복"
 
     tb_rows = [
@@ -9068,6 +9307,8 @@ def _korean_to_ascii_preview_text(text: str) -> str:
         ("상부 재배구역", "NORTH CULTIVATION ZONE"),
         ("하부 재배구역", "SOUTH CULTIVATION ZONE"),
         ("관리동 참고 구획 (실 배치 예시)", "MGMT REF. ROOMS (CONCEPT)"),
+        ("전면: 관리동 입면 / 배면: 재배동", "FRONT: MGMT / REAR: GH"),
+        ("배면 북측 관리동", "REAR NORTH MGMT"),
         ("관리동 입면", "MGMT BLDG ELEV"),
         ("재배동 입면", "GREENHOUSE ELEV"),
         ("냉수 축냉조", "COLD BUFFER"),
@@ -9087,8 +9328,12 @@ def _korean_to_ascii_preview_text(text: str) -> str:
         ("관리동", "MGMT BLDG"),
         ("동측(East)", "EAST"),
         ("서측(West)", "WEST"),
+        ("북측(North)", "NORTH"),
+        ("남측(South)", "SOUTH"),
         ("동측", "EAST"),
         ("서측", "WEST"),
+        ("북측", "NORTH"),
+        ("남측", "SOUTH"),
         ("실치수", "ACT"),
         ("(축소)", "(SCALED)"),
         ("하부", "SOUTH"),
@@ -9699,7 +9944,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
 
     if prefeed_auto_converted:
         pf_info = data.get("_prefeed_summary") if isinstance(data.get("_prefeed_summary"), dict) else {}
-        pf_side_kr = "동측" if pf_info.get("mgmt_side") == "east" else "서측"
+        pf_side_kr = MGMT_SIDE_SHORT_KR.get(str(pf_info.get("mgmt_side", "east")), "동측")
         pf_1d_count = int(pf_info.get("combos_1d_count", len(data.get("results_by_combo", []))))
         pf_1d_note = (
             f" · **1D anastruct 기준값({pf_1d_count}개 조합: LC1~LC6, SLS) 자동 산출 완료**"
@@ -10862,6 +11107,27 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             use_container_width=True,
         )
 
+    plan_meta: dict[str, Any] | None = None
+    a000_dxf_bytes: bytes | None = None
+    a000_dxf_err: str | None = None
+    a000_preview_png_bytes: bytes | None = None
+    a000_preview_err: str | None = None
+    if EZDXF_AVAILABLE:
+        try:
+            plan_meta = extract_plan_drawing_meta(
+                data=data,
+                params=params,
+                pynite_3d_meta=pynite_3d_meta,
+            )
+            a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
+        except Exception as exc:
+            a000_dxf_err = f"{type(exc).__name__}: {exc}"
+        if a000_dxf_bytes is not None:
+            a000_preview_png_bytes, a000_preview_err = _cached_render_dxf_preview_png(
+                a000_dxf_bytes,
+                dpi=150,
+            )
+
     report_png_items = (
         combo_png_items
         if combo_png_items
@@ -10897,6 +11163,8 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         plotly_force_metric=plotly_force_metric,
         selected_combos=selected_combos if selected_combos else [primary_combo],
         stage_results_list=stage_results_list,
+        a000_png_bytes=a000_preview_png_bytes,
+        a000_meta=plan_meta,
     )
     rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
     with rep_btn_col:
@@ -10906,12 +11174,12 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name=report_file_name,
             mime="text/html; charset=utf-8",
             use_container_width=True,
-            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
+            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어, A-000 부지 배치 평면도·남측 입면도가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
         )
     with rep_guide_col:
         st.markdown(
             '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
-            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
+            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장 (A-000 도면 포함)'
             '</div>',
             unsafe_allow_html=True,
         )
@@ -10980,22 +11248,11 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             "- 해결 방법: `requirements.txt`에 `ezdxf>=1.3.0`을 추가하거나 `pip install ezdxf>=1.3.0`으로 설치해 주세요."
         )
     else:
-        plan_meta = extract_plan_drawing_meta(
-            data=data,
-            params=params,
-            pynite_3d_meta=pynite_3d_meta,
-        )
         a000_dxf_file_name = (
             f"{project_prefix}_A-000_plan.dxf" if project_prefix else "A-000_plan.dxf"
         )
-        a000_dxf_bytes: bytes | None = None
-        a000_dxf_err: str | None = None
-        try:
-            a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
-        except Exception as exc:
-            a000_dxf_err = f"{type(exc).__name__}: {exc}"
 
-        if a000_dxf_err is not None or a000_dxf_bytes is None:
+        if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
             st.error(f"A-000 DXF 생성 중 오류가 발생했습니다: `{a000_dxf_err}`")
         else:
             dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
@@ -11017,13 +11274,12 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 )
 
             with st.expander("A-000 도면 미리보기 (PNG · CAD 불필요)", expanded=False):
-                preview_png_bytes, preview_err = _cached_render_dxf_preview_png(a000_dxf_bytes, dpi=150)
-                if preview_png_bytes is not None:
-                    side_label_kr = "동측" if plan_meta["mgmt_side"] == "east" else "서측"
+                if a000_preview_png_bytes is not None:
+                    side_label_kr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
                     north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta["north_is_urethane"] else "표준 외피"
                     tanks_info = plan_meta["tanks"]
                     st.image(
-                        preview_png_bytes,
+                        a000_preview_png_bytes,
                         caption=(
                             f"A-000 1층 평면도 · 남측 입면도 ({plan_meta['project_name']}) | "
                             f"재배동 {plan_meta['span_m']:.1f}m×{plan_meta['frame_spans']}연동={plan_meta['span_m']*plan_meta['frame_spans']:.1f}m "
@@ -11043,7 +11299,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 else:
                     st.warning(
                         "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다.\n\n"
-                        f"- 상세 오류: `{preview_err}`"
+                        f"- 상세 오류: `{a000_preview_err}`"
                     )
 
     # ---------------------------------------------------------------------------
