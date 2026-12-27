@@ -80,6 +80,16 @@ except ImportError as exc:
     EZDXF_AVAILABLE = False
     EZDXF_IMPORT_ERROR = str(exc)
 
+ANASTRUCT_IMPORT_ERROR: str | None = None
+try:
+    from anastruct import SystemElements as AnastructSystemElements
+
+    ANASTRUCT_AVAILABLE = True
+except ImportError as exc:
+    AnastructSystemElements = None
+    ANASTRUCT_AVAILABLE = False
+    ANASTRUCT_IMPORT_ERROR = str(exc)
+
 # ---------------------------------------------------------------------------
 # PyNite / Pynite 버전 호환 임포트 처리
 # ---------------------------------------------------------------------------
@@ -7440,6 +7450,248 @@ def is_prefeed_json(data: Any) -> bool:
     return False
 
 
+ANASTRUCT_1D_LOAD_COMBOS: list[tuple[str, tuple[float, float, float, float, float, float]]] = [
+    ("LC1", (1.4, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("LC2", (1.2, 1.6, 1.6, 0.5, 0.0, 0.0)),
+    ("LC3", (1.2, 1.0, 0.0, 1.6, 0.0, 0.0)),
+    ("LC4", (1.2, 1.0, 0.0, 0.5, 1.3, 0.0)),
+    ("LC5", (0.9, 0.0, 0.0, 0.0, 1.3, 0.0)),
+    ("LC6", (1.2, 1.0, 0.0, 0.2, 0.0, 1.0)),
+    ("SLS", (1.0, 1.0, 0.0, 1.0, 0.6, 0.0)),
+]
+
+
+def _extract_anastruct_1d_support_reactions(
+    ss: Any,
+    support_node_ids: list[int],
+) -> tuple[float, float]:
+    """anastruct 1D 해석 결과에서 지점 절점의 최대 수직(Ry)·수평(Rx) 반력 절대값(kN)을 추출합니다."""
+    fy_vals: list[float] = []
+    fx_vals: list[float] = []
+
+    for nid in support_node_ids:
+        res = ss.get_node_results_system(node_id=nid)
+        if isinstance(res, dict):
+            if res.get("Fy") is not None:
+                fy_vals.append(abs(float(res["Fy"])))
+            if res.get("Fx") is not None:
+                fx_vals.append(abs(float(res["Fx"])))
+
+    if not fy_vals and not fx_vals:
+        all_nodes = ss.get_node_results_system()
+        for row in all_nodes:
+            if isinstance(row, dict):
+                if row.get("Fy") is not None:
+                    fy_vals.append(abs(float(row["Fy"])))
+                if row.get("Fx") is not None:
+                    fx_vals.append(abs(float(row["Fx"])))
+            elif isinstance(row, (tuple, list)) and len(row) >= 3:
+                if row[1] is not None:
+                    fx_vals.append(abs(float(row[1])))
+                if row[2] is not None:
+                    fy_vals.append(abs(float(row[2])))
+
+    max_ry = max(fy_vals) if fy_vals else 0.0
+    max_rx = max(fx_vals) if fx_vals else 0.0
+    return max_ry, max_rx
+
+
+def _extract_anastruct_1d_member_forces(ss: Any) -> tuple[float, float]:
+    """anastruct 1D 해석 결과에서 전체 부재의 최대 휨모멘트(kN·m)·최대 전단력(kN) 절대값을 추출합니다."""
+    el_results = ss.get_element_results()
+    max_m = 0.0
+    max_v = 0.0
+
+    for res in el_results:
+        m_max = abs(float(res.get("Mmax") or 0.0))
+        m_min = abs(float(res.get("Mmin") or 0.0))
+        q_max = abs(float(res.get("Qmax") or 0.0))
+        q_min = abs(float(res.get("Qmin") or 0.0))
+        max_m = max(max_m, m_max, m_min)
+        max_v = max(max_v, q_max, q_min)
+
+    return max_m, max_v
+
+
+def solve_1d_anastruct_combos(
+    nodes: list[dict[str, Any]],
+    elements: list[dict[str, Any]],
+    supports: list[dict[str, Any]],
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """
+    `app_1d_backup.py`의 `solve_combo_anastruct()`와 동일한 방식으로
+    2D 대표 골조(`nodes`, `elements`, `supports`, `params`)에 대해 `anastruct` 1D 해석을 수행하고
+    `LC1 ~ LC6`, `SLS` 조합의 기준 결과(`maxRyDown_kN`, `maxRx_kN`, `maxM_kNm`, `maxV_kN`)를 반환합니다.
+    """
+    if AnastructSystemElements is None:
+        raise RuntimeError(
+            f"anastruct 패키지를 불러올 수 없습니다: {ANASTRUCT_IMPORT_ERROR or 'not installed'}"
+        )
+
+    p = params if isinstance(params, dict) else {}
+    geom = p.get("geometry") if isinstance(p.get("geometry"), dict) else {}
+    mat = p.get("material") if isinstance(p.get("material"), dict) else {}
+    loads_sub = p.get("loads_kpa") if isinstance(p.get("loads_kpa"), dict) else {}
+    seismic_sub = p.get("seismic") if isinstance(p.get("seismic"), dict) else {}
+
+    span_w = float(p.get("span_m", geom.get("span_m", 8.0)))
+    bay_s = float(p.get("section_bay_m", geom.get("section_bay_m", 4.5)))
+    roof_h = float(p.get("roof_h_m", geom.get("roof_h_m", 1.0)))
+    eave_h_opt = p.get("eave_h_m", geom.get("eave_h_m"))
+    e_kpa = float(p.get("E_mpa", mat.get("E_mpa", 205000.0))) * 1000.0  # MPa -> kN/m^2
+
+    roof_slope_len = math.hypot(span_w / 2.0, roof_h)
+    if roof_slope_len <= 1e-9:
+        raise ValueError("지붕 경사 길이가 0입니다. `span_m`과 `roof_h_m` 값을 확인해 주세요.")
+    cos_alpha = (span_w / 2.0) / roof_slope_len
+    sin_alpha = roof_h / roof_slope_len
+
+    dl = float(p.get("DL", loads_sub.get("DL", 0.0)))
+    lc = float(p.get("LL_crop", loads_sub.get("LL_crop", 0.0)))
+    lm = float(p.get("LL_maint", loads_sub.get("LL_maint", 0.0)))
+    snow = float(p.get("Snow", loads_sub.get("Snow", 0.0)))
+    qz = float(p.get("Wind_qz", loads_sub.get("Wind_qz", 0.0)))
+    cs_val = float(
+        p.get(
+            "seismic_cs",
+            loads_sub.get("seismic_cs", seismic_sub.get("cs", 0.08)),
+        )
+    )
+
+    node_map = {n["id"]: (float(n["x_m"]), float(n["y_m"])) for n in nodes}
+    results_by_combo: list[dict[str, Any]] = []
+
+    for cid, (f_d, f_lc, f_lm, f_s, f_w, f_e) in ANASTRUCT_1D_LOAD_COMBOS:
+        grav_kpa = f_d * dl + f_lc * lc + f_lm * lm + f_s * snow
+
+        ss = AnastructSystemElements()
+        elem_id_map: dict[int, int] = {}
+
+        for idx, el in enumerate(elements):
+            p1 = node_map[el["i"]]
+            p2 = node_map[el["j"]]
+            ea = e_kpa * float(el["A_m2"])
+            ei = e_kpa * float(el["I_m4"])
+            eid = ss.add_element(location=[p1, p2], EA=ea, EI=ei)
+            elem_id_map[idx] = eid
+
+        support_node_ids: list[int] = []
+        for sup in supports:
+            px, py = node_map[sup["node"]]
+            nid = ss.find_node_id(vertex=[px, py])
+            if nid is None:
+                raise ValueError(
+                    f"지점 절점({sup['node']}) 좌표를 anastruct 모델에서 찾을 수 없습니다."
+                )
+            support_node_ids.append(nid)
+            if sup.get("rz"):
+                ss.add_support_fixed(node_id=nid)
+            elif sup.get("rx", True) and sup.get("ry", True):
+                ss.add_support_hinged(node_id=nid)
+            elif sup.get("ry"):
+                ss.add_support_roll(node_id=nid, direction=2)
+            else:
+                ss.add_support_hinged(node_id=nid)
+
+        for idx, el in enumerate(elements):
+            eid = elem_id_map[idx]
+            role = el.get("role", "")
+            qx, qy = 0.0, 0.0
+
+            if role == "col_windward":
+                qx = f_w * qz * 0.8 * bay_s
+            elif role == "col_leeward":
+                qx = f_w * qz * 0.5 * bay_s
+            elif role == "col_interior":
+                qx, qy = 0.0, 0.0
+            elif role in ("rafter_left", "rafter_right"):
+                qy = -grav_kpa * bay_s * cos_alpha
+                if f_w != 0.0:
+                    cp = 0.65 if role == "rafter_left" else 0.45
+                    p_norm = f_w * qz * cp * bay_s
+                    if role == "rafter_left":
+                        qx += -p_norm * sin_alpha
+                        qy += +p_norm * cos_alpha
+                    else:
+                        qx += +p_norm * sin_alpha
+                        qy += +p_norm * cos_alpha
+
+            if abs(qx) > 1e-6:
+                ss.q_load(q=qx, element_id=eid, direction="x")
+            if abs(qy) > 1e-6:
+                ss.q_load(q=qy, element_id=eid, direction="y")
+
+        # 등가정적 수평 지진하중 (LC6: E = Cs * (DL + 0.25*Lc)) 처마 기둥 상단 절점 재하
+        if abs(f_e) > 1e-9 and cs_val > 0.0:
+            w_eff_kpa = dl + 0.25 * lc
+            if w_eff_kpa > 0.0:
+                if eave_h_opt is not None:
+                    eave_h = float(eave_h_opt)
+                else:
+                    col_top_ys = [
+                        max(node_map[el["i"]][1], node_map[el["j"]][1])
+                        for el in elements
+                        if str(el.get("role", "")).startswith("col_")
+                    ]
+                    if col_top_ys:
+                        eave_h = max(col_top_ys)
+                    else:
+                        ys = sorted({pt[1] for pt in node_map.values() if pt[1] > 1e-6})
+                        eave_h = ys[0] if ys else 4.0
+
+                eave_entries: dict[Any, tuple[float, float, str]] = {}
+                for el in elements:
+                    role = str(el.get("role", ""))
+                    if role.startswith("col_"):
+                        ni_id, nj_id = el["i"], el["j"]
+                        pi, pj = node_map[ni_id], node_map[nj_id]
+                        top_id, top_pt = (nj_id, pj) if pj[1] >= pi[1] else (ni_id, pi)
+                        if abs(top_pt[1] - eave_h) <= 1e-2:
+                            eave_entries[top_id] = (top_pt[0], top_pt[1], role)
+
+                if not eave_entries:
+                    for n in nodes:
+                        px, py = float(n["x_m"]), float(n["y_m"])
+                        if abs(py - eave_h) <= 1e-2:
+                            eave_entries[n["id"]] = (px, py, "")
+
+                if eave_entries:
+                    xs = [pt[0] for pt in eave_entries.values()]
+                    min_x, max_x = min(xs), max(xs)
+                    applied_nids: set[int] = set()
+                    for px, py, role in eave_entries.values():
+                        nid = ss.find_node_id(vertex=[px, py])
+                        if nid is None or nid in applied_nids:
+                            continue
+                        applied_nids.add(nid)
+                        is_outer = (
+                            role in ("col_windward", "col_leeward")
+                            or abs(px - min_x) <= 1e-3
+                            or abs(px - max_x) <= 1e-3
+                        )
+                        trib_w = 0.5 * span_w if is_outer else span_w
+                        fx_seis = f_e * cs_val * w_eff_kpa * bay_s * trib_w
+                        if abs(fx_seis) > 1e-6:
+                            ss.point_load(node_id=nid, Fx=fx_seis)
+
+        ss.solve()
+        max_ry, max_rx = _extract_anastruct_1d_support_reactions(ss, support_node_ids)
+        max_m, max_v = _extract_anastruct_1d_member_forces(ss)
+
+        results_by_combo.append(
+            {
+                "id": cid,
+                "maxRyDown_kN": round(max_ry, 4),
+                "maxRx_kN": round(max_rx, 4),
+                "maxM_kNm": round(max_m, 4),
+                "maxV_kN": round(max_v, 4),
+            }
+        )
+
+    return results_by_combo
+
+
 def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[str, Any]:
     """
     Pre-FEED 계산기(`greenhouse_prefeed_calculator91.html`) 내보내기 JSON을
@@ -7629,6 +7881,52 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
         _a000_lookup([proj_meta, inputs, raw], ("site_name", "project_name")) or "Pre-FEED 온실 프로젝트"
     ).strip()
 
+    existing_results = raw.get("results_by_combo")
+    results_by_combo: list[dict[str, Any]] = (
+        existing_results
+        if isinstance(existing_results, list) and len(existing_results) > 0
+        else []
+    )
+    prefeed_1d_auto_solved = False
+    prefeed_1d_error: str | None = None
+    if not results_by_combo:
+        params_1d = {
+            "span_m": round(span_m, 4),
+            "section_bay_m": round(bay_m, 4),
+            "eave_h_m": round(eave_h_m, 4),
+            "roof_h_m": round(roof_h_m, 4),
+            "E_mpa": 205000.0,
+            "DL": round(dl_kpa, 4),
+            "LL_crop": round(ll_crop_kpa, 4),
+            "LL_maint": round(ll_maint_kpa, 4),
+            "Snow": round(snow_kpa, 4),
+            "Wind_qz": round(wind_qz_kpa, 4),
+            "seismic_cs": round(seismic_cs, 4),
+        }
+        try:
+            results_by_combo = solve_1d_anastruct_combos(nodes, elements, supports, params_1d)
+            prefeed_1d_auto_solved = len(results_by_combo) > 0
+        except Exception as exc:
+            prefeed_1d_error = str(exc)
+            results_by_combo = []
+
+    governing_uls_id = "LC2"
+    uls_rows_1d = [
+        r
+        for r in results_by_combo
+        if isinstance(r, dict)
+        and str(r.get("id", "")) in ("LC1", "LC2", "LC3", "LC4", "LC5", "LC6")
+    ]
+    if uls_rows_1d:
+        top_uls = max(
+            uls_rows_1d,
+            key=lambda r: (
+                float(r.get("maxM_kNm") or 0.0),
+                float(r.get("maxRyDown_kN") or 0.0),
+            ),
+        )
+        governing_uls_id = str(top_uls.get("id") or "LC2")
+
     converted: dict[str, Any] = {
         "python_solver_schema": "anastruct_pynite_v1",
         "engine_version": str(proj_meta.get("engine_version") or "prefeed-v91"),
@@ -7691,9 +7989,11 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
         "nodes": nodes,
         "elements": elements,
         "supports": supports,
-        "governing": {"uls_combo_id": "LC2"},
-        "results_by_combo": [],
+        "governing": {"uls_combo_id": governing_uls_id},
+        "results_by_combo": results_by_combo,
         "_prefeed_converted": True,
+        "_prefeed_1d_auto_solved": prefeed_1d_auto_solved,
+        "_prefeed_1d_error": prefeed_1d_error,
         "_prefeed_summary": {
             "site_name": site_name,
             "w_site_m": round(w_site_m, 2),
@@ -7704,6 +8004,8 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
             "mgmt_side": mgmt_side,
             "mgmt_width_m": round(mgmt_width_m, 2),
             "corridor_w_m": round(corridor_w_m, 2),
+            "combos_1d_count": len(results_by_combo),
+            "governing_uls_1d": governing_uls_id,
         },
     }
     return converted
@@ -9007,7 +9309,16 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
             st.stop()
         if is_prefeed_json(data):
-            data = convert_prefeed_json_to_struct_json(data)
+            cache_hash = hashlib.sha256(raw_bytes).hexdigest()
+            if (
+                st.session_state.get("_prefeed_converted_hash_3d") == cache_hash
+                and isinstance(st.session_state.get("_prefeed_converted_data_3d"), dict)
+            ):
+                data = st.session_state["_prefeed_converted_data_3d"]
+            else:
+                data = convert_prefeed_json_to_struct_json(data)
+                st.session_state["_prefeed_converted_hash_3d"] = cache_hash
+                st.session_state["_prefeed_converted_data_3d"] = data
             prefeed_auto_converted = True
     else:
         raw_bytes = sample_json_bytes
@@ -9025,13 +9336,23 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     if prefeed_auto_converted:
         pf_info = data.get("_prefeed_summary") if isinstance(data.get("_prefeed_summary"), dict) else {}
         pf_side_kr = "동측" if pf_info.get("mgmt_side") == "east" else "서측"
+        pf_1d_count = int(pf_info.get("combos_1d_count", len(data.get("results_by_combo", []))))
+        pf_1d_note = (
+            f" · **1D anastruct 기준값({pf_1d_count}개 조합: LC1~LC6, SLS) 자동 산출 완료**"
+            if data.get("_prefeed_1d_auto_solved") and pf_1d_count > 0
+            else ""
+        )
         st.info(
             f"**Pre-FEED 계산기 JSON 자동 변환 완료** — "
             f"전체 부지 **{pf_info.get('w_site_m', 0):.1f}m × {pf_info.get('l_site_m', 0):.1f}m** "
             f"({pf_info.get('site_spans', 2)}연동 × {pf_info.get('span_m', 8.0):.1f}m · "
             f"관리동 {pf_side_kr} {pf_info.get('mgmt_width_m', 32.0):.1f}m · 복도 {pf_info.get('corridor_w_m', 4.0):.1f}m) "
-            f"메타데이터를 보존하고, 3D FEA 대표 **{pf_info.get('frame_spans_fea', 2)}연동** 골조 및 **A-000 전체 부지 도면** 생성을 활성화했습니다."
+            f"메타데이터를 보존하고, 3D FEA 대표 **{pf_info.get('frame_spans_fea', 2)}연동** 골조 및 **A-000 전체 부지 도면** 생성을 활성화했습니다{pf_1d_note}."
         )
+        if data.get("_prefeed_1d_error"):
+            st.warning(
+                f"Pre-FEED 1D 기준값(`anastruct`) 자동 산출에 실패하여 1D 비교 컬럼이 비어 있을 수 있습니다: {data['_prefeed_1d_error']}"
+            )
 
     params = extract_model_parameters(data)
     file_hash = hashlib.sha256(raw_bytes).hexdigest()

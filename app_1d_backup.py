@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import traceback
 from typing import Any
 
@@ -214,6 +215,346 @@ def inject_preview_theme() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+def _pf_to_float(val: Any, default: float, min_val: float | None = None) -> float:
+    """숫자 또는 문자열에서 유한한 실수를 안전하게 추출합니다."""
+    if val is None or isinstance(val, bool):
+        num = default
+    else:
+        try:
+            num = float(val)
+            if not math.isfinite(num):
+                num = default
+        except (TypeError, ValueError):
+            m = re.search(r"[-+]?\d+(?:\.\d+)?", str(val))
+            num = float(m.group(0)) if m else default
+    if min_val is not None and num < min_val:
+        num = min_val
+    return num
+
+
+def _pf_to_int(val: Any, default: int, min_val: int = 1) -> int:
+    """숫자 또는 문자열에서 정수를 안전하게 추출합니다."""
+    f = _pf_to_float(val, float(default), min_val=float(min_val))
+    return max(min_val, int(round(f)))
+
+
+def _pf_lookup(containers: list[Any], keys: tuple[str, ...]) -> Any:
+    """여러 dict 컨테이너에서 첫 번째 유효 키 값을 반환합니다."""
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for key in keys:
+            if key in container and container[key] is not None and container[key] != "":
+                return container[key]
+    return None
+
+
+def parse_section_spec(
+    spec_raw: Any,
+    default_spec: str = "SHS 100x100x3.2t",
+) -> tuple[float, float, str]:
+    """
+    부재 규격 문자열(예: 'SHS 100x100x3.2t', 'RHS 100x50x3.2t', 'CHS 60.5x2.3t')에서
+    등가 단면적 A(m²), 단면2차모멘트 I(m⁴), 표시 라벨을 계산합니다.
+    """
+    def _shs_props(b_mm: float, h_mm: float, t_mm: float) -> tuple[float, float]:
+        bi = max(b_mm - 2.0 * t_mm, 0.0)
+        hi = max(h_mm - 2.0 * t_mm, 0.0)
+        a_m2 = max((b_mm * h_mm - bi * hi) * 1e-6, 0.25e-4)
+        i_m4 = max(((b_mm * (h_mm**3) - bi * (hi**3)) / 12.0) * 1e-12, 1.0e-8)
+        return a_m2, i_m4
+
+    def _chs_props(d_mm: float, t_mm: float) -> tuple[float, float]:
+        di = max(d_mm - 2.0 * t_mm, 0.0)
+        a_m2 = max((math.pi / 4.0) * (d_mm**2 - di**2) * 1e-6, 0.25e-4)
+        i_m4 = max((math.pi / 64.0) * (d_mm**4 - di**4) * 1e-12, 1.0e-8)
+        return a_m2, i_m4
+
+    def _parse_spec_dims(text: str) -> tuple[float, float] | None:
+        upper_s = text.upper()
+        if any(tok in upper_s for tok in ("AL-PROFILE", "AL_PROFILE", "AL PROFILE")):
+            return None
+        nums_s = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+        if len(nums_s) >= 3:
+            h_mm, b_mm, t_mm = nums_s[0], nums_s[1], nums_s[2]
+            if h_mm > 0 and b_mm > 0 and t_mm > 0:
+                return _shs_props(b_mm, h_mm, t_mm)
+        elif len(nums_s) == 2:
+            d_or_b, t_mm = nums_s[0], nums_s[1]
+            if d_or_b > 0 and t_mm > 0:
+                if any(tok in upper_s for tok in ("SHS", "RHS", "BOX", "□")):
+                    return _shs_props(d_or_b, d_or_b, t_mm)
+                return _chs_props(d_or_b, t_mm)
+        return None
+
+    def_props = _parse_spec_dims(default_spec)
+    def_a, def_i = def_props if def_props is not None else _shs_props(100.0, 100.0, 3.2)
+
+    if isinstance(spec_raw, dict):
+        label = str(spec_raw.get("spec") or spec_raw.get("name") or default_spec).strip() or default_spec
+        if spec_raw.get("A_m2") is not None:
+            try:
+                a_v = float(spec_raw["A_m2"])
+                i_v = float(spec_raw.get("I_m4") or def_i)
+                if math.isfinite(a_v) and a_v > 0:
+                    return max(a_v, 0.25e-4), max(i_v, 1.0e-8), label
+            except (TypeError, ValueError):
+                pass
+        spec_raw = label
+
+    spec_text = str(spec_raw or "").strip()
+    if not spec_text:
+        return def_a, def_i, default_spec
+
+    parsed = _parse_spec_dims(spec_text)
+    if parsed is not None:
+        return parsed[0], parsed[1], spec_text
+    return def_a, def_i, spec_text
+
+
+def is_prefeed_json(data: Any) -> bool:
+    """
+    업로드된 JSON이 `anastruct_pynite_v1` 구조해석 스키마(`nodes`, `elements`, `supports`)가
+    아닌 Pre-FEED 계산기(V91 등) 내보내기 JSON인지 자동 판별합니다.
+    """
+    if not isinstance(data, dict):
+        return False
+    has_struct_core = (
+        all(
+            isinstance(data.get(k), list) and len(data[k]) > 0
+            for k in ("nodes", "elements", "supports")
+        )
+        and isinstance(data.get("geometry"), dict)
+        and isinstance(data.get("loads_kpa"), dict)
+    )
+    if has_struct_core:
+        return False
+
+    inputs_obj = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    outputs_obj = data.get("outputs") if isinstance(data.get("outputs"), dict) else {}
+    modules_obj = outputs_obj.get("modules") if isinstance(outputs_obj.get("modules"), dict) else {}
+
+    if isinstance(data.get("inputs"), dict) and any(
+        k in inputs_obj
+        for k in ("arch_span_m", "W_site", "L_site", "arch_eave_h_m", "arch_section_m", "site_name")
+    ):
+        return True
+    if "module_1_structure" in modules_obj or "module_5_energy_buffer" in modules_obj:
+        return True
+    if any(k in data for k in ("arch_span_m", "W_site", "L_site")):
+        return True
+    return False
+
+
+def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Pre-FEED 계산기(`greenhouse_prefeed_calculator91.html`) 내보내기 JSON을
+    `anastruct_pynite_v1` 호환 1D 구조해석 JSON(`nodes`, `elements`, `supports`,
+    `geometry`, `material`, `loads_kpa`)으로 자동 변환합니다.
+    """
+    raw = prefeed_data if isinstance(prefeed_data, dict) else {}
+    inputs = raw.get("inputs") if isinstance(raw.get("inputs"), dict) else {}
+    outputs = raw.get("outputs") if isinstance(raw.get("outputs"), dict) else {}
+    modules = outputs.get("modules") if isinstance(outputs.get("modules"), dict) else {}
+    m1 = modules.get("module_1_structure") if isinstance(modules.get("module_1_structure"), dict) else {}
+    m6 = modules.get("module_6_semi_closed") if isinstance(modules.get("module_6_semi_closed"), dict) else {}
+    proj_meta = raw.get("project_meta") if isinstance(raw.get("project_meta"), dict) else {}
+    struct_sub = raw.get("struct_analysis") if isinstance(raw.get("struct_analysis"), dict) else {}
+    env = (
+        raw.get("envelope")
+        if isinstance(raw.get("envelope"), dict)
+        else (struct_sub.get("envelope") if isinstance(struct_sub.get("envelope"), dict) else {})
+    )
+
+    # 기본 구조 제원 추출
+    span_m = _pf_to_float(_pf_lookup([inputs, m6, raw], ("arch_span_m", "span_m")), default=8.0, min_val=2.0)
+    bay_m = _pf_to_float(_pf_lookup([inputs, raw], ("arch_section_m", "section_bay_m", "bay_m")), default=4.5, min_val=1.5)
+    eave_h_m = _pf_to_float(_pf_lookup([inputs, m6, raw], ("arch_eave_h_m", "eave_h_m")), default=6.0, min_val=2.0)
+    roof_h_m = _pf_to_float(_pf_lookup([inputs, raw], ("arch_roof_h_m", "roof_h_m")), default=1.0, min_val=0.3)
+    truss_h_m = _pf_to_float(_pf_lookup([inputs, m1, raw], ("arch_truss_height_m", "truss_height_m")), default=0.5, min_val=0.0)
+
+    # 전체 부지 치수 및 대표 2D 골조 연동 수
+    w_site_m = _pf_to_float(_pf_lookup([inputs, m6, raw], ("W_site", "w_site")), default=span_m * 2.0, min_val=span_m)
+    l_site_m = _pf_to_float(_pf_lookup([inputs, m6, raw], ("L_site", "l_site", "length_m")), default=bay_m * 3.0, min_val=bay_m)
+    site_span_count = _pf_to_int(
+        _pf_lookup([m1, inputs, raw], ("arch_span_count", "total_spans", "site_spans")),
+        default=max(1, int(round(w_site_m / max(span_m, 1e-6)))),
+        min_val=1,
+    )
+    site_section_count = _pf_to_int(
+        _pf_lookup([m1, inputs, raw], ("arch_section_count", "total_sections")),
+        default=max(1, int(round(l_site_m / max(bay_m, 1e-6)))),
+        min_val=1,
+    )
+    frame_spans = 2 if site_span_count >= 2 else 1
+
+    # 부재 단면 규격 추출 및 등가 A, I 계산
+    col_spec = str(_pf_lookup([inputs, m1, raw], ("arch_col_spec",)) or "SHS 100x100x3.2t")
+    truss_spec = str(_pf_lookup([inputs, m1, raw], ("arch_truss_spec",)) or "SHS 100x100x4.0t")
+    truss_web_spec = str(_pf_lookup([inputs, m1, raw], ("arch_truss_web_spec",)) or "SHS 25x25x2.3t")
+    tie_beam_spec = str(_pf_lookup([raw, inputs, m1], ("arch_tie_beam_spec",)) or "SHS 60x60x2.3t")
+    purlin_spec = str(_pf_lookup([raw, inputs, m1], ("arch_purlin_spec",)) or "SHS 50x50x2.3t")
+    side_girt_spec = str(_pf_lookup([raw, inputs, m1], ("arch_side_girt_spec",)) or "SHS 50x50x2.3t")
+
+    col_a, col_i, col_label = parse_section_spec(col_spec, default_spec="SHS 100x100x3.2t")
+    raf_a, raf_i, raf_label = parse_section_spec(truss_spec, default_spec="SHS 100x100x4.0t")
+
+    # 하중 (kPa) 추출
+    dl_kpa = _pf_to_float(
+        _pf_lookup([m1, inputs, raw], ("q_dead_total_kpa", "ref_dl_struct_kpa", "DL")),
+        default=0.45,
+        min_val=0.05,
+    )
+    ll_crop_kpa = _pf_to_float(
+        _pf_lookup([m1, inputs, raw], ("ref_ll_crop_kpa", "ref_ll_crop_auto_kpa", "LL_crop")),
+        default=0.15,
+        min_val=0.0,
+    )
+    ll_maint_kpa = _pf_to_float(
+        _pf_lookup([inputs, m1, raw], ("ref_ll_maint_kpa", "LL_maint")),
+        default=0.20,
+        min_val=0.0,
+    )
+    snow_kpa = _pf_to_float(
+        _pf_lookup([m1, inputs, raw], ("geo_snow_eff_kpa", "geo_snow_load_kpa", "Snow")),
+        default=0.50,
+        min_val=0.0,
+    )
+    wind_v_ms = _pf_to_float(_pf_lookup([inputs, raw], ("geo_wind_speed_ms",)), default=30.0, min_val=5.0)
+    fallback_qz = round(0.5 * 1.25 * (wind_v_ms**2) / 1000.0, 4)
+    wind_qz_kpa = _pf_to_float(
+        _pf_lookup([m1, inputs, raw], ("geo_wind_press_kpa", "q_env_kpa", "ref_q_env_kpa", "Wind_qz")),
+        default=fallback_qz,
+        min_val=0.05,
+    )
+    seismic_cs = _pf_to_float(_pf_lookup([inputs, m1, raw], ("seismic_cs",)), default=DEFAULT_SEISMIC_CS, min_val=0.0)
+
+    # 2D 대표 골조 절점 / 부재 / 고정 지점 생성
+    nodes: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        nodes.append({"id": i, "x_m": round(i * span_m, 4), "y_m": 0.0})
+    for i in range(frame_spans + 1):
+        nodes.append({"id": frame_spans + 1 + i, "x_m": round(i * span_m, 4), "y_m": round(eave_h_m, 4)})
+    for i in range(frame_spans):
+        nodes.append(
+            {
+                "id": (frame_spans + 1) * 2 + i,
+                "x_m": round(i * span_m + span_m * 0.5, 4),
+                "y_m": round(eave_h_m + roof_h_m, 4),
+            }
+        )
+
+    elements: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        role = "col_windward" if i == 0 else ("col_leeward" if i == frame_spans else "col_interior")
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": i,
+                "j": frame_spans + 1 + i,
+                "A_m2": col_a,
+                "I_m4": col_i,
+                "role": role,
+                "spec": col_label,
+            }
+        )
+    for i in range(frame_spans):
+        left_eave = frame_spans + 1 + i
+        right_eave = frame_spans + 1 + i + 1
+        ridge = (frame_spans + 1) * 2 + i
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": left_eave,
+                "j": ridge,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_left",
+                "spec": raf_label,
+            }
+        )
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": ridge,
+                "j": right_eave,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_right",
+                "spec": raf_label,
+            }
+        )
+
+    supports = [{"node": i, "rx": True, "ry": True, "rz": True} for i in range(frame_spans + 1)]
+    site_name = str(
+        _pf_lookup([proj_meta, inputs, raw], ("site_name", "project_name")) or "Pre-FEED 온실 프로젝트"
+    ).strip()
+
+    existing_results = raw.get("results_by_combo")
+    results_by_combo = existing_results if isinstance(existing_results, list) else []
+
+    return {
+        "python_solver_schema": "anastruct_pynite_v1",
+        "engine_version": str(proj_meta.get("engine_version") or "prefeed-v91"),
+        "project_name": site_name,
+        "project_meta": proj_meta,
+        "envelope": env,
+        "inputs": inputs,
+        "outputs": outputs,
+        "geometry": {
+            "span_m": round(span_m, 4),
+            "frame_spans": int(frame_spans),
+            "site_spans": int(site_span_count),
+            "site_sections": int(site_section_count),
+            "W_site": round(w_site_m, 3),
+            "L_site": round(l_site_m, 3),
+            "eave_h_m": round(eave_h_m, 4),
+            "roof_h_m": round(roof_h_m, 4),
+            "truss_height_m": round(truss_h_m, 4),
+            "section_bay_m": round(bay_m, 4),
+            "base_support": "fixed",
+            "arch_truss_web_spec": truss_web_spec,
+            "arch_tie_beam_spec": tie_beam_spec,
+            "arch_purlin_spec": purlin_spec,
+            "arch_side_girt_spec": side_girt_spec,
+        },
+        "sections": {
+            "column": {"spec": col_label, "A_m2": col_a, "I_m4": col_i},
+            "rafter": {"spec": raf_label, "A_m2": raf_a, "I_m4": raf_i},
+            "arch_truss_web_spec": truss_web_spec,
+            "arch_tie_beam_spec": tie_beam_spec,
+            "arch_purlin_spec": purlin_spec,
+            "arch_side_girt_spec": side_girt_spec,
+        },
+        "material": {"E_mpa": 205000.0, "Fy_mpa": 275.0},
+        "loads_kpa": {
+            "DL": round(dl_kpa, 4),
+            "LL_crop": round(ll_crop_kpa, 4),
+            "LL_maint": round(ll_maint_kpa, 4),
+            "Snow": round(snow_kpa, 4),
+            "Wind_qz": round(wind_qz_kpa, 4),
+            "seismic_cs": round(seismic_cs, 4),
+        },
+        "seismic": {"cs": round(seismic_cs, 4)},
+        "nodes": nodes,
+        "elements": elements,
+        "supports": supports,
+        "governing": {"uls_combo_id": "LC2"},
+        "results_by_combo": results_by_combo,
+        "_prefeed_converted": True,
+        "_prefeed_summary": {
+            "site_name": site_name,
+            "w_site_m": round(w_site_m, 2),
+            "l_site_m": round(l_site_m, 2),
+            "site_spans": int(site_span_count),
+            "span_m": round(span_m, 2),
+            "frame_spans_fea": int(frame_spans),
+            "col_spec": col_label,
+            "rafter_spec": raf_label,
+        },
+    }
 
 
 def validate_struct_json(data: Any) -> list[str]:
@@ -1157,7 +1498,7 @@ def run_anastruct_1d_app(embedded: bool = False) -> None:
         uploaded_file = None
         if st.session_state["show_uploader"] or not st.session_state["use_sample"]:
             uploaded_file = st.file_uploader(
-                "struct_analysis JSON 파일 선택 (greenhouse_feed_app7.html 내보내기 파일)",
+                "JSON 파일 선택 (struct_analysis 또는 Pre-FEED 계산기 V91 내보내기 파일)",
                 type=["json"],
                 key="struct_json_uploader",
             )
@@ -1175,6 +1516,7 @@ def run_anastruct_1d_app(embedded: bool = False) -> None:
             st.session_state["last_upload_hash"] = None
             st.session_state["use_sample"] = True
 
+    prefeed_auto_converted = False
     if not st.session_state["use_sample"] and uploaded_file is not None and uploaded_bytes is not None:
         raw_bytes = uploaded_bytes
         source_label = uploaded_file.name
@@ -1183,6 +1525,9 @@ def run_anastruct_1d_app(embedded: bool = False) -> None:
         except Exception as exc:
             st.error(f"JSON 파일을 파싱하는 중 오류가 발생했습니다: {exc}")
             st.stop()
+        if is_prefeed_json(data):
+            data = convert_prefeed_json_to_struct_json(data)
+            prefeed_auto_converted = True
     else:
         raw_bytes = sample_json_bytes
         source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
@@ -1191,10 +1536,20 @@ def run_anastruct_1d_app(embedded: bool = False) -> None:
     validation_errors = validate_struct_json(data)
     if validation_errors:
         st.error(
-            "지원하지 않는 JSON 구조입니다. `struct_analysis` 전용 내보내기 파일인지 확인해 주세요.\n\n"
+            "지원하지 않는 JSON 구조입니다. `struct_analysis` JSON 또는 Pre-FEED 계산기(V91) 내보내기 파일인지 확인해 주세요.\n\n"
             + "\n".join(f"- {msg}" for msg in validation_errors)
         )
         st.stop()
+
+    if prefeed_auto_converted:
+        pf_info = data.get("_prefeed_summary") if isinstance(data.get("_prefeed_summary"), dict) else {}
+        st.info(
+            f"**Pre-FEED 계산기 JSON 자동 변환 완료** — "
+            f"전체 부지 **{pf_info.get('w_site_m', 0):.1f}m × {pf_info.get('l_site_m', 0):.1f}m** "
+            f"({pf_info.get('site_spans', 2)}연동 × {pf_info.get('span_m', 8.0):.1f}m · "
+            f"기둥 `{pf_info.get('col_spec', '-')}` · 지붕 `{pf_info.get('rafter_spec', '-')}`)에서 "
+            f"1D 대표 **{pf_info.get('frame_spans_fea', 2)}연동** 골조를 자동 생성해 `anastruct` 1D 해석을 실행합니다."
+        )
 
     # 상단 워크벤치 카드 내부 제목 + 모델 메타 정보 업데이트
     header_placeholder.markdown(
@@ -1292,6 +1647,16 @@ def run_anastruct_1d_app(embedded: bool = False) -> None:
 
     # 선택 하중 조합 상태 동기화 (새 모델 로드 시 지배 ULS 조합으로 초기화)
     governing_uls = data.get("governing", {}).get("uls_combo_id", "LC3")
+    if prefeed_auto_converted and combo_stats:
+        uls_cids = [c for c in ("LC1", "LC2", "LC3", "LC4", "LC5", "LC6") if c in combo_stats]
+        if uls_cids:
+            governing_uls = max(
+                uls_cids,
+                key=lambda c: (
+                    float(combo_stats[c].get("py_m", 0.0)),
+                    float(combo_stats[c].get("py_ry", 0.0)),
+                ),
+            )
     combo_ids = [c[0] for c in LOAD_COMBOS]
     default_cid = governing_uls if governing_uls in combo_ids else "LC3"
 
