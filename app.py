@@ -335,6 +335,9 @@ def validate_struct_json(data: Any) -> list[str]:
 
 
 DEFAULT_TRUSS_WEB_SPEC = "SHS 25x25x2.3t"
+DEFAULT_TIE_BEAM_SPEC = "SHS 60x60x2.3t"
+DEFAULT_PURLIN_SPEC = "SHS 50x50x2.3t"
+DEFAULT_SIDE_GIRT_SPEC = "RHS 60x30x2.3t"
 
 
 def parse_truss_web_section(
@@ -342,11 +345,11 @@ def parse_truss_web_section(
     default_spec: str = DEFAULT_TRUSS_WEB_SPEC,
 ) -> tuple[float, float, str]:
     """
-    입력 JSON의 `arch_truss_web_spec`(예: 'SHS 25x25x2.3t', 'RHS 30x20x2.0t', 'CHS 25.4x2.0t')
-    에서 등가 단면적 A(m²), 단면2차모멘트 I(m⁴), 표시 라벨을 계산합니다.
-    파싱 불가 또는 누락 시 기본값 SHS 25x25x2.3t (A ≈ 2.09 cm²)를 적용합니다.
+    입력 JSON의 부재 규격 문자열(예: 'SHS 25x25x2.3t', 'SHS 60x60x2.3t',
+    'RHS 60x30x2.3t', 'CHS 25.4x2.0t', 'AL-Profile')에서
+    등가 단면적 A(m²), 단면2차모멘트 I(m⁴), 표시 라벨을 계산합니다.
+    파싱 불가·누락 또는 'AL-Profile' 지정 시 default_spec 기준 등가 단면 fallback을 적용합니다.
     """
-    # 기본 SHS 25x25x2.3t 계산값
     def _shs_props(b_mm: float, h_mm: float, t_mm: float) -> tuple[float, float]:
         bi = max(b_mm - 2.0 * t_mm, 0.0)
         hi = max(h_mm - 2.0 * t_mm, 0.0)
@@ -360,7 +363,25 @@ def parse_truss_web_section(
         i_m4 = max((math.pi / 64.0) * (d_mm**4 - di**4) * 1e-12, 1.0e-8)
         return a_m2, i_m4
 
-    def_a, def_i = _shs_props(25.0, 25.0, 2.3)
+    def _parse_spec_dims(text: str) -> tuple[float, float] | None:
+        upper_s = text.upper()
+        if any(tok in upper_s for tok in ("AL-PROFILE", "AL_PROFILE", "AL PROFILE")):
+            return None
+        nums_s = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+        if len(nums_s) >= 3:
+            h_mm, b_mm, t_mm = nums_s[0], nums_s[1], nums_s[2]
+            if h_mm > 0 and b_mm > 0 and t_mm > 0:
+                return _shs_props(b_mm, h_mm, t_mm)
+        elif len(nums_s) == 2:
+            d_or_b, t_mm = nums_s[0], nums_s[1]
+            if d_or_b > 0 and t_mm > 0:
+                if any(tok in upper_s for tok in ("SHS", "RHS", "BOX", "□")):
+                    return _shs_props(d_or_b, d_or_b, t_mm)
+                return _chs_props(d_or_b, t_mm)
+        return None
+
+    def_props = _parse_spec_dims(default_spec)
+    def_a, def_i = def_props if def_props is not None else _shs_props(25.0, 25.0, 2.3)
 
     if isinstance(spec_raw, dict):
         label = str(spec_raw.get("spec") or spec_raw.get("name") or default_spec).strip() or default_spec
@@ -393,22 +414,14 @@ def parse_truss_web_section(
     if not spec_str:
         return def_a, def_i, default_spec
 
-    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", spec_str)]
+    # AL-Profile 등 알루미늄 프로파일 지정 시 default_spec 등가 단면 fallback 적용
     upper = spec_str.upper()
+    if any(tok in upper for tok in ("AL-PROFILE", "AL_PROFILE", "AL PROFILE")):
+        return def_a, def_i, spec_str
 
-    if len(nums) >= 3:
-        b_mm, h_mm, t_mm = nums[0], nums[1], nums[2]
-        if b_mm > 0 and h_mm > 0 and t_mm > 0:
-            a_m2, i_m4 = _shs_props(b_mm, h_mm, t_mm)
-            return a_m2, i_m4, spec_str
-    elif len(nums) == 2:
-        d_or_b, t_mm = nums[0], nums[1]
-        if d_or_b > 0 and t_mm > 0:
-            if any(tok in upper for tok in ("SHS", "RHS", "BOX", "□")):
-                a_m2, i_m4 = _shs_props(d_or_b, d_or_b, t_mm)
-            else:
-                a_m2, i_m4 = _chs_props(d_or_b, t_mm)
-            return a_m2, i_m4, spec_str
+    parsed = _parse_spec_dims(spec_str)
+    if parsed is not None:
+        return parsed[0], parsed[1], spec_str
 
     return def_a, def_i, spec_str
 
@@ -473,20 +486,63 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
             raf_i = float(el["I_m4"])
             break
 
+    def _pick_spec(*candidates: Any) -> Any:
+        for cand_spec in candidates:
+            if cand_spec is None:
+                continue
+            if isinstance(cand_spec, dict):
+                if any(
+                    cand_spec.get(k) is not None and str(cand_spec.get(k)).strip() != ""
+                    for k in ("spec", "name", "profile", "label", "A_m2", "A_cm2")
+                ):
+                    return cand_spec
+            elif str(cand_spec).strip() != "":
+                return cand_spec
+        return None
+
     # 트러스 사재 단면 (arch_truss_web_spec 우선, 없으면 기본 SHS 25x25x2.3t)
-    raw_web_spec: Any = None
-    for cand_spec in (
+    raw_web_spec = _pick_spec(
         data.get("arch_truss_web_spec"),
         geom.get("arch_truss_web_spec"),
         sections_obj.get("arch_truss_web_spec"),
         sections_obj.get("truss_web"),
         truss_obj.get("arch_truss_web_spec"),
         truss_obj.get("web_spec"),
-    ):
-        if cand_spec is not None and str(cand_spec).strip() != "":
-            raw_web_spec = cand_spec
-            break
-    truss_web_a, truss_web_i, truss_web_spec_label = parse_truss_web_section(raw_web_spec)
+    )
+    truss_web_a, truss_web_i, truss_web_spec_label = parse_truss_web_section(
+        raw_web_spec, default_spec=DEFAULT_TRUSS_WEB_SPEC
+    )
+
+    # 장변 연결 부재 3종 단면 (최상위 키 -> geometry -> sections 순서 탐색, 미지정 시 기본값)
+    raw_tie_beam_spec = _pick_spec(
+        data.get("arch_tie_beam_spec"),
+        geom.get("arch_tie_beam_spec"),
+        sections_obj.get("arch_tie_beam_spec"),
+        sections_obj.get("tie_beam"),
+    )
+    tie_beam_a, tie_beam_i, tie_beam_spec_label = parse_truss_web_section(
+        raw_tie_beam_spec, default_spec=DEFAULT_TIE_BEAM_SPEC
+    )
+
+    raw_purlin_spec = _pick_spec(
+        data.get("arch_purlin_spec"),
+        geom.get("arch_purlin_spec"),
+        sections_obj.get("arch_purlin_spec"),
+        sections_obj.get("purlin"),
+    )
+    purlin_a, purlin_i, purlin_spec_label = parse_truss_web_section(
+        raw_purlin_spec, default_spec=DEFAULT_PURLIN_SPEC
+    )
+
+    raw_side_girt_spec = _pick_spec(
+        data.get("arch_side_girt_spec"),
+        geom.get("arch_side_girt_spec"),
+        sections_obj.get("arch_side_girt_spec"),
+        sections_obj.get("side_girt"),
+    )
+    side_girt_a, side_girt_i, side_girt_spec_label = parse_truss_web_section(
+        raw_side_girt_spec, default_spec=DEFAULT_SIDE_GIRT_SPEC
+    )
 
     seismic_meta = data.get("seismic") if isinstance(data.get("seismic"), dict) else {}
     json_seismic_cs = 0.08
@@ -523,6 +579,15 @@ def extract_model_parameters(data: dict[str, Any]) -> dict[str, Any]:
         "truss_web_A_m2": truss_web_a,
         "truss_web_I_m4": truss_web_i,
         "arch_truss_web_spec": truss_web_spec_label,
+        "tie_beam_A_m2": tie_beam_a,
+        "tie_beam_I_m4": tie_beam_i,
+        "arch_tie_beam_spec": tie_beam_spec_label,
+        "purlin_A_m2": purlin_a,
+        "purlin_I_m4": purlin_i,
+        "arch_purlin_spec": purlin_spec_label,
+        "side_girt_A_m2": side_girt_a,
+        "side_girt_I_m4": side_girt_i,
+        "arch_side_girt_spec": side_girt_spec_label,
         "DL": float(loads["DL"]),
         "LL_crop": float(loads["LL_crop"]),
         "LL_maint": float(loads["LL_maint"]),
@@ -777,6 +842,12 @@ def build_and_solve_pynite_3d(
     brace_a = max(float(bracing_area_cm2), 0.1) * 1e-4  # cm² -> m²
     web_a = max(float(params.get("truss_web_A_m2", 2.0884e-4)), 5.0e-5)
     web_i = max(float(params.get("truss_web_I_m4", 1.81e-8)), 1.0e-9)
+    tie_beam_a = max(float(params.get("tie_beam_A_m2", 5.3084e-4)), 5.0e-5)
+    tie_beam_i = max(float(params.get("tie_beam_I_m4", 29.43e-8)), 1.0e-8)
+    purlin_a = max(float(params.get("purlin_A_m2", 4.3884e-4)), 5.0e-5)
+    purlin_i = max(float(params.get("purlin_I_m4", 16.65e-8)), 1.0e-8)
+    side_girt_a = max(float(params.get("side_girt_A_m2", 3.9284e-4)), 5.0e-5)
+    side_girt_i = max(float(params.get("side_girt_I_m4", 18.01e-8)), 1.0e-8)
 
     dl = float(params["DL"])
     lc = float(params["LL_crop"])
@@ -797,9 +868,35 @@ def build_and_solve_pynite_3d(
     _pn_add_section_if_supported(
         model, "RafSec", A=raf_a, Iy=0.6 * raf_i, Iz=raf_i, J=0.8 * raf_i, sec_registry=sec_registry
     )
-    # 장변 타이빔(거터/처마보) 및 마루 퍼린
+    # 장변 하현재 연결보 (TieBeamSec)
     _pn_add_section_if_supported(
-        model, "TieSec", A=raf_a, Iy=raf_i, Iz=raf_i, J=1.2 * raf_i, sec_registry=sec_registry
+        model,
+        "TieBeamSec",
+        A=tie_beam_a,
+        Iy=tie_beam_i,
+        Iz=tie_beam_i,
+        J=1.3 * tie_beam_i,
+        sec_registry=sec_registry,
+    )
+    # 장변 처마 타이(거터) 및 마루 중도리 (PurlinSec)
+    _pn_add_section_if_supported(
+        model,
+        "PurlinSec",
+        A=purlin_a,
+        Iy=purlin_i,
+        Iz=purlin_i,
+        J=1.2 * purlin_i,
+        sec_registry=sec_registry,
+    )
+    # 장변 측벽 가로바 (SideGirtSec: 직사각관 기준 약축 Iy=0.45*I, 강축 Iz=I)
+    _pn_add_section_if_supported(
+        model,
+        "SideGirtSec",
+        A=side_girt_a,
+        Iy=0.45 * side_girt_i,
+        Iz=side_girt_i,
+        J=0.8 * side_girt_i,
+        sec_registry=sec_registry,
     )
     # 트러스 거더 상현재 / 하현재 (연속 부재로 면외 안정성 확보)
     _pn_add_section_if_supported(
@@ -859,6 +956,7 @@ def build_and_solve_pynite_3d(
     # 1) 3D 격자 절점 생성: X(스팬), Y(높이), Z(장변 베이)
     n_frames_z = n_bays_z + 1
     y_truss_bot = eave_h - eff_truss_h
+    y_girt = (y_truss_bot * 0.5) if truss_girder_active else (eave_h * 0.5)
     for z_idx in range(n_frames_z):
         z_m = z_idx * bay_s
         for s_idx in range(n_spans + 1):
@@ -866,6 +964,9 @@ def build_and_solve_pynite_3d(
             b_name = f"B_{s_idx}_{z_idx}"
             e_name = f"E_{s_idx}_{z_idx}"
             _add_node(b_name, x_m, 0.0, z_m)
+            # 외주부 기둥(s_idx=0, n_spans) 중간 높이에 측벽 가로바 연결 절점 추가
+            if s_idx == 0 or s_idx == n_spans:
+                _add_node(f"GM_{s_idx}_{z_idx}", x_m, y_girt, z_m)
             if truss_girder_active:
                 _add_node(f"TB_{s_idx}_{z_idx}", x_m, y_truss_bot, z_m)
             _add_node(e_name, x_m, eave_h, z_m)
@@ -929,42 +1030,46 @@ def build_and_solve_pynite_3d(
         }
 
     # 2) 주골조 (기둥 + 좌/우 래프터 + 단변 트러스 거더 또는 처마 수평 타이)
+    col_members_by_pos: dict[tuple[int, int], list[str]] = {}
     for z_idx in range(n_frames_z):
         z_m = z_idx * bay_s
 
-        # 기둥 (트러스 거더 활성 시 하현재 절점 TB에서 상·하부 연속 분할)
+        # 기둥 (외주부 기둥은 측벽 가로바 절점 GM에서 분할, 트러스 거더 활성 시 하현재 절점 TB에서 추가 분할)
         for s_idx in range(n_spans + 1):
             role = (
                 "col_windward"
                 if s_idx == 0
                 else ("col_leeward" if s_idx == n_spans else "col_interior")
             )
-            if truss_girder_active:
-                _register_member(
-                    f"COL_{s_idx}_{z_idx}",
-                    f"B_{s_idx}_{z_idx}",
-                    f"TB_{s_idx}_{z_idx}",
-                    "ColSec",
-                    category="column",
-                    z_idx=z_idx,
-                    span_idx=s_idx,
-                    role=role,
-                )
-                _register_member(
-                    f"COL_U_{s_idx}_{z_idx}",
-                    f"TB_{s_idx}_{z_idx}",
-                    f"E_{s_idx}_{z_idx}",
-                    "ColSec",
-                    category="column",
-                    z_idx=z_idx,
-                    span_idx=s_idx,
-                    role=role,
-                )
+            is_ext_col = s_idx == 0 or s_idx == n_spans
+            col_segs: list[tuple[str, str, str]] = []
+            if is_ext_col and truss_girder_active:
+                col_segs = [
+                    (f"COL_{s_idx}_{z_idx}", f"B_{s_idx}_{z_idx}", f"GM_{s_idx}_{z_idx}"),
+                    (f"COL_M_{s_idx}_{z_idx}", f"GM_{s_idx}_{z_idx}", f"TB_{s_idx}_{z_idx}"),
+                    (f"COL_U_{s_idx}_{z_idx}", f"TB_{s_idx}_{z_idx}", f"E_{s_idx}_{z_idx}"),
+                ]
+            elif is_ext_col:
+                col_segs = [
+                    (f"COL_{s_idx}_{z_idx}", f"B_{s_idx}_{z_idx}", f"GM_{s_idx}_{z_idx}"),
+                    (f"COL_M_{s_idx}_{z_idx}", f"GM_{s_idx}_{z_idx}", f"E_{s_idx}_{z_idx}"),
+                ]
+            elif truss_girder_active:
+                col_segs = [
+                    (f"COL_{s_idx}_{z_idx}", f"B_{s_idx}_{z_idx}", f"TB_{s_idx}_{z_idx}"),
+                    (f"COL_U_{s_idx}_{z_idx}", f"TB_{s_idx}_{z_idx}", f"E_{s_idx}_{z_idx}"),
+                ]
             else:
+                col_segs = [
+                    (f"COL_{s_idx}_{z_idx}", f"B_{s_idx}_{z_idx}", f"E_{s_idx}_{z_idx}"),
+                ]
+
+            col_members_by_pos[(s_idx, z_idx)] = [seg[0] for seg in col_segs]
+            for m_col, n_i, n_j in col_segs:
                 _register_member(
-                    f"COL_{s_idx}_{z_idx}",
-                    f"B_{s_idx}_{z_idx}",
-                    f"E_{s_idx}_{z_idx}",
+                    m_col,
+                    n_i,
+                    n_j,
                     "ColSec",
                     category="column",
                     z_idx=z_idx,
@@ -1132,16 +1237,17 @@ def build_and_solve_pynite_3d(
                     release_truss=True,
                 )
 
-    # 3) 장변 타이빔(거터/처마보) 및 마루 퍼린
+    # 3) 장변 연결 부재 3종: 처마 타이/마루 중도리(PurlinSec), 하현재 연결보(TieBeamSec), 측벽 가로바(SideGirtSec)
     for b_idx in range(n_bays_z):
+        # 3-1) 처마 타이(거터) 및 마루 중도리 -> PurlinSec
         for s_idx in range(n_spans + 1):
             m_tie = f"TIE_E_{s_idx}_{b_idx}"
             _register_member(
                 m_tie,
                 f"E_{s_idx}_{b_idx}",
                 f"E_{s_idx}_{b_idx + 1}",
-                "TieSec",
-                category="tie_beam",
+                "PurlinSec",
+                category="purlin",
                 z_idx=b_idx,
                 span_idx=s_idx,
                 role="eave_tie",
@@ -1152,11 +1258,38 @@ def build_and_solve_pynite_3d(
                 m_purlin,
                 f"R_{s_idx}_{b_idx}",
                 f"R_{s_idx}_{b_idx + 1}",
-                "TieSec",
-                category="tie_beam",
+                "PurlinSec",
+                category="purlin",
                 z_idx=b_idx,
                 span_idx=s_idx,
                 role="ridge_purlin",
+            )
+        # 3-2) 하현재 연결보 (트러스 거더 활성 시 양쪽 프레임 TB 절점 연결) -> TieBeamSec
+        if truss_girder_active:
+            for s_idx in range(n_spans + 1):
+                m_tb_tie = f"TIE_TB_{s_idx}_{b_idx}"
+                _register_member(
+                    m_tb_tie,
+                    f"TB_{s_idx}_{b_idx}",
+                    f"TB_{s_idx}_{b_idx + 1}",
+                    "TieBeamSec",
+                    category="tie_beam",
+                    z_idx=b_idx,
+                    span_idx=s_idx,
+                    role="truss_bottom_tie",
+                )
+        # 3-3) 외주부 측벽 가로바 (s_idx=0, n_spans 중간 높이 GM 절점 연결) -> SideGirtSec
+        for s_idx in (0, n_spans):
+            m_girt = f"GIRT_{s_idx}_{b_idx}"
+            _register_member(
+                m_girt,
+                f"GM_{s_idx}_{b_idx}",
+                f"GM_{s_idx}_{b_idx + 1}",
+                "SideGirtSec",
+                category="side_girt",
+                z_idx=b_idx,
+                span_idx=s_idx,
+                role="side_girt",
             )
 
     # 4) 양 끝단 베이 측벽 및 지붕 X-가새 (양단 힌지 트러스 부재)
@@ -1243,15 +1376,14 @@ def build_and_solve_pynite_3d(
         # 양 끝단 박공 프레임은 절반 분담폭(0.5*bay_s), 내부 프레임은 전체 분담폭(bay_s)
         trib_z = 0.5 * bay_s if (z_idx == 0 or z_idx == n_bays_z) else bay_s
 
-        # 5-1) 기둥 X방향 풍하중 (Wx) — 분할 기둥 상·하부 모두 적용해 총 풍하중 보존
+        # 5-1) 기둥 X방향 풍하중 (Wx) — 분할된 외주부 기둥 모든 세그먼트에 적용해 총 풍하중 보존
         if qz > 0.0:
             qx_w = qz * 0.8 * trib_z
             qx_l = qz * 0.5 * trib_z
-            model.add_member_dist_load(f"COL_0_{z_idx}", "FX", qx_w, qx_w, case="Wx")
-            model.add_member_dist_load(f"COL_{n_spans}_{z_idx}", "FX", qx_l, qx_l, case="Wx")
-            if truss_girder_active:
-                model.add_member_dist_load(f"COL_U_0_{z_idx}", "FX", qx_w, qx_w, case="Wx")
-                model.add_member_dist_load(f"COL_U_{n_spans}_{z_idx}", "FX", qx_l, qx_l, case="Wx")
+            for m_col in col_members_by_pos[(0, z_idx)]:
+                model.add_member_dist_load(m_col, "FX", qx_w, qx_w, case="Wx")
+            for m_col in col_members_by_pos[(n_spans, z_idx)]:
+                model.add_member_dist_load(m_col, "FX", qx_l, qx_l, case="Wx")
 
         # 5-2) 래프터 중력하중(DL, Lc, Lm, S) 및 지붕 풍하중(Wx)
         for s_idx in range(n_spans):
@@ -1315,11 +1447,8 @@ def build_and_solve_pynite_3d(
             for s_idx in range(n_spans + 1):
                 trib_x = 0.5 * span_w if (s_idx == 0 or s_idx == n_spans) else span_w
                 qz_col = qz * cp_gable * trib_x
-                model.add_member_dist_load(f"COL_{s_idx}_{z_idx}", "FZ", qz_col, qz_col, case="Wz")
-                if truss_girder_active:
-                    model.add_member_dist_load(
-                        f"COL_U_{s_idx}_{z_idx}", "FZ", qz_col, qz_col, case="Wz"
-                    )
+                for m_col in col_members_by_pos[(s_idx, z_idx)]:
+                    model.add_member_dist_load(m_col, "FZ", qz_col, qz_col, case="Wz")
             # 박공 지붕 삼각형 면적 풍하중 -> 마루 절점 집중하중
             f_gable_roof = qz * cp_gable * (0.5 * span_w * roof_h)
             for s_idx in range(n_spans):
@@ -2347,7 +2476,9 @@ PLOTLY_REACTION_COLORSCALE: list[list[Any]] = [
 MEMBER_CATEGORY_KR: dict[str, str] = {
     "column": "주 기둥",
     "rafter": "지붕 래프터",
-    "tie_beam": "장변 타이빔/퍼린",
+    "tie_beam": "하현재 연결보",
+    "purlin": "처마 타이/마루 중도리",
+    "side_girt": "측벽 가로바",
     "truss_chord": "트러스 상·하현재",
     "chord": "처마 수평 타이",
     "truss_web": "트러스 사재",
@@ -2532,7 +2663,7 @@ def build_plotly_3d_figure(
     orig_frame: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
     for meta in member_meta.values():
         cat = meta["category"]
-        if cat in ("column", "rafter", "tie_beam", "truss_chord", "chord"):
+        if cat in ("column", "rafter", "tie_beam", "purlin", "side_girt", "truss_chord", "chord"):
             orig_frame.append((_orig_pt(meta["i"]), _orig_pt(meta["j"])))
     _add_flat_trace(
         orig_frame,
@@ -3245,9 +3376,9 @@ def build_freecad_script_bytes(
         sections_obj, ("truss_chord", "eave_chord", "chord", "rafter_truss_eq"), "RHS 60x40x2.3t"
     )
     web_spec = str(params.get("arch_truss_web_spec") or DEFAULT_TRUSS_WEB_SPEC).strip()
-    tie_spec = _extract_section_spec_str(
-        sections_obj, ("purlin", "tie_beam", "gutter", "eave_tie"), "RHS 60x40x2.3t"
-    )
+    tie_beam_spec = str(params.get("arch_tie_beam_spec") or DEFAULT_TIE_BEAM_SPEC).strip()
+    purlin_spec = str(params.get("arch_purlin_spec") or DEFAULT_PURLIN_SPEC).strip()
+    side_girt_spec = str(params.get("arch_side_girt_spec") or DEFAULT_SIDE_GIRT_SPEC).strip()
 
     bracing_area_cm2 = float(pynite_3d_meta.get("bracing_area_cm2", 2.0))
     eq_rod_d_mm = max(8.0, round(2.0 * math.sqrt((max(bracing_area_cm2, 0.25) * 100.0) / math.pi), 1))
@@ -3281,7 +3412,21 @@ def build_freecad_script_bytes(
             "rafter_truss_eq": {"spec": raf_spec, "A_m2": float(params["raf_A_m2"]), "I_m4": float(params["raf_I_m4"])},
             "truss_chord": {"spec": chord_spec},
             "truss_web": {"spec": web_spec, "A_m2": float(params["truss_web_A_m2"])},
-            "tie_beam": {"spec": tie_spec},
+            "tie_beam": {
+                "spec": tie_beam_spec,
+                "A_m2": float(params.get("tie_beam_A_m2", 5.3084e-4)),
+                "I_m4": float(params.get("tie_beam_I_m4", 29.43e-8)),
+            },
+            "purlin": {
+                "spec": purlin_spec,
+                "A_m2": float(params.get("purlin_A_m2", 4.3884e-4)),
+                "I_m4": float(params.get("purlin_I_m4", 16.65e-8)),
+            },
+            "side_girt": {
+                "spec": side_girt_spec,
+                "A_m2": float(params.get("side_girt_A_m2", 3.9284e-4)),
+                "I_m4": float(params.get("side_girt_I_m4", 18.01e-8)),
+            },
             "brace": {"spec": brace_spec, "A_cm2": bracing_area_cm2},
         },
         "nodes": data.get("nodes", []) if isinstance(data.get("nodes"), list) else [],
@@ -3401,16 +3546,27 @@ def load_model_config(json_path: str | None = None) -> dict[str, Any]:
                     ext_sec, ("arch_truss_web_spec", "truss_web"), cfg["sections"]["truss_web"]["spec"]
                 )
                 cfg["sections"]["tie_beam"]["spec"] = _extract_spec_from_obj(
-                    ext_sec, ("purlin", "tie_beam", "gutter"), cfg["sections"]["tie_beam"]["spec"]
+                    ext_sec, ("arch_tie_beam_spec", "tie_beam"), cfg["sections"]["tie_beam"]["spec"]
+                )
+                cfg["sections"]["purlin"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("arch_purlin_spec", "purlin", "gutter", "eave_tie"), cfg["sections"]["purlin"]["spec"]
+                )
+                cfg["sections"]["side_girt"]["spec"] = _extract_spec_from_obj(
+                    ext_sec, ("arch_side_girt_spec", "side_girt", "girt"), cfg["sections"]["side_girt"]["spec"]
                 )
                 cfg["sections"]["brace"]["spec"] = _extract_spec_from_obj(
                     ext_sec, ("brace", "bracing"), cfg["sections"]["brace"]["spec"]
                 )
-            for top_web_key in ("arch_truss_web_spec",):
-                if ext.get(top_web_key):
-                    cfg["sections"]["truss_web"]["spec"] = str(ext[top_web_key]).strip()
-                elif ext_geom.get(top_web_key):
-                    cfg["sections"]["truss_web"]["spec"] = str(ext_geom[top_web_key]).strip()
+            for top_key, sec_key in (
+                ("arch_truss_web_spec", "truss_web"),
+                ("arch_tie_beam_spec", "tie_beam"),
+                ("arch_purlin_spec", "purlin"),
+                ("arch_side_girt_spec", "side_girt"),
+            ):
+                if ext.get(top_key):
+                    cfg["sections"][sec_key]["spec"] = str(ext[top_key]).strip()
+                elif ext_geom.get(top_key):
+                    cfg["sections"][sec_key]["spec"] = str(ext_geom[top_key]).strip()
 
             if isinstance(ext.get("nodes"), list) and ext["nodes"]:
                 cfg["nodes"] = ext["nodes"]
@@ -3441,6 +3597,16 @@ def parse_section_spec(
         spec_str = str(spec_raw or "").strip()
 
     upper = spec_str.upper()
+    # AL-Profile 등 알루미늄 프로파일 지정 시 등가 단면(SHS 50x50x2.3t) fallback 적용
+    if any(tok in upper for tok in ("AL-PROFILE", "AL_PROFILE", "AL PROFILE")):
+        return {
+            "shape": "rect",
+            "h_mm": 50.0,
+            "b_mm": 50.0,
+            "t_mm": 2.3,
+            "spec": spec_str,
+        }
+
     nums = [float(x) for x in re.findall(r"\\d+(?:\\.\\d+)?", spec_str)]
 
     # 원형 강봉 / 강관 (ROD, D16, CHS, PIPE)
@@ -3519,10 +3685,13 @@ def build_3d_member_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     raf_spec = sec["rafter_truss_eq"]["spec"]
     chord_spec = sec["truss_chord"]["spec"]
     web_spec = sec["truss_web"]["spec"]
-    tie_spec = sec["tie_beam"]["spec"]
+    tie_beam_spec = sec.get("tie_beam", {}).get("spec", "SHS 60x60x2.3t")
+    purlin_spec = sec.get("purlin", {}).get("spec", "SHS 50x50x2.3t")
+    side_girt_spec = sec.get("side_girt", {}).get("spec", "RHS 60x30x2.3t")
     brace_spec = sec["brace"]["spec"]
 
     y_truss_bot = eave_h - eff_truss_h
+    y_girt = (y_truss_bot * 0.5) if truss_active else (eave_h * 0.5)
     members: list[dict[str, Any]] = []
 
     def _add(name: str, category: str, p1: tuple[float, float, float], p2: tuple[float, float, float], spec: str) -> None:
@@ -3595,16 +3764,26 @@ def build_3d_member_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
             elif include_eave_chord and eff_truss_h > 1e-6:
                 _add(f"CHORD_{s_idx}_{z_idx}", "Truss_Chords", (x0, eave_h, z_m), (x1, eave_h, z_m), chord_spec)
 
-    # B) 장변(Z) 처마 타이빔(거터) 및 마루 퍼린
+    # B) 장변(Z) 연결 부재 3종: 처마 타이/마루 중도리(Purlins), 하현재 연결보(Tie_Beams), 측벽 가로바(Side_Girts)
     for b_idx in range(n_bays_z):
         z0 = b_idx * bay_s
         z1 = (b_idx + 1) * bay_s
+        # 1) 처마 타이(거터) 및 마루 중도리 (Purlins)
         for s_idx in range(n_spans + 1):
             x_m = s_idx * span_w
-            _add(f"TIE_E_{s_idx}_{b_idx}", "Tie_Purlins", (x_m, eave_h, z0), (x_m, eave_h, z1), tie_spec)
+            _add(f"TIE_E_{s_idx}_{b_idx}", "Purlins", (x_m, eave_h, z0), (x_m, eave_h, z1), purlin_spec)
         for s_idx in range(n_spans):
             xr = s_idx * span_w + span_w / 2.0
-            _add(f"PUR_R_{s_idx}_{b_idx}", "Tie_Purlins", (xr, eave_h + roof_h, z0), (xr, eave_h + roof_h, z1), tie_spec)
+            _add(f"PUR_R_{s_idx}_{b_idx}", "Purlins", (xr, eave_h + roof_h, z0), (xr, eave_h + roof_h, z1), purlin_spec)
+        # 2) 하현재 연결보 (Tie_Beams, 트러스 거더 활성 시)
+        if truss_active:
+            for s_idx in range(n_spans + 1):
+                x_m = s_idx * span_w
+                _add(f"TIE_TB_{s_idx}_{b_idx}", "Tie_Beams", (x_m, y_truss_bot, z0), (x_m, y_truss_bot, z1), tie_beam_spec)
+        # 3) 외주부 측벽 가로바 (Side_Girts, 외주 기둥 중간 높이)
+        for s_idx in (0, n_spans):
+            x_m = s_idx * span_w
+            _add(f"GIRT_{s_idx}_{b_idx}", "Side_Girts", (x_m, y_girt, z0), (x_m, y_girt, z1), side_girt_spec)
 
     # C) 장변(Z) 양 끝단 베이 측벽 & 지붕 X-브레이싱
     if bracing_enabled and n_bays_z >= 1:
@@ -3639,7 +3818,9 @@ CATEGORY_COLORS: dict[str, tuple[float, float, float]] = {
     "Rafters": (0.18, 0.45, 0.78),
     "Truss_Chords": (0.05, 0.58, 0.53),
     "Truss_Webs": (0.02, 0.71, 0.83),
-    "Tie_Purlins": (0.42, 0.47, 0.55),
+    "Tie_Beams": (0.30, 0.44, 0.58),
+    "Purlins": (0.42, 0.47, 0.55),
+    "Side_Girts": (0.52, 0.58, 0.46),
     "X_Bracing": (0.85, 0.35, 0.12),
 }
 
@@ -5658,6 +5839,9 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         "truss_panels": truss_panels,
         "arch_truss_web_spec": params["arch_truss_web_spec"],
         "truss_web_A_cm2": round(params["truss_web_A_m2"] * 1e4, 3),
+        "arch_tie_beam_spec": params["arch_tie_beam_spec"],
+        "arch_purlin_spec": params["arch_purlin_spec"],
+        "arch_side_girt_spec": params["arch_side_girt_spec"],
         "span_m": params["span_m"],
         "section_bay_m": params["section_bay_m"],
         "eave_h_m": params["eave_h_m"],
