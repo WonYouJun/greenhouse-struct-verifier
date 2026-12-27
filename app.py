@@ -1975,7 +1975,7 @@ def select_recommended_combos(
 
 
 def style_3d_dataframe(df: pd.DataFrame) -> Any:
-    """3D 결과표에서 양압 인발(Ry_min < 0) 셀을 강조합니다."""
+    """전치된 3D 상세 결과표(행=해석 항목, 열=조합)에서 양압 인발(Ry_min < 0) 셀을 강조합니다."""
 
     def highlight_uplift(val: Any) -> str:
         if pd.isna(val):
@@ -1987,12 +1987,20 @@ def style_3d_dataframe(df: pd.DataFrame) -> Any:
             pass
         return ""
 
-    num_cols = [c for c in df.columns if c not in ("조합", "조합식")]
-    fmt = {c: (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}") for c in num_cols}
-    styler = df.style.format(fmt)
+    if "Ry_min(kN)" in df.index:
+        styler = df.style.format(lambda v: "-" if pd.isna(v) else f"{float(v):.2f}")
+        subset_target = pd.IndexSlice[["Ry_min(kN)"], :]
+    else:
+        num_cols = [c for c in df.columns if c not in ("조합", "조합식")]
+        fmt = {c: (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}") for c in num_cols}
+        styler = df.style.format(fmt)
+        subset_target = ["Ry_min(kN)"] if "Ry_min(kN)" in df.columns else None
+
+    if subset_target is None:
+        return styler
     if hasattr(styler, "map"):
-        return styler.map(highlight_uplift, subset=["Ry_min(kN)"])
-    return styler.applymap(highlight_uplift, subset=["Ry_min(kN)"])
+        return styler.map(highlight_uplift, subset=subset_target)
+    return styler.applymap(highlight_uplift, subset=subset_target)
 
 
 def build_stage_comparison_dataframe(
@@ -2085,11 +2093,12 @@ def style_stage_comparison_dataframe(df: pd.DataFrame) -> Any:
 
 def transpose_cross_dataframe_for_display(
     df: pd.DataFrame,
+    index_name: str = "검증 항목",
 ) -> tuple[pd.DataFrame, list[tuple[str, str]]]:
     """
-    화면 출력 전용으로 교차 검증표(cross_df)를 전치합니다.
+    화면 출력 전용으로 하중 조합별 표(cross_df / full_3d_df)를 전치합니다.
     - 열(Column): 조합(LC1, LC2, ..., LC6z)
-    - 행 인덱스(`검증 항목`): JS/Py 반력·모멘트·전단력·오차·횡변위 항목
+    - 행 인덱스(`index_name`): 반력·모멘트·전단력·처짐·축력·오차 등 각 해석/검증 항목
     - 조합식은 글자 잘림 방지를 위해 하단 각주용 리스트로 분리해 반환합니다.
     """
     formulas: list[tuple[str, str]] = []
@@ -2105,7 +2114,7 @@ def transpose_cross_dataframe_for_display(
         work[col] = pd.to_numeric(work[col], errors="coerce")
 
     transposed = work.T
-    transposed.index.name = "검증 항목"
+    transposed.index.name = index_name
     transposed.columns.name = None
     return transposed, formulas
 
@@ -5786,11 +5795,27 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         '<div class="section-sub">최대 수직반력(Ry), 양압 최소(Ry_min), 수평반력(Rx, Rz), 최대 휨모멘트(Mmax), 전단력(Vmax), 지붕 처짐(δv), 처마 횡변위(δx, δz), 트러스 사재 및 X-가새 최대 인장/압축 축력을 출력합니다.</div>',
         unsafe_allow_html=True,
     )
-    st.dataframe(
-        style_3d_dataframe(full_3d_df),
-        use_container_width=True,
-        hide_index=True,
+    transposed_3d_df, formula_notes_3d = transpose_cross_dataframe_for_display(
+        full_3d_df, index_name="해석 항목"
     )
+    st.dataframe(
+        style_3d_dataframe(transposed_3d_df),
+        use_container_width=True,
+        hide_index=False,
+        height=min(560, 42 + 35 * len(transposed_3d_df)),
+    )
+    if formula_notes_3d:
+        footnote_3d_items = " &nbsp;·&nbsp; ".join(
+            f"<b>{html.escape(cid)}</b>: {html.escape(fm)}"
+            for cid, fm in formula_notes_3d
+        )
+        st.markdown(
+            f'<div style="font-size:0.78rem;color:#475569;line-height:1.65;margin-top:0.25rem;margin-bottom:0.5rem;'
+            f'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.55rem 0.75rem;">'
+            f'<b>조합식 안내</b><br>{footnote_3d_items}'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
     # 양압 인발 발생 여부 요약
     lc5_ry_min = result_main["combo_results"]["LC5"]["ry_min_kn"]
