@@ -1995,8 +1995,123 @@ def style_3d_dataframe(df: pd.DataFrame) -> Any:
     return styler.applymap(highlight_uplift, subset=["Ry_min(kN)"])
 
 
+def build_stage_comparison_dataframe(
+    stage_results: list[tuple[str, str, str, dict[str, Any]]],
+    combo_id: str,
+    js_combo_map: dict[str, dict[str, Any]],
+) -> tuple[pd.DataFrame, float | None, float | None]:
+    """
+    비전공자용 4단계 보강 효과 비교표 DataFrame과 선택 조합의 1D JS 기준(Mmax, Ry)을 생성합니다.
+    """
+    is_3d_z_only = combo_id in ("LC4z", "LC6z")
+    js_rec = {} if is_3d_z_only else js_combo_map.get(combo_id, {})
+    js_m_raw = None if is_3d_z_only else js_rec.get("maxM_kNm")
+    js_ry_raw = None if is_3d_z_only else js_rec.get("maxRyDown_kN")
+    js_m: float | None = float(js_m_raw) if js_m_raw is not None else None
+    js_ry: float | None = float(js_ry_raw) if js_ry_raw is not None else None
+
+    rows: list[dict[str, Any]] = []
+    for stage_label, model_desc, role_summary, res_3d in stage_results:
+        c_res = res_3d["combo_results"][combo_id]
+        m_val = float(c_res["m_max_knm"])
+        ry_val = float(c_res["ry_max_kn"])
+        dx_val = float(c_res["eave_dx_mm"])
+        dz_val = float(c_res["eave_dz_mm"])
+
+        if is_3d_z_only:
+            delta_str = "3D 전용 (1D 없음)"
+        elif js_m is not None and abs(js_m) > 1e-9:
+            diff_pct = (m_val - js_m) / abs(js_m) * 100.0
+            if diff_pct <= -0.05:
+                delta_str = f"{diff_pct:+.1f}% 감소"
+            elif diff_pct >= 0.05:
+                delta_str = f"{diff_pct:+.1f}% 증가"
+            else:
+                delta_str = "0.0% (유사)"
+        else:
+            delta_str = "-"
+
+        rows.append(
+            {
+                "단계": stage_label,
+                "모델 구성 (쉬운 설명)": model_desc,
+                "지붕 휨모멘트 Mmax (kN·m)": round(m_val, 2),
+                "1D 대비 변화": delta_str,
+                "기둥 수직반력 Ry (kN)": round(ry_val, 2),
+                "단변 흔들림 δx (mm)": round(dx_val, 2),
+                "장변 흔들림 δz (mm)": round(dz_val, 2),
+                "핵심 역할 (요약)": role_summary,
+            }
+        )
+
+    return pd.DataFrame(rows), js_m, js_ry
+
+
+def style_stage_comparison_dataframe(df: pd.DataFrame) -> Any:
+    """4단계 구조 보강 효과 비교표에 가독성 높은 서식과 저감 효과 강조를 적용합니다."""
+
+    def highlight_delta(val: Any) -> str:
+        s = str(val or "")
+        if "감소" in s:
+            return "background-color: #ecfdf5; color: #047857; font-weight: 600;"
+        if "증가" in s:
+            return "background-color: #fff7ed; color: #c2410c; font-weight: 600;"
+        return "color: #475569;"
+
+    def highlight_final_stage(row: pd.Series) -> list[str]:
+        if "4단계" in str(row.get("단계", "")):
+            return ["background-color: #f0f9ff; font-weight: 600;" for _ in row]
+        return ["" for _ in row]
+
+    num_cols = [
+        "지붕 휨모멘트 Mmax (kN·m)",
+        "기둥 수직반력 Ry (kN)",
+        "단변 흔들림 δx (mm)",
+        "장변 흔들림 δz (mm)",
+    ]
+    fmt = {
+        c: (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}")
+        for c in num_cols
+        if c in df.columns
+    }
+    styler = df.style.format(fmt).apply(highlight_final_stage, axis=1)
+    if "1D 대비 변화" in df.columns:
+        if hasattr(styler, "map"):
+            styler = styler.map(highlight_delta, subset=["1D 대비 변화"])
+        else:
+            styler = styler.applymap(highlight_delta, subset=["1D 대비 변화"])
+    return styler
+
+
+def transpose_cross_dataframe_for_display(
+    df: pd.DataFrame,
+) -> tuple[pd.DataFrame, list[tuple[str, str]]]:
+    """
+    화면 출력 전용으로 교차 검증표(cross_df)를 전치합니다.
+    - 열(Column): 조합(LC1, LC2, ..., LC6z)
+    - 행 인덱스(`검증 항목`): JS/Py 반력·모멘트·전단력·오차·횡변위 항목
+    - 조합식은 글자 잘림 방지를 위해 하단 각주용 리스트로 분리해 반환합니다.
+    """
+    formulas: list[tuple[str, str]] = []
+    if "조합" in df.columns and "조합식" in df.columns:
+        formulas = [
+            (str(cid), str(formula))
+            for cid, formula in zip(df["조합"].tolist(), df["조합식"].tolist())
+        ]
+
+    metric_cols = [c for c in df.columns if c not in ("조합", "조합식")]
+    work = df.set_index("조합")[metric_cols].copy()
+    for col in work.columns:
+        work[col] = pd.to_numeric(work[col], errors="coerce")
+
+    transposed = work.T
+    transposed.index.name = "검증 항목"
+    transposed.columns.name = None
+    return transposed, formulas
+
+
 def style_cross_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
-    """교차 검증표에서 오차 허용 기준 초과 셀과 횡변위 감소율 셀을 강조합니다."""
+    """전치된 교차 검증표(행=검증 항목, 열=조합)에서 오차 초과 및 감소율 행을 강조합니다."""
 
     def highlight_err(val: Any) -> str:
         if pd.isna(val):
@@ -2018,28 +2133,28 @@ def style_cross_dataframe(df: pd.DataFrame, threshold_pct: float) -> Any:
             pass
         return ""
 
-    num_cols = [c for c in df.columns if c not in ("조합", "조합식")]
-    fmt = {
-        c: (
-            (lambda v: "-" if pd.isna(v) else f"{float(v):.1f}%")
-            if "감소율" in c
-            else (lambda v: "-" if pd.isna(v) else f"{float(v):.2f}")
+    err_rows = [r for r in ("M 오차(%)", "V 오차(%)") if r in df.index]
+    red_rows = [
+        r for r in ("횡변위 감소율(%)", "장변변위 감소율(%)") if r in df.index
+    ]
+
+    styler = df.style.format(lambda v: "-" if pd.isna(v) else f"{float(v):.2f}")
+    if red_rows:
+        styler = styler.format(
+            lambda v: "-" if pd.isna(v) else f"{float(v):.1f}%",
+            subset=pd.IndexSlice[red_rows, :],
         )
-        for c in num_cols
-    }
-    styler = df.style.format(fmt)
-    err_cols = [c for c in ("M 오차(%)", "V 오차(%)") if c in df.columns]
-    red_cols = [c for c in ("횡변위 감소율(%)", "장변변위 감소율(%)") if c in df.columns]
+
     if hasattr(styler, "map"):
-        if err_cols:
-            styler = styler.map(highlight_err, subset=err_cols)
-        if red_cols:
-            styler = styler.map(highlight_reduction, subset=red_cols)
+        if err_rows:
+            styler = styler.map(highlight_err, subset=pd.IndexSlice[err_rows, :])
+        if red_rows:
+            styler = styler.map(highlight_reduction, subset=pd.IndexSlice[red_rows, :])
     else:
-        if err_cols:
-            styler = styler.applymap(highlight_err, subset=err_cols)
-        if red_cols:
-            styler = styler.applymap(highlight_reduction, subset=red_cols)
+        if err_rows:
+            styler = styler.applymap(highlight_err, subset=pd.IndexSlice[err_rows, :])
+        if red_rows:
+            styler = styler.applymap(highlight_reduction, subset=pd.IndexSlice[red_rows, :])
     return styler
 
 
@@ -5361,7 +5476,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     with h_col:
         st.markdown(
             '<div class="section-heading">1. JS 1D DSM vs PyNite 3D 교차 검증표 (KDS 41 12 00)</div>'
-            '<div class="section-sub">JSON의 1D DSM 결과와 PyNite 3D 프레임 해석 결과의 반력·모멘트·전단력 오차(%) 및 X-가새 적용에 따른 처마 횡변위 감소율(%)을 비교합니다.</div>',
+            '<div class="section-sub">보강 부재 추가에 따른 4단계 구조 성능 변화를 쉽게 확인하고, 하단 펼침 메뉴에서 9개 조합 전체의 엔지니어용 상세 수치를 교차 검증합니다.</div>',
             unsafe_allow_html=True,
         )
     with tol_col:
@@ -5376,15 +5491,161 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             )
         )
 
+    # ---------------------------------------------------------------------------
+    # 1-1. 비전공자용 4단계 보강 효과 비교표 (쉬운 요약)
+    # ---------------------------------------------------------------------------
+    st.markdown(
+        '<div style="font-size:1.0rem;font-weight:700;color:#0f172a;margin:0.35rem 0 0.25rem 0;">'
+        "1-1. 단계별 구조 보강 효과 비교 (쉬운 요약)"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    st.info(
+        "※ 1D와 3D의 큰 차이는 계산 오류가 아니라, 아래 2~4단계의 보강 부재(하현재·트러스·X-가새)가 힘을 나누어 받기 때문에 발생하는 정상적인 저감 효과입니다."
+    )
+
+    stage_combo_ids = [cid for cid, _, _, _ in LOAD_COMBOS_3D]
+    combo_formula_lookup = {cid: formula for cid, formula, _, _ in LOAD_COMBOS_3D}
+    gov_uls_id = str(data.get("governing", {}).get("uls_combo_id", "")).strip()
+    if gov_uls_id in stage_combo_ids:
+        default_stage_combo = gov_uls_id
+    elif "LC2" in stage_combo_ids:
+        default_stage_combo = "LC2"
+    elif "LC4" in stage_combo_ids:
+        default_stage_combo = "LC4"
+    else:
+        default_stage_combo = stage_combo_ids[0]
+
+    st_sel_col, st_ref_col = st.columns([2.2, 2.8], vertical_alignment="bottom")
+    with st_sel_col:
+        stage_combo_id = st.selectbox(
+            "비교할 대표 하중 조합 선택",
+            options=stage_combo_ids,
+            index=stage_combo_ids.index(default_stage_combo),
+            format_func=lambda cid: (
+                f"{cid}{' (지배 ULS)' if cid == gov_uls_id else ''} · "
+                f"{COMBO_PLAIN_LABEL_MAP.get(cid, cid)} ({combo_formula_lookup.get(cid, '')})"
+            ),
+            key="stage_compare_combo_id",
+        )
+
+    stage_specs = [
+        (
+            "1단계 (3D 기본 · 보강 OFF)",
+            "기둥 + 지붕 래프터 + 장변 연결보만 구성 (1D 프레임과 유사)",
+            "보강 전 기본 기준선 (지붕이 휨을 단독 부담)",
+            False,
+            False,
+            False,
+        ),
+        (
+            "2단계 (+처마 하현재 타이)",
+            "1단계 + 처마 양쪽을 잡아주는 수평 타이 추가",
+            "지붕 벌어짐 억제 · 처마 휨모멘트 완화",
+            True,
+            False,
+            False,
+        ),
+        (
+            "3단계 (+트러스 거더 래티스)",
+            f"2단계 + 처마 상·하현재 삼각형 사재({truss_pattern.title()} {truss_panels}분할) 추가",
+            "지붕 하중을 트러스로 분산 · Mmax 대폭 저감",
+            True,
+            True,
+            False,
+        ),
+        (
+            "4단계 (+X-가새 · 최종 모델)",
+            f"3단계 + 양 끝단 측벽·지붕 X-가새({bracing_area_cm2:.1f} cm²) 추가",
+            "태풍·지진 횡력 저항 · 단변/장변 흔들림 최소화",
+            True,
+            True,
+            True,
+        ),
+    ]
+    stage_results_list: list[tuple[str, str, str, dict[str, Any]]] = []
+    for st_label, st_desc, st_role, st_chord, st_truss, st_brace in stage_specs:
+        st_res = run_cached_3d_analysis(
+            file_hash=file_hash,
+            params_key=params_key,
+            _params=params,
+            n_bays_z=n_bays_z,
+            bracing_enabled=st_brace,
+            bracing_area_cm2=bracing_area_cm2,
+            valley_snow_factor=valley_snow_factor,
+            seismic_cs=seismic_cs,
+            include_eave_chord=st_chord,
+            build_truss_girder=st_truss,
+            truss_pattern=truss_pattern,
+            truss_panels=truss_panels,
+        )
+        stage_results_list.append((st_label, st_desc, st_role, st_res))
+
+    js_combo_map_stage = {
+        str(r["id"]): r
+        for r in data.get("results_by_combo", [])
+        if isinstance(r, dict) and "id" in r
+    }
+    stage_df, stage_js_m, stage_js_ry = build_stage_comparison_dataframe(
+        stage_results=stage_results_list,
+        combo_id=stage_combo_id,
+        js_combo_map=js_combo_map_stage,
+    )
+    with st_ref_col:
+        if stage_js_m is not None:
+            ry_ref_txt = f" · 1D 기둥 반력 Ry = **{stage_js_ry:.2f} kN**" if stage_js_ry is not None else ""
+            st.markdown(
+                f'<div style="font-size:0.84rem;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;'
+                f'border-radius:8px;padding:0.52rem 0.78rem;margin-bottom:0.15rem;">'
+                f'<b>{html.escape(stage_combo_id)} 1D DSM 기준값</b>: '
+                f'지붕 휨모멘트 Mmax = <b>{stage_js_m:.2f} kN·m</b>{ry_ref_txt.replace("**", "")}'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div style="font-size:0.84rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;'
+                f'border-radius:8px;padding:0.52rem 0.78rem;margin-bottom:0.15rem;">'
+                f'<b>{html.escape(stage_combo_id)}</b>: 3D 전용 장변 조합으로 1D DSM 대응값 없음 (1~4단계 3D 변화 비교)'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+    st.dataframe(
+        style_stage_comparison_dataframe(stage_df),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # ---------------------------------------------------------------------------
+    # 1-2. 기존 상세 수치 교차 검증표 (Expander + 전치 세로형 출력, 원본 cross_df 불변)
+    # ---------------------------------------------------------------------------
     display_cross_cols = list(CSV_EXPORT_COLUMNS) + ["처마 δx(mm)"]
     if compare_bracing and result_braced is not None and result_unbraced is not None:
         display_cross_cols += ["ON δx(mm)", "OFF δx(mm)", "횡변위 감소율(%)"]
 
-    st.dataframe(
-        style_cross_dataframe(cross_df[display_cross_cols], error_threshold),
-        use_container_width=True,
-        hide_index=True,
+    transposed_cross_df, cross_formula_notes = transpose_cross_dataframe_for_display(
+        cross_df[display_cross_cols]
     )
+    with st.expander("상세 수치 교차 검증표 (엔지니어용 · 9개 조합 전체)", expanded=False):
+        st.dataframe(
+            style_cross_dataframe(transposed_cross_df, error_threshold),
+            use_container_width=True,
+            hide_index=False,
+            height=min(620, 42 + 35 * len(transposed_cross_df)),
+        )
+        if cross_formula_notes:
+            footnote_items = " &nbsp;·&nbsp; ".join(
+                f"<b>{html.escape(cid)}</b>: {html.escape(fm)}"
+                for cid, fm in cross_formula_notes
+            )
+            st.markdown(
+                f'<div style="font-size:0.78rem;color:#475569;line-height:1.65;margin-top:0.25rem;'
+                f'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.55rem 0.75rem;">'
+                f'<b>조합식 안내</b><br>{footnote_items}'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
 
     # 전 조합 포락 축력 (트러스 사재 및 X-가새)
     env_tw_t = max(
