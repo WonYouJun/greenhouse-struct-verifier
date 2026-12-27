@@ -35,6 +35,7 @@ import re
 import sys
 import traceback
 import zipfile
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import matplotlib
@@ -3459,6 +3460,835 @@ def build_bundle_json_bytes(
     return json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
+def _html_is_missing(val: Any) -> bool:
+    """None, NaN, 공백 여부를 안전하게 판정합니다."""
+    if val is None:
+        return True
+    try:
+        if pd.isna(val):
+            return True
+    except Exception:
+        pass
+    if isinstance(val, float) and math.isnan(val):
+        return True
+    return False
+
+
+def _render_stage_summary_table_html(stage_df: pd.DataFrame) -> str:
+    """1-1 단계별 구조 보강 효과 비교표를 HTML 테이블로 렌더링합니다."""
+    num_cols = {
+        "지붕 휨모멘트 Mmax (kN·m)",
+        "기둥 수직반력 Ry (kN)",
+        "단변 흔들림 δx (mm)",
+        "장변 흔들림 δz (mm)",
+    }
+    cols = list(stage_df.columns)
+    thead_cells = "".join(f"<th>{html.escape(str(c))}</th>" for c in cols)
+    body_rows: list[str] = []
+    for _, row in stage_df.iterrows():
+        is_final = "4단계" in str(row.get("단계", ""))
+        row_cls = ' class="stage-final-row"' if is_final else ""
+        tds: list[str] = []
+        for col in cols:
+            raw = row[col]
+            col_str = str(col)
+            if col_str in num_cols:
+                txt = "-" if _html_is_missing(raw) else f"{float(raw):.2f}"
+                tds.append(f'<td class="num">{html.escape(txt)}</td>')
+            elif col_str == "1D 대비 변화":
+                txt = "-" if _html_is_missing(raw) else str(raw)
+                cls = "delta-neutral"
+                if "감소" in txt:
+                    cls = "delta-down"
+                elif "증가" in txt:
+                    cls = "delta-up"
+                tds.append(f'<td class="{cls}">{html.escape(txt)}</td>')
+            else:
+                txt = "-" if _html_is_missing(raw) else str(raw)
+                td_cls = ' class="stage-label"' if col_str == "단계" else ""
+                tds.append(f"<td{td_cls}>{html.escape(txt)}</td>")
+        body_rows.append(f"<tr{row_cls}>{''.join(tds)}</tr>")
+
+    return (
+        '<div class="table-wrap">'
+        '<table class="report-table stage-table">'
+        f"<thead><tr>{thead_cells}</tr></thead>"
+        f"<tbody>{''.join(body_rows)}</tbody>"
+        "</table>"
+        "</div>"
+    )
+
+
+def _render_transposed_cross_table_html(
+    transposed_df: pd.DataFrame,
+    threshold_pct: float,
+    formula_notes: list[tuple[str, str]],
+) -> str:
+    """전치된 상세 교차 검증표(행=검증 항목, 열=LC1~LC6z)를 색상 강조와 함께 HTML로 렌더링합니다."""
+    err_rows = {"M 오차(%)", "V 오차(%)"}
+    red_rows = {"횡변위 감소율(%)", "장변변위 감소율(%)"}
+    idx_header = str(transposed_df.index.name or "검증 항목")
+    cols = list(transposed_df.columns)
+
+    thead = (
+        f'<thead><tr><th class="metric-col">{html.escape(idx_header)}</th>'
+        + "".join(f'<th class="combo-col">{html.escape(str(c))}</th>' for c in cols)
+        + "</tr></thead>"
+    )
+
+    body_rows: list[str] = []
+    for row_label, row in transposed_df.iterrows():
+        metric_name = str(row_label)
+        cells = [f'<th scope="row" class="metric-name">{html.escape(metric_name)}</th>']
+        for col in cols:
+            val = row[col]
+            if _html_is_missing(val):
+                cells.append('<td class="num muted">-</td>')
+                continue
+            try:
+                num = float(val)
+                if metric_name in red_rows:
+                    txt = f"{num:.1f}%"
+                    cls = "num hl-good" if num > 5.0 else "num"
+                elif metric_name in err_rows:
+                    txt = f"{num:.2f}"
+                    cls = "num hl-warn" if num > threshold_pct else "num"
+                else:
+                    txt = f"{num:.2f}"
+                    cls = "num"
+                cells.append(f'<td class="{cls}">{html.escape(txt)}</td>')
+            except (TypeError, ValueError):
+                cells.append(f'<td class="num">{html.escape(str(val))}</td>')
+        body_rows.append(f"<tr>{''.join(cells)}</tr>")
+
+    footnote_html = ""
+    if formula_notes:
+        items_str = " &nbsp;·&nbsp; ".join(
+            f"<strong>{html.escape(cid)}</strong>: {html.escape(fm)}"
+            for cid, fm in formula_notes
+        )
+        footnote_html = (
+            '<div class="formula-note">'
+            f"<strong>조합식 안내</strong><br/>{items_str}"
+            "</div>"
+        )
+
+    return (
+        '<div class="table-wrap">'
+        '<table class="report-table cross-table">'
+        f"{thead}"
+        f"<tbody>{''.join(body_rows)}</tbody>"
+        "</table>"
+        "</div>"
+        f"{footnote_html}"
+    )
+
+
+def build_3d_html_report_bytes(
+    *,
+    project_name: str,
+    source_label: str,
+    params: dict[str, Any],
+    pynite_3d_meta: dict[str, Any],
+    result_main: dict[str, Any],
+    governing_uls: str,
+    error_threshold: float,
+    stage_combo_id: str,
+    stage_df: pd.DataFrame,
+    stage_js_m: float | None,
+    stage_js_ry: float | None,
+    stage_detail_entries: list[tuple[str, str, pd.DataFrame, list[tuple[str, str]]]],
+    combo_png_items: list[tuple[str, bytes, float]],
+    recommended_reasons: dict[str, str],
+    plotly_fig: Any,
+    plotly_cid: str,
+    plotly_mode_label: str,
+) -> bytes:
+    """
+    단독 실행 가능한 3D 구조해석 교차 검증 리포트 HTML(인쇄/PDF 대응)을 생성합니다.
+    - 표지/헤더, 1-1 요약표, 1-2~1-5 단계별 상세표, 2. 다중 조합 3D 정적 PNG 그리드(Base64),
+      3. 인터랙티브 3D Plotly 뷰어, 하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
+    """
+    kst = timezone(timedelta(hours=9))
+    generated_at = datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S (KST)")
+
+    span_m = float(params.get("span_m", 0.0))
+    frame_spans = int(params.get("frame_spans", 1))
+    n_bays_z = int(pynite_3d_meta.get("n_bays_z", 1))
+    bay_m = float(params.get("section_bay_m", 0.0))
+    eave_h_m = float(params.get("eave_h_m", 0.0))
+    roof_h_m = float(params.get("roof_h_m", 0.0))
+    truss_h_m = float(pynite_3d_meta.get("truss_height_m", params.get("truss_height_m", 0.0)))
+    total_width_m = span_m * frame_spans
+    total_length_m = bay_m * n_bays_z
+
+    base_support_raw = str(params.get("base_support", "pinned"))
+    base_support_kr = "고정단 (Fixed)" if base_support_raw.lower() == "fixed" else "힌지/핀 지점 (Pinned)"
+    bracing_enabled = bool(pynite_3d_meta.get("bracing_enabled", True))
+    bracing_area_cm2 = float(pynite_3d_meta.get("bracing_area_cm2", 0.0))
+    truss_girder_active = bool(pynite_3d_meta.get("truss_girder_active", False))
+    truss_pattern = str(pynite_3d_meta.get("truss_pattern", "warren"))
+    truss_panels = int(pynite_3d_meta.get("truss_panels", 8))
+    valley_snow_factor = float(pynite_3d_meta.get("valley_snow_factor", 1.0))
+    seismic_cs = float(pynite_3d_meta.get("seismic_cs", 0.0))
+
+    n_nodes = int(pynite_3d_meta.get("n_nodes", result_main.get("n_nodes", 0)))
+    n_members = int(pynite_3d_meta.get("n_members", result_main.get("n_members", 0)))
+    n_braces = int(pynite_3d_meta.get("n_braces", result_main.get("n_braces", 0)))
+    n_truss_webs = int(pynite_3d_meta.get("n_truss_webs", result_main.get("n_truss_webs", 0)))
+
+    stage_ref_html = ""
+    if stage_js_m is not None:
+        ry_part = f" · 1D 기둥 반력 Ry = <strong>{stage_js_ry:.2f} kN</strong>" if stage_js_ry is not None else ""
+        stage_ref_html = (
+            '<div class="ref-banner">'
+            f"<strong>{html.escape(stage_combo_id)} 1D DSM 기준값</strong>: "
+            f"지붕 휨모멘트 Mmax = <strong>{stage_js_m:.2f} kN·m</strong>{ry_part}"
+            "</div>"
+        )
+    else:
+        stage_ref_html = (
+            '<div class="ref-banner">'
+            f"<strong>{html.escape(stage_combo_id)}</strong>: 3D 전용 장변 조합으로 1D DSM 대응값 없음 (1~4단계 3D 변화 비교)"
+            "</div>"
+        )
+
+    stage_summary_html = _render_stage_summary_table_html(stage_df)
+
+    # 1-2 ~ 1-5 단계별 상세표 HTML 생성
+    stage_details_blocks: list[str] = []
+    for title_txt, one_liner, st_transposed_df, st_formulas in stage_detail_entries:
+        tbl_html = _render_transposed_cross_table_html(
+            st_transposed_df,
+            threshold_pct=error_threshold,
+            formula_notes=st_formulas,
+        )
+        stage_details_blocks.append(
+            '<section class="card avoid-break">'
+            f'<h3 class="sub-heading">{html.escape(title_txt)}</h3>'
+            f'<p class="stage-desc">{html.escape(one_liner)}</p>'
+            f"{tbl_html}"
+            "</section>"
+        )
+    stage_details_html = "\n".join(stage_details_blocks)
+
+    # 2. 다중 조합 3D 비교 그리드 (Base64 PNG 전체 임베드)
+    combo_cards_html_list: list[str] = []
+    combo_results = result_main.get("combo_results", {})
+    for cid, png_bytes, scale_val in combo_png_items:
+        b64_img = base64.b64encode(png_bytes).decode("ascii")
+        c_res = combo_results.get(cid, {})
+        formula_str = COMBO_FORMULA_MAP.get(cid, "")
+        uls_badge = '<span class="badge badge-uls">지배 ULS</span>' if cid == governing_uls else ""
+        ry_min = float(c_res.get("ry_min_kn", 0.0))
+        uplift_cls = "metric-pill metric-uplift" if ry_min < -0.01 else "metric-pill"
+        uplift_tag = " (양압)" if ry_min < -0.01 else ""
+
+        reason_txt = recommended_reasons.get(cid, "")
+        plain_txt = COMBO_PLAIN_LABEL_MAP.get(cid, cid)
+        if reason_txt:
+            desc_line = f"{plain_txt} — {reason_txt}"
+        else:
+            desc_line = f"{plain_txt} 조합의 3D 변형 형상 및 지점 반력 분포입니다."
+
+        truss_metric_html = ""
+        if truss_girder_active:
+            truss_metric_html = (
+                '<div class="metric-pill">'
+                '<span class="m-k">트러스 사재 (인장/압축)</span>'
+                f'<span class="m-v">{float(c_res.get("truss_web_tension_max_kn", 0.0)):.2f} / '
+                f'{float(c_res.get("truss_web_compression_max_kn", 0.0)):.2f} kN</span>'
+                "</div>"
+            )
+
+        combo_cards_html_list.append(
+            '<article class="combo-card avoid-break">'
+            '<div class="combo-card-head">'
+            f'<div><strong>{html.escape(cid)}</strong> · {html.escape(formula_str)} {uls_badge}</div>'
+            f'<div class="scale-tag">변형 확대 ×{scale_val:.1f}</div>'
+            "</div>"
+            f'<div class="combo-img-box"><img src="data:image/png;base64,{b64_img}" alt="{html.escape(cid)} 3D 변형도 및 지점 반력" /></div>'
+            '<div class="metric-grid">'
+            f'<div class="metric-pill"><span class="m-k">최대 휨모멘트 Mmax</span><span class="m-v">{float(c_res.get("m_max_knm", 0.0)):.2f} kN·m</span></div>'
+            f'<div class="metric-pill"><span class="m-k">최대 전단력 Vmax</span><span class="m-v">{float(c_res.get("v_max_kn", 0.0)):.2f} kN</span></div>'
+            f'<div class="{uplift_cls}"><span class="m-k">최소 수직반력 Ry_min</span><span class="m-v">{ry_min:.2f} kN{uplift_tag}</span></div>'
+            f'<div class="metric-pill"><span class="m-k">처짐 δv / δx / δz</span><span class="m-v">{float(c_res.get("roof_dv_mm", 0.0)):.2f} / {float(c_res.get("eave_dx_mm", 0.0)):.2f} / {float(c_res.get("eave_dz_mm", 0.0)):.2f} mm</span></div>'
+            f'<div class="metric-pill"><span class="m-k">X-가새 (인장/압축)</span><span class="m-v">{float(c_res.get("brace_tension_max_kn", 0.0)):.2f} / {float(c_res.get("brace_compression_max_kn", 0.0)):.2f} kN</span></div>'
+            f"{truss_metric_html}"
+            "</div>"
+            f'<p class="combo-explain">{html.escape(desc_line)}</p>'
+            "</article>"
+        )
+
+    if combo_cards_html_list:
+        grid_cls = "combo-grid combo-grid-1" if len(combo_cards_html_list) == 1 else "combo-grid"
+        combo_grid_html = f'<div class="{grid_cls}">{"".join(combo_cards_html_list)}</div>'
+    else:
+        combo_grid_html = '<p class="muted-note">선택된 하중 조합의 3D 정적 비교 이미지가 없습니다.</p>'
+
+    # 3. 인터랙티브 3D 컬러 컨투어 뷰어 (Plotly)
+    if plotly_fig is not None:
+        try:
+            plotly_div_html = plotly_fig.to_html(
+                full_html=False,
+                include_plotlyjs="cdn",
+                config={"responsive": True, "displaylogo": False},
+            )
+        except Exception as exc:
+            plotly_div_html = (
+                f'<div class="muted-note">Plotly 인터랙티브 뷰어 직렬화 중 오류가 발생했습니다: {html.escape(str(exc))}</div>'
+            )
+    else:
+        plotly_div_html = (
+            '<div class="muted-note">현재 실행 환경에서 Plotly 3D 뷰어가 비활성화되어 있어 인터랙티브 뷰어가 포함되지 않았습니다. '
+            '위 2번 섹션의 정적 3D 비교 이미지를 참고해 주세요.</div>'
+        )
+
+    truss_status_str = (
+        f"ON ({truss_pattern}, {truss_panels}패널, h={truss_h_m:.2f}m)"
+        if truss_girder_active
+        else "OFF (하현재 타이/기본)"
+    )
+    brace_status_str = f"ON (A={bracing_area_cm2:.2f} cm²)" if bracing_enabled else "OFF"
+
+    doc_html = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{html.escape(project_name)} — PyNiteFEA 3D 구조해석 리포트</title>
+  <style>
+    @page {{
+      size: A4 portrait;
+      margin: 11mm 10mm 12mm 10mm;
+    }}
+    * {{
+      box-sizing: border-box;
+    }}
+    body {{
+      margin: 0;
+      padding: 0;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.55;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }}
+    .page-shell {{
+      max-width: 1120px;
+      margin: 22px auto 40px auto;
+      padding: 0 18px;
+    }}
+    .cover-header {{
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 58%, #0f4c81 100%);
+      color: #f8fafc;
+      border-radius: 14px;
+      padding: 24px 28px;
+      margin-bottom: 18px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    }}
+    .cover-top {{
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }}
+    .cover-eyebrow {{
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #93c5fd;
+      margin-bottom: 6px;
+    }}
+    .cover-title {{
+      margin: 0;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }}
+    .cover-sub {{
+      margin: 6px 0 0 0;
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }}
+    .print-btn {{
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 9px 15px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }}
+    .print-btn:hover {{
+      background: rgba(255, 255, 255, 0.24);
+    }}
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 18px;
+    }}
+    .kpi-box {{
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }}
+    .kpi-label {{
+      font-size: 11px;
+      color: #bae6fd;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }}
+    .kpi-val {{
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffffff;
+      line-height: 1.4;
+    }}
+    .kpi-sub {{
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-top: 3px;
+      line-height: 1.35;
+    }}
+    .card {{
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }}
+    .avoid-break {{
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }}
+    .sec-heading {{
+      margin: 0 0 4px 0;
+      font-size: 17px;
+      font-weight: 800;
+      color: #0f172a;
+      border-left: 4px solid #0284c7;
+      padding-left: 10px;
+    }}
+    .sub-heading {{
+      margin: 0 0 4px 0;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }}
+    .sec-sub, .stage-desc {{
+      margin: 0 0 10px 0;
+      font-size: 12.2px;
+      color: #475569;
+    }}
+    .notice-box {{
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-left: 4px solid #2563eb;
+      color: #1e3a8a;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      margin: 8px 0 12px 0;
+    }}
+    .ref-banner {{
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #334155;
+      margin-bottom: 10px;
+    }}
+    .table-wrap {{
+      width: 100%;
+      overflow-x: auto;
+    }}
+    .report-table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.8px;
+    }}
+    .report-table th, .report-table td {{
+      border: 1px solid #cbd5e1;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: middle;
+    }}
+    .report-table thead th {{
+      background: #f1f5f9;
+      color: #1e293b;
+      font-weight: 700;
+      white-space: nowrap;
+    }}
+    .report-table td.num {{
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }}
+    .report-table td.muted {{
+      color: #94a3b8;
+    }}
+    .stage-table td.stage-label {{
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+    }}
+    .stage-table tr.stage-final-row td {{
+      background: #f0f9ff;
+      font-weight: 600;
+    }}
+    .stage-table td.delta-down {{
+      background: #ecfdf5 !important;
+      color: #047857 !important;
+      font-weight: 700;
+      white-space: nowrap;
+    }}
+    .stage-table td.delta-up {{
+      background: #fff7ed !important;
+      color: #c2410c !important;
+      font-weight: 700;
+      white-space: nowrap;
+    }}
+    .stage-table td.delta-neutral {{
+      color: #475569;
+      white-space: nowrap;
+    }}
+    .cross-table th.metric-col, .cross-table th.metric-name {{
+      background: #f8fafc;
+      color: #1e293b;
+      font-weight: 600;
+      white-space: nowrap;
+    }}
+    .cross-table th.combo-col {{
+      text-align: center;
+    }}
+    .cross-table td.hl-warn {{
+      background: #fff1f2;
+      color: #be123c;
+      font-weight: 700;
+    }}
+    .cross-table td.hl-good {{
+      background: #ecfdf5;
+      color: #047857;
+      font-weight: 700;
+    }}
+    .formula-note {{
+      margin-top: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 11px;
+      color: #475569;
+      line-height: 1.6;
+    }}
+    .combo-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }}
+    .combo-grid-1 {{
+      grid-template-columns: 1fr;
+    }}
+    .combo-card {{
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 12px;
+      background: #ffffff;
+    }}
+    .combo-card-head {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.2px;
+      color: #0f172a;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }}
+    .badge {{
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      margin-left: 4px;
+    }}
+    .badge-uls {{
+      background: #dbeafe;
+      color: #1d4ed8;
+    }}
+    .scale-tag {{
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+      background: #f1f5f9;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }}
+    .combo-img-box {{
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #ffffff;
+      margin-bottom: 8px;
+    }}
+    .combo-img-box img {{
+      display: block;
+      width: 100%;
+      height: auto;
+    }}
+    .metric-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 8px;
+    }}
+    .metric-pill {{
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 5px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }}
+    .metric-uplift {{
+      background: #fff1f2;
+      border-color: #fecdd3;
+    }}
+    .metric-uplift .m-v {{
+      color: #be123c;
+    }}
+    .m-k {{
+      font-size: 10.2px;
+      color: #64748b;
+    }}
+    .m-v {{
+      font-size: 11.6px;
+      font-weight: 700;
+      color: #0f172a;
+      font-variant-numeric: tabular-nums;
+    }}
+    .combo-explain {{
+      margin: 0;
+      font-size: 11.5px;
+      color: #334155;
+      background: #f8fafc;
+      border-radius: 6px;
+      padding: 6px 9px;
+      border-left: 3px solid #94a3b8;
+    }}
+    .plotly-interactive-wrap {{
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 6px;
+      background: #ffffff;
+    }}
+    .print-only-note {{
+      display: none;
+      background: #f8fafc;
+      border: 1px dashed #94a3b8;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 11.5px;
+      color: #475569;
+    }}
+    .muted-note {{
+      color: #64748b;
+      font-size: 12px;
+      margin: 6px 0;
+    }}
+    .disclaimer-footer {{
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-left: 4px solid #475569;
+      border-radius: 10px;
+      padding: 13px 16px;
+      font-size: 11.5px;
+      color: #334155;
+      line-height: 1.65;
+      margin-top: 12px;
+    }}
+    @media (max-width: 820px) {{
+      .kpi-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+      .combo-grid {{
+        grid-template-columns: 1fr;
+      }}
+    }}
+    @media print {{
+      body {{
+        background: #ffffff;
+        font-size: 10.5px;
+      }}
+      .page-shell {{
+        max-width: none;
+        margin: 0;
+        padding: 0;
+      }}
+      .no-print {{
+        display: none !important;
+      }}
+      .cover-header {{
+        border-radius: 8px;
+        padding: 16px 18px;
+        box-shadow: none;
+        margin-bottom: 12px;
+      }}
+      .cover-title {{
+        font-size: 18px;
+      }}
+      .kpi-grid {{
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 10px;
+      }}
+      .kpi-box {{
+        padding: 7px 8px;
+      }}
+      .kpi-val {{
+        font-size: 11px;
+      }}
+      .kpi-sub {{
+        font-size: 9.5px;
+      }}
+      .card {{
+        box-shadow: none;
+        padding: 12px 13px;
+        margin-bottom: 10px;
+        border-radius: 8px;
+      }}
+      .report-table {{
+        font-size: 9.2px;
+      }}
+      .report-table th, .report-table td {{
+        padding: 3.5px 4.5px;
+      }}
+      .formula-note {{
+        font-size: 9px;
+        padding: 5px 7px;
+      }}
+      .combo-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }}
+      .combo-card {{
+        padding: 8px;
+      }}
+      .metric-pill {{
+        padding: 3px 5px;
+      }}
+      .m-k {{
+        font-size: 8.5px;
+      }}
+      .m-v {{
+        font-size: 9.5px;
+      }}
+      .plotly-interactive-wrap {{
+        display: none !important;
+      }}
+      .print-only-note {{
+        display: block !important;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="cover-header avoid-break">
+      <div class="cover-top">
+        <div>
+          <div class="cover-eyebrow">3D Space Frame Structural Cross-Verification Report · PyNiteFEA 3D</div>
+          <h1 class="cover-title">{html.escape(project_name)} — 3D 구조해석 교차 검증 리포트</h1>
+          <p class="cover-sub">
+            원본 모델: {html.escape(source_label)} &nbsp;|&nbsp;
+            해석 엔진: PyNiteFEA 3D ({html.escape(PYNITE_IMPORT_NAME)}) &nbsp;|&nbsp;
+            생성 시각: {html.escape(generated_at)}
+          </p>
+        </div>
+        <button type="button" class="print-btn no-print" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">프레임 제원</div>
+          <div class="kpi-val">{span_m:.2f}m × {frame_spans}연동 × {n_bays_z}베이</div>
+          <div class="kpi-sub">총 폭 {total_width_m:.1f}m · 총 길이 {total_length_m:.1f}m (베이 {bay_m:.2f}m)<br/>측고 {eave_h_m:.2f}m · 지붕고 {roof_h_m:.2f}m</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">지점 및 보강 조건</div>
+          <div class="kpi-val">{html.escape(base_support_kr)}</div>
+          <div class="kpi-sub">트러스 거더: {html.escape(truss_status_str)}<br/>X-가새(브레이싱): {html.escape(brace_status_str)}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">3D 모델 규모 · 연결 부재</div>
+          <div class="kpi-val">절점 {n_nodes}개 · 부재 {n_members}개</div>
+          <div class="kpi-sub">가새 {n_braces}개 · 트러스 사재 {n_truss_webs}개<br/>{html.escape(str(params.get("arch_tie_beam_spec", "")))} / {html.escape(str(params.get("arch_purlin_spec", "")))}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">하중 · 교차 검증 기준</div>
+          <div class="kpi-val">지배 ULS: {html.escape(governing_uls)}</div>
+          <div class="kpi-sub">골짜기 적설 ×{valley_snow_factor:.2f} · 지진계수 Cs={seismic_cs:.3f}<br/>오차 경고 기준: &gt; {error_threshold:.1f}%</div>
+        </div>
+      </div>
+    </header>
+
+    <section class="card avoid-break">
+      <h2 class="sec-heading">1-1. 단계별 구조 보강 효과 비교 (쉬운 요약 · 기준 조합 {html.escape(stage_combo_id)})</h2>
+      <div class="notice-box">
+        ※ 1D와 3D의 큰 차이는 계산 오류가 아니라, 아래 2~4단계의 보강 부재(하현재·트러스·X-가새)가 힘을 나누어 받기 때문에 발생하는 정상적인 저감 효과입니다.
+      </div>
+      {stage_ref_html}
+      {stage_summary_html}
+    </section>
+
+    {stage_details_html}
+
+    <section class="card">
+      <h2 class="sec-heading">2. 다중 조합 3D 비교 그리드 ({len(combo_png_items)}개 전체 · 변형 형상 및 지점 반력)</h2>
+      <p class="sec-sub">선택된 모든 하중 조합의 3D 변형 형상, 주요 단면력, 양압(인발) 여부 및 보강 부재 축력을 한눈에 비교합니다.</p>
+      {combo_grid_html}
+    </section>
+
+    <section class="card avoid-break">
+      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어 (Plotly · {html.escape(plotly_cid)})</h2>
+      <p class="sec-sub">표시 모드: {html.escape(plotly_mode_label)}</p>
+      <div class="notice-box">
+        ※ HTML 파일에서는 마우스 회전·확대가 가능하며, PDF 인쇄 시에는 위 2번의 정적 3D 비교 이미지가 인쇄됩니다.
+      </div>
+      <div class="plotly-interactive-wrap">
+        {plotly_div_html}
+      </div>
+      <div class="print-only-note">
+        [PDF 인쇄 안내] 인터랙티브 3D Plotly 뷰어({html.escape(plotly_cid)} · {html.escape(plotly_mode_label)})는 웹 브라우저에서 HTML 파일을 열면 마우스 회전·확대·호버 확인이 가능합니다. 인쇄본에서는 위 2번 섹션의 정적 3D 비교 이미지를 확인해 주세요.
+      </div>
+    </section>
+
+    <footer class="disclaimer-footer avoid-break">
+      <strong>[해석 엔진 및 건축 인허가 안내]</strong><br/>
+      {html.escape(ENGINE_NOTE)}
+    </footer>
+  </div>
+</body>
+</html>
+"""
+    return doc_html.encode("utf-8")
+
+
 def _extract_section_spec_str(
     sections_obj: dict[str, Any],
     keys: tuple[str, ...],
@@ -5627,7 +6457,98 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     )
 
     # ---------------------------------------------------------------------------
-    # 1-2. 기존 상세 수치 교차 검증표 (Expander + 전치 세로형 출력, 원본 cross_df 불변)
+    # 1-2 ~ 1-5. 단계별 상세표 (stage_results_list 재사용 · 중복 계산 없음)
+    # ---------------------------------------------------------------------------
+    stage_detail_meta = [
+        (
+            "1-2. 1단계 상세표 (3D 기본 · 보강 OFF)",
+            "기둥·래프터와 종방향 연결 부재만으로 구성된 기본 3D 골조 해석 결과로, 1D 뼈대 모델과 가장 유사한 거동을 보입니다.",
+            False,
+            False,
+        ),
+        (
+            "1-3. 2단계 상세표 (+처마 하현재 타이)",
+            "처마 높이의 하현재 타이(인장재)가 추가되어 지붕 벌어짐을 구속하므로 지붕 휨모멘트(Mmax)와 단변 처마 변위(δx)가 줄어듭니다.",
+            False,
+            False,
+        ),
+        (
+            "1-4. 3단계 상세표 (+트러스 거더 래티스)",
+            "트러스 거더 래티스가 추가되어 지붕 하중을 축력으로 분산하므로 1D 대비 Mmax가 크게 저감됩니다.",
+            True,
+            False,
+        ),
+        (
+            "1-5. 4단계 상세표 (+X-가새 · 최종 모델)",
+            "지붕·측벽 X-가새(브레이싱)가 추가되어 단변·장변 횡력(풍하중·지진하중)에 대한 흔들림(δx, δz)을 효과적으로 제어합니다.",
+            True,
+            True,
+        ),
+    ]
+    stage_detail_entries: list[tuple[str, str, pd.DataFrame, list[tuple[str, str]]]] = []
+    for st_idx, (exp_title, one_liner, st_truss_on, st_brace_on) in enumerate(stage_detail_meta):
+        st_res_cur = stage_results_list[st_idx][3]
+        if st_brace_on and len(stage_results_list) >= 4:
+            _, st_cross_df = build_tables(
+                data=data,
+                result_main=st_res_cur,
+                result_braced=stage_results_list[3][3],
+                result_unbraced=stage_results_list[2][3],
+                bracing_enabled=True,
+                truss_girder_active=st_truss_on,
+            )
+            st_display_cols = list(CSV_EXPORT_COLUMNS) + [
+                c
+                for c in (
+                    "처마 δx(mm)",
+                    "ON δx(mm)",
+                    "OFF δx(mm)",
+                    "횡변위 감소율(%)",
+                    "장변변위 감소율(%)",
+                )
+                if c in st_cross_df.columns
+            ]
+        else:
+            _, st_cross_df = build_tables(
+                data=data,
+                result_main=st_res_cur,
+                result_braced=None,
+                result_unbraced=None,
+                bracing_enabled=False,
+                truss_girder_active=st_truss_on,
+            )
+            st_display_cols = list(CSV_EXPORT_COLUMNS) + [
+                c for c in ("처마 δx(mm)",) if c in st_cross_df.columns
+            ]
+
+        st_transposed_df, st_formula_notes = transpose_cross_dataframe_for_display(
+            st_cross_df[st_display_cols]
+        )
+        stage_detail_entries.append((exp_title, one_liner, st_transposed_df, st_formula_notes))
+
+        with st.expander(exp_title, expanded=False):
+            st.caption(one_liner)
+            st.dataframe(
+                style_cross_dataframe(st_transposed_df, error_threshold),
+                use_container_width=True,
+                hide_index=False,
+                height=min(620, 42 + 35 * len(st_transposed_df)),
+            )
+            if st_formula_notes:
+                st_footnote_items = " &nbsp;·&nbsp; ".join(
+                    f"<b>{html.escape(cid)}</b>: {html.escape(fm)}"
+                    for cid, fm in st_formula_notes
+                )
+                st.markdown(
+                    f'<div style="font-size:0.78rem;color:#475569;line-height:1.65;margin-top:0.25rem;'
+                    f'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.55rem 0.75rem;">'
+                    f"<b>조합식 안내</b><br>{st_footnote_items}"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+
+    # ---------------------------------------------------------------------------
+    # 1-6. 현재 사이드바 설정 상세 수치 교차 검증표 (Expander + 전치 세로형 출력, 원본 cross_df 불변)
     # ---------------------------------------------------------------------------
     display_cross_cols = list(CSV_EXPORT_COLUMNS) + ["처마 δx(mm)"]
     if compare_bracing and result_braced is not None and result_unbraced is not None:
@@ -5636,7 +6557,10 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     transposed_cross_df, cross_formula_notes = transpose_cross_dataframe_for_display(
         cross_df[display_cross_cols]
     )
-    with st.expander("상세 수치 교차 검증표 (엔지니어용 · 9개 조합 전체)", expanded=False):
+    with st.expander(
+        "1-6. 현재 사이드바 설정 상세 교차 검증표 (엔지니어용 · 9개 조합 전체)",
+        expanded=False,
+    ):
         st.dataframe(
             style_cross_dataframe(transposed_cross_df, error_threshold),
             use_container_width=True,
@@ -5979,6 +6903,10 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         ]
     )
 
+    plotly_fig: Any = None
+    plotly_cid: str = primary_combo
+    plotly_mode_label: str = "변위 컨투어 (Displacement)"
+
     with tab_plotly:
         if PLOTLY_AVAILABLE:
             plotly_target_opts = selected_combos if selected_combos else [primary_combo]
@@ -6201,6 +7129,54 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name="struct_verification_bundle.json",
             mime="application/json",
             use_container_width=True,
+        )
+
+    report_png_items = (
+        combo_png_items
+        if combo_png_items
+        else ([(primary_combo, diagram_png_bytes, primary_scale)] if diagram_png_bytes is not None else [])
+    )
+    report_project_name = project_prefix if project_prefix else source_label
+    report_file_name = (
+        f"{project_prefix}_3d_structural_report.html"
+        if project_prefix
+        else "greenhouse_3d_structural_report.html"
+    )
+    html_report_bytes = build_3d_html_report_bytes(
+        project_name=report_project_name,
+        source_label=source_label,
+        params=params,
+        pynite_3d_meta=pynite_3d_meta,
+        result_main=result_main,
+        governing_uls=governing_uls,
+        error_threshold=error_threshold,
+        stage_combo_id=stage_combo_id,
+        stage_df=stage_df,
+        stage_js_m=stage_js_m,
+        stage_js_ry=stage_js_ry,
+        stage_detail_entries=stage_detail_entries,
+        combo_png_items=report_png_items,
+        recommended_reasons=recommended_reasons,
+        plotly_fig=plotly_fig,
+        plotly_cid=plotly_cid,
+        plotly_mode_label=plotly_mode_label,
+    )
+    rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
+    with rep_btn_col:
+        st.download_button(
+            label="3D 구조해석 리포트 HTML 다운로드",
+            data=html_report_bytes,
+            file_name=report_file_name,
+            mime="text/html; charset=utf-8",
+            use_container_width=True,
+            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
+        )
+    with rep_guide_col:
+        st.markdown(
+            '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
+            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
+            '</div>',
+            unsafe_allow_html=True,
         )
 
     freecad_script_bytes = build_freecad_script_bytes(
