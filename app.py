@@ -8434,6 +8434,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         label: str,
         text_side: str = "left",
         text_h: float | None = None,
+        offset_mult: float = 1.15,
     ) -> None:
         th_val = float(text_h) if text_h is not None else txt_sm
         tick = max(180.0, th_val * 0.45)
@@ -8443,14 +8444,14 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_line((x_dim, y0 - tick * 0.5), (x_dim, y1 + tick * 0.5), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_dim - tick * 0.6, y0 - tick * 0.6), (x_dim + tick * 0.6, y0 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_dim - tick * 0.6, y1 - tick * 0.6), (x_dim + tick * 0.6, y1 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
-        offset = -th_val * 0.85 if text_side == "left" else th_val * 0.85
+        offset = -th_val * offset_mult if text_side == "left" else th_val * offset_mult
         _add_text_centered(label, x_dim + offset, (y0 + y1) * 0.5, th_val, "A-DIM", rotation=90.0)
 
     # -----------------------------------------------------------------------
     # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
     # -----------------------------------------------------------------------
     top_bubble_y = total_len + dim_step * 3.65 + bubble_r
-    left_bubble_x = -dim_step * 2.55 - bubble_r
+    left_bubble_x = -dim_step * 2.85 - bubble_r
 
     for idx, gx in enumerate(x_grid_coords, start=1):
         msp.add_line(
@@ -8461,14 +8462,35 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_circle((gx, top_bubble_y), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
         _add_text_centered(f"X{idx}", gx, top_bubble_y, bubble_txt_h, "A-GRID")
 
-    for idx, gy in enumerate(y_grid_coords, start=1):
-        msp.add_line(
-            (left_bubble_x + bubble_r, gy),
-            (total_w + grid_ext, gy),
-            dxfattribs={"layer": "A-GRID"},
-        )
-        msp.add_circle((left_bubble_x, gy), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
-        _add_text_centered(f"Y{idx}", left_bubble_x, gy, bubble_txt_h, "A-GRID")
+    # 좌측 Y2/Y3 그리드 버블: 중앙 복도 폭이 좁아 버블이 겹칠 경우 Y2 하향 / Y3 상향 오프셋 + 꺾임선 처리
+    y_bubble_ys = list(y_grid_coords)
+    min_y_bubble_gap = bubble_r * 2.45
+    if len(y_bubble_ys) >= 4 and (y_bubble_ys[2] - y_bubble_ys[1]) < min_y_bubble_gap:
+        shift_y = (min_y_bubble_gap - (y_bubble_ys[2] - y_bubble_ys[1])) * 0.5
+        y_bubble_ys[1] = max(y_bubble_ys[0] + min_y_bubble_gap * 0.75, y_bubble_ys[1] - shift_y)
+        y_bubble_ys[2] = min(y_bubble_ys[3] - min_y_bubble_gap * 0.75, y_bubble_ys[2] + shift_y)
+
+    jog_x = left_bubble_x + bubble_r + max(grid_ext * 0.45, bubble_r * 0.85)
+    for idx, (gy, by) in enumerate(zip(y_grid_coords, y_bubble_ys), start=1):
+        if abs(by - gy) > 1e-3:
+            msp.add_line(
+                (left_bubble_x + bubble_r, by),
+                (jog_x, gy),
+                dxfattribs={"layer": "A-GRID"},
+            )
+            msp.add_line(
+                (jog_x, gy),
+                (total_w + grid_ext, gy),
+                dxfattribs={"layer": "A-GRID"},
+            )
+        else:
+            msp.add_line(
+                (left_bubble_x + bubble_r, gy),
+                (total_w + grid_ext, gy),
+                dxfattribs={"layer": "A-GRID"},
+            )
+        msp.add_circle((left_bubble_x, by), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
+        _add_text_centered(f"Y{idx}", left_bubble_x, by, bubble_txt_h, "A-GRID")
 
     # -----------------------------------------------------------------------
     # 2. A-DIM: 상단 3단 치수선 & 좌측 치수선
@@ -8477,12 +8499,42 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     dim_y2 = total_len + dim_step * 1.95
     dim_y3 = total_len + dim_step * 2.95
 
-    # 상단 1단: 스팬 간격 + 관리동 폭 (다연동 시 폭 비례 폰트 축소로 겹침 방지)
-    for i in range(len(x_grid_coords) - 1):
-        xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
-        seg_mm = xb - xa
-        seg_txt_h = min(txt_sm * 0.92, max(280.0, seg_mm * 0.17))
-        _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}", text_h=seg_txt_h)
+    # 상단 1단: 스팬 간격 + 관리동 폭
+    # 다연동(>6스팬) 시 모든 스팬 치수 틱은 유지하되 대표 1스팬(8,000) + 중앙 합산(8,000 × N = 합계)으로 표기해 겹침 원천 방지
+    if frame_spans > 6:
+        tick_1 = max(180.0, txt_sm * 0.38)
+        rep_txt_h = min(txt_sm * 0.72, max(280.0, span_mm * 0.17))
+        msp.add_line((gh_x0 - tick_1 * 0.5, dim_y1), (gh_x1 + tick_1 * 0.5, dim_y1), dxfattribs={"layer": "A-DIM"})
+        for s_i in range(frame_spans + 1):
+            gx_i = gh_x0 + s_i * span_mm
+            msp.add_line((gx_i, total_len), (gx_i, dim_y1 + tick_1 * 0.6), dxfattribs={"layer": "A-DIM"})
+            msp.add_line(
+                (gx_i - tick_1 * 0.6, dim_y1 - tick_1 * 0.6),
+                (gx_i + tick_1 * 0.6, dim_y1 + tick_1 * 0.6),
+                dxfattribs={"layer": "A-DIM"},
+            )
+        # 대표 첫 스팬 1개만 단위 스팬 치수 표기 + 재배동 중앙에 통합 스팬식 표기
+        _add_text_centered(
+            f"{span_mm:,.0f}",
+            gh_x0 + span_mm * 0.5,
+            dim_y1 + rep_txt_h * 0.78,
+            rep_txt_h,
+            "A-DIM",
+        )
+        _add_text_centered(
+            f"{span_mm:,.0f} × {frame_spans} = {gh_w:,.0f}",
+            (gh_x0 + gh_x1) * 0.5,
+            dim_y1 + txt_sm * 0.68,
+            txt_sm * 0.86,
+            "A-DIM",
+        )
+        _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y1, f"{mgmt_w:,.0f}", text_h=txt_sm * 0.86)
+    else:
+        for i in range(len(x_grid_coords) - 1):
+            xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
+            seg_mm = xb - xa
+            seg_txt_h = min(txt_sm * 0.90, max(280.0, seg_mm * 0.17))
+            _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}", text_h=seg_txt_h)
 
     # 상단 2단: 재배동 + 관리동
     _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
@@ -8491,15 +8543,32 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     # 상단 3단: 전체 폭
     _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
 
-    # 좌측 1단: 하부 재배구역 / 중앙 복도 / 상부 재배구역
-    dim_x1 = -dim_step * 0.95
-    dim_x2 = -dim_step * 1.90
-    _add_v_dim(0.0, corr_y0, 0.0, dim_x1, f"하부 {zone_h:,.0f}")
-    _add_v_dim(corr_y0, corr_y1, 0.0, dim_x1, f"복도 {corr_w:,.0f}")
-    _add_v_dim(corr_y1, total_len, 0.0, dim_x1, f"상부 {zone_h:,.0f}")
+    # 좌측 1단: 하부/상부 재배구역은 치수선 바깥(좌측), 좁은 중앙 복도는 축소 폰트로 안쪽(우측) 분리 배치
+    dim_x1 = -dim_step * 0.98
+    dim_x2 = -dim_step * 2.12
+    _add_v_dim(0.0, corr_y0, 0.0, dim_x1, f"하부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
+    _add_v_dim(
+        corr_y0,
+        corr_y1,
+        0.0,
+        dim_x1,
+        f"복도 {corr_w:,.0f}",
+        text_side="right",
+        text_h=txt_sm * 0.72,
+        offset_mult=1.22,
+    )
+    _add_v_dim(corr_y1, total_len, 0.0, dim_x1, f"상부 {zone_h:,.0f}", text_side="left", offset_mult=1.18)
 
     # 좌측 2단: 전체 길이
-    _add_v_dim(0.0, total_len, 0.0, dim_x2, f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)")
+    _add_v_dim(
+        0.0,
+        total_len,
+        0.0,
+        dim_x2,
+        f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)",
+        text_side="left",
+        offset_mult=1.18,
+    )
 
     # -----------------------------------------------------------------------
     # 3. A-WALL: 재배동 외곽선, 관리동 외곽선, 중앙 복도, 북측 단열벽
@@ -8618,8 +8687,18 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     th = max(ty1 - ty0, 800.0)
     _add_rect(tx0, ty0, tx1, ty1, "M-TANK")
 
-    # 탱크 구역 3개 슬롯: 냉수 축냉조 / 온수 축열조 / 원수 탱크 ×N
-    def _draw_tank(cx: float, cy: float, cell_w: float, cell_h: float, real_dia_m: float, title: str, sub: str) -> None:
+    # 탱크 구역 3개 슬롯: 냉수축냉조 / 온수축열조 / 원수 #N (원·셀 안쪽 깔끔 정렬)
+    per_raw_m3 = raw_m3 / float(max(raw_cnt, 1))
+
+    def _draw_tank(
+        cx: float,
+        cy: float,
+        cell_w: float,
+        cell_h: float,
+        real_dia_m: float,
+        title: str,
+        spec_line: str,
+    ) -> None:
         real_r = (real_dia_m * scale) * 0.5
         max_r = max(250.0, min(cell_w, cell_h) * 0.38)
         scaled_down = real_r > max_r
@@ -8627,38 +8706,38 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_circle((cx, cy), radius=r_draw, dxfattribs={"layer": "M-TANK"})
         msp.add_circle((cx, cy), radius=r_draw * 0.88, dxfattribs={"layer": "M-TANK"})
         # 중심 십자선
-        cr = r_draw * 0.25
+        cr = r_draw * 0.22
         msp.add_line((cx - cr, cy), (cx + cr, cy), dxfattribs={"layer": "M-TANK"})
         msp.add_line((cx, cy - cr), (cx, cy + cr), dxfattribs={"layer": "M-TANK"})
 
-        lbl_h = min(txt_sm * 0.78, max(200.0, min(cell_w, cell_h) * 0.085))
-        _add_text_centered(title, cx, cy + lbl_h * 0.85, lbl_h, "G-TEXT")
-        dim_line = f"실치수 Ø{real_dia_m:.2f}m (축소)" if scaled_down else f"Ø{real_dia_m:.2f}m"
-        _add_text_centered(dim_line, cx, cy - lbl_h * 0.55, lbl_h * 0.82, "G-TEXT")
-        if sub:
-            _add_text_centered(sub, cx, cy - lbl_h * 1.80, lbl_h * 0.78, "G-TEXT")
+        # 원/셀 내부에 넘치지 않도록 min(cell_w, cell_h) * 0.055 및 반지름 비례 클램프
+        lbl_h = min(
+            txt_sm * 0.65,
+            max(180.0, min(cell_w, cell_h) * 0.055),
+            max(180.0, r_draw * 0.24),
+        )
+        _add_text_centered(title, cx, cy + lbl_h * 0.65, lbl_h, "G-TEXT")
+        _add_text_centered(spec_line, cx, cy - lbl_h * 0.70, lbl_h * 0.88, "G-TEXT")
 
     if tw >= th:
         # 3열 가로 배치
         col_w = tw / 3.0
-        _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "냉수 축냉조", "")
-        _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "온수 축열조", "")
-        # 원수 탱크 (수량에 따라 상하 분할)
+        _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
+        _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "온수축열조", f"Ø{hot_dia_m:.1f}m")
         sub_h = th / float(min(raw_cnt, 2))
         for r_i in range(min(raw_cnt, 2)):
             cy = ty0 + sub_h * (r_i + 0.5)
-            sub_txt = f"{raw_m3:.1f}m³ (×{raw_cnt})" if r_i == 0 else f"원수 #{r_i + 1}"
-            _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"원수 탱크 #{r_i + 1}", sub_txt)
+            _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
     else:
         # 2행 배치 (상단: 냉수/온수, 하단: 원수 ×2)
         half_h = th * 0.5
         half_w = tw * 0.5
-        _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "냉수 축냉조", "")
-        _draw_tank(tx0 + half_w * 1.5, ty0 + half_h * 1.5, half_w, half_h, hot_dia_m, "온수 축열조", "")
+        _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
+        _draw_tank(tx0 + half_w * 1.5, ty0 + half_h * 1.5, half_w, half_h, hot_dia_m, "온수축열조", f"Ø{hot_dia_m:.1f}m")
         sub_w = tw / float(min(raw_cnt, 2))
         for r_i in range(min(raw_cnt, 2)):
             cx = tx0 + sub_w * (r_i + 0.5)
-            _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 탱크 #{r_i + 1}", f"{raw_m3:.1f}m³")
+            _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
 
     # 관리동 참고 실 구획 (사무실 / 제어실 / 저온저장고 / 선별·포장 / 화장실)
     rx0, ry0, rx1, ry1 = room_box
@@ -8666,28 +8745,37 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     rh = max(ry1 - ry0, 800.0)
     _add_rect(rx0, ry0, rx1, ry1, "M-TANK")
 
-    room_lbl_h = min(txt_sm * 0.78, max(200.0, min(rw, rh) * 0.08))
+    def _fit_room_text_h(label: str, cell_w: float, cell_h: float) -> float:
+        char_units = max(len(label.strip()), 2) * 1.25
+        by_w = (cell_w * 0.74) / char_units
+        by_h = cell_h * 0.20
+        return max(180.0, min(txt_sm * 0.68, by_w, by_h))
+
     # 상단 3실(사무실, 제어실, 화장실) + 하단 2실(저온저장고, 선별/포장)
     mid_ry = ry0 + rh * 0.52
+    top_rh = max(ry1 - mid_ry, 400.0)
+    bot_rh = max(mid_ry - ry0, 400.0)
     msp.add_line((rx0, mid_ry), (rx1, mid_ry), dxfattribs={"layer": "M-TANK"})
     # 상단 분할
     top_x1 = rx0 + rw * 0.40
     top_x2 = rx0 + rw * 0.76
     msp.add_line((top_x1, mid_ry), (top_x1, ry1), dxfattribs={"layer": "M-TANK"})
     msp.add_line((top_x2, mid_ry), (top_x2, ry1), dxfattribs={"layer": "M-TANK"})
-    _add_text_centered("사무실", (rx0 + top_x1) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h, "G-TEXT")
-    _add_text_centered("제어실", (top_x1 + top_x2) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h, "G-TEXT")
-    _add_text_centered("화장실", (top_x2 + rx1) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h * 0.9, "G-TEXT")
+    _add_text_centered("사무실", (rx0 + top_x1) * 0.5, (mid_ry + ry1) * 0.5, _fit_room_text_h("사무실", top_x1 - rx0, top_rh), "G-TEXT")
+    _add_text_centered("제어실", (top_x1 + top_x2) * 0.5, (mid_ry + ry1) * 0.5, _fit_room_text_h("제어실", top_x2 - top_x1, top_rh), "G-TEXT")
+    _add_text_centered("화장실", (top_x2 + rx1) * 0.5, (mid_ry + ry1) * 0.5, _fit_room_text_h("화장실", rx1 - top_x2, top_rh), "G-TEXT")
     # 하단 분할
     bot_x1 = rx0 + rw * 0.45
     msp.add_line((bot_x1, ry0), (bot_x1, mid_ry), dxfattribs={"layer": "M-TANK"})
-    _add_text_centered("저온저장고", (rx0 + bot_x1) * 0.5, (ry0 + mid_ry) * 0.5, room_lbl_h, "G-TEXT")
-    _add_text_centered("선별/포장", (bot_x1 + rx1) * 0.5, (ry0 + mid_ry) * 0.5, room_lbl_h, "G-TEXT")
+    bot_cy = ry0 + bot_rh * 0.56
+    _add_text_centered("저온저장고", (rx0 + bot_x1) * 0.5, bot_cy, _fit_room_text_h("저온저장고", bot_x1 - rx0, bot_rh), "G-TEXT")
+    _add_text_centered("선별/포장", (bot_x1 + rx1) * 0.5, bot_cy, _fit_room_text_h("선별/포장", rx1 - bot_x1, bot_rh), "G-TEXT")
+    foot_h = _fit_room_text_h("관리동 참고 구획 (실 배치 예시)", rw, rh * 0.35)
     _add_text_centered(
         "관리동 참고 구획 (실 배치 예시)",
         (rx0 + rx1) * 0.5,
-        ry0 + room_lbl_h * 0.85,
-        room_lbl_h * 0.72,
+        ry0 + foot_h * 1.15,
+        min(foot_h, txt_sm * 0.52),
         "G-TEXT",
     )
 
@@ -8709,17 +8797,17 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     sl_y = elev_y0 + eave_h
     rl_y = elev_y0 + total_h
 
-    # 레벨 기준선 (GL ±0, SL +측고, RL +총고) — 광폭 부지에서도 라벨 겹침 방지
-    elev_txt_h = min(txt_sm * 0.85, max(350.0, eave_h * 0.24))
+    # 레벨 기준선 (GL ±0, SL +측고, RL +총고) — GL·SL은 각 기준선 아래쪽, RL은 마루선 위쪽으로 완전 분리
+    elev_txt_h = min(txt_sm * 0.72, max(350.0, eave_h * 0.22))
     lv_left = left_bubble_x
     lv_right = total_w + grid_ext * 1.2
     msp.add_line((lv_left, elev_y0), (lv_right, elev_y0), dxfattribs={"layer": "A-WALL"})
     msp.add_line((lv_left, sl_y), (lv_right, sl_y), dxfattribs={"layer": "A-GRID"})
     msp.add_line((lv_left, rl_y), (lv_right, rl_y), dxfattribs={"layer": "A-GRID"})
 
-    _add_text_left("GL ±0", lv_left, elev_y0 - elev_txt_h * 1.15, elev_txt_h, "G-TEXT")
-    _add_text_left(f"SL +{eave_h_m:.2f}m", lv_left, sl_y - elev_txt_h * 1.05, elev_txt_h, "G-TEXT")
-    _add_text_left(f"RL +{eave_h_m + roof_h_m:.2f}m", lv_left, rl_y + elev_txt_h * 0.35, elev_txt_h, "G-TEXT")
+    _add_text_left("GL ±0", lv_left, elev_y0 - elev_txt_h * 1.45, elev_txt_h, "G-TEXT")
+    _add_text_left(f"SL +{eave_h_m:.2f}m", lv_left, sl_y - elev_txt_h * 1.55, elev_txt_h, "G-TEXT")
+    _add_text_left(f"RL +{eave_h_m + roof_h_m:.2f}m", lv_left, rl_y + elev_txt_h * 0.75, elev_txt_h, "G-TEXT")
 
     # 재배동 남측 입면 (기둥 + Venlo 톱니 지붕 프로파일 + 외곽 X-가새)
     ridges_per_span = 3 if span_m >= 9.6 else 2
@@ -8983,7 +9071,9 @@ def _korean_to_ascii_preview_text(text: str) -> str:
         ("관리동 입면", "MGMT BLDG ELEV"),
         ("재배동 입면", "GREENHOUSE ELEV"),
         ("냉수 축냉조", "COLD BUFFER"),
+        ("냉수축냉조", "COLD BUF"),
         ("온수 축열조", "HOT BUFFER"),
+        ("온수축열조", "HOT BUF"),
         ("원수 탱크", "RAW TANK"),
         ("원수 ", "RAW "),
         ("저온저장고", "COLD STOR."),
@@ -9446,10 +9536,16 @@ def render_dxf_preview_png_bytes(
         in_per_unit = min(avail_w_in / x_span, avail_h_in / y_span)
         pts_per_unit = in_per_unit * 72.0
 
-        # 5) 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링
+        # 5) 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링 (CAD Text Mask/Wipeout 적용)
         for rec in text_records:
             # DXF cap-height -> Matplotlib fontsize(pt) 환산 및 가독성 클램프
             fs_pt = max(4.2, min(rec["height"] * pts_per_unit * 0.92, 18.0))
+            is_grid_bubble = rec.get("layer", "").upper() == "A-GRID"
+            text_bbox = (
+                {"facecolor": "white", "edgecolor": "none", "pad": 0.12, "alpha": 0.85}
+                if is_grid_bubble
+                else {"facecolor": "white", "edgecolor": "none", "pad": 0.35, "alpha": 0.88}
+            )
             text_kwargs: dict[str, Any] = {
                 "fontsize": fs_pt,
                 "color": rec["color"],
@@ -9457,6 +9553,7 @@ def render_dxf_preview_png_bytes(
                 "va": rec["va"],
                 "rotation": rec["rotation"],
                 "rotation_mode": "anchor",
+                "bbox": text_bbox,
                 "zorder": 20,
                 "clip_on": False,
             }
