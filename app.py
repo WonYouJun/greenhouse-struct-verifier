@@ -3355,10 +3355,15 @@ def sanitize_filename_prefix(raw_prefix: str) -> str:
 def extract_project_prefix(data: dict[str, Any]) -> str:
     """입력 JSON에 프로젝트명 메타데이터가 있으면 파일명 접두어로 추출합니다."""
     proj_obj = data.get("project") if isinstance(data.get("project"), dict) else {}
+    proj_meta = data.get("project_meta") if isinstance(data.get("project_meta"), dict) else {}
     meta_obj = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    inputs_obj = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
     for cand in (
         data.get("project_prefix"),
         data.get("project_name"),
+        proj_meta.get("site_name"),
+        proj_meta.get("project_name"),
+        inputs_obj.get("site_name"),
         proj_obj.get("prefix"),
         proj_obj.get("name"),
         meta_obj.get("project_name"),
@@ -7405,70 +7410,397 @@ def _a000_lookup(containers: list[Any], keys: tuple[str, ...]) -> Any:
     return None
 
 
+def is_prefeed_json(data: Any) -> bool:
+    """
+    업로드된 JSON이 `anastruct_pynite_v1` 구조해석 스키마(`nodes`, `elements`, `supports`)가
+    아닌 Pre-FEED 계산기(V91 등) 내보내기 JSON인지 판별합니다.
+    """
+    if not isinstance(data, dict):
+        return False
+    has_struct_core = all(
+        isinstance(data.get(k), list) and len(data[k]) > 0
+        for k in ("nodes", "elements", "supports")
+    ) and isinstance(data.get("geometry"), dict) and isinstance(data.get("loads_kpa"), dict)
+    if has_struct_core:
+        return False
+
+    inputs_obj = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    outputs_obj = data.get("outputs") if isinstance(data.get("outputs"), dict) else {}
+    modules_obj = outputs_obj.get("modules") if isinstance(outputs_obj.get("modules"), dict) else {}
+
+    if isinstance(data.get("inputs"), dict) and any(
+        k in inputs_obj
+        for k in ("arch_span_m", "W_site", "L_site", "arch_eave_h_m", "arch_section_m", "site_name")
+    ):
+        return True
+    if "module_1_structure" in modules_obj or "module_5_energy_buffer" in modules_obj:
+        return True
+    if any(k in data for k in ("arch_span_m", "W_site", "L_site")):
+        return True
+    return False
+
+
+def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Pre-FEED 계산기(`greenhouse_prefeed_calculator91.html`) 내보내기 JSON을
+    `anastruct_pynite_v1` 호환 `struct_analysis` JSON으로 자동 변환합니다.
+
+    - 3D FEA 해석용 대표 2D 골조(`nodes`, `elements`, `supports`, `geometry`, `material`, `loads_kpa`)를
+      `inputs` 및 `outputs.modules.module_1_structure`에서 자동 생성합니다.
+    - 원본 Pre-FEED 메타데이터(`project_meta`, `envelope`, `inputs`, `outputs`, `management`, `tanks`)를
+      그대로 보존해 `extract_plan_drawing_meta()`가 전체 부지 치수(예: 26연동×8m=208m, L=94.5m,
+      관리동 동측 32m, 설비 탱크 제원, 북측 100mm 우레탄 판넬)로 `A-000` 도면을 작도할 수 있게 합니다.
+    """
+    raw = prefeed_data if isinstance(prefeed_data, dict) else {}
+    inputs = raw.get("inputs") if isinstance(raw.get("inputs"), dict) else {}
+    outputs = raw.get("outputs") if isinstance(raw.get("outputs"), dict) else {}
+    modules = outputs.get("modules") if isinstance(outputs.get("modules"), dict) else {}
+    m1 = modules.get("module_1_structure") if isinstance(modules.get("module_1_structure"), dict) else {}
+    m2 = modules.get("module_2_water") if isinstance(modules.get("module_2_water"), dict) else {}
+    m5 = modules.get("module_5_energy_buffer") if isinstance(modules.get("module_5_energy_buffer"), dict) else {}
+    m6 = modules.get("module_6_semi_closed") if isinstance(modules.get("module_6_semi_closed"), dict) else {}
+    m7 = modules.get("module_7_water_balance") if isinstance(modules.get("module_7_water_balance"), dict) else {}
+    proj_meta = raw.get("project_meta") if isinstance(raw.get("project_meta"), dict) else {}
+    struct_sub = raw.get("struct_analysis") if isinstance(raw.get("struct_analysis"), dict) else {}
+    env = (
+        raw.get("envelope")
+        if isinstance(raw.get("envelope"), dict)
+        else (struct_sub.get("envelope") if isinstance(struct_sub.get("envelope"), dict) else {})
+    )
+
+    # 기본 구조 제원 추출
+    span_m = _a000_to_float(_a000_lookup([inputs, m6, raw], ("arch_span_m", "span_m")), default=8.0, min_val=2.0)
+    bay_m = _a000_to_float(_a000_lookup([inputs, raw], ("arch_section_m", "section_bay_m", "bay_m")), default=4.5, min_val=1.5)
+    eave_h_m = _a000_to_float(_a000_lookup([inputs, m6, raw], ("arch_eave_h_m", "eave_h_m")), default=6.0, min_val=2.0)
+    roof_h_m = _a000_to_float(_a000_lookup([inputs, raw], ("arch_roof_h_m", "roof_h_m")), default=1.0, min_val=0.3)
+    truss_h_m = _a000_to_float(_a000_lookup([inputs, m1, raw], ("arch_truss_height_m", "truss_height_m")), default=0.5, min_val=0.0)
+
+    # 전체 부지 치수 (A-000 도면용 보존)
+    w_site_m = _a000_to_float(_a000_lookup([inputs, m6, raw], ("W_site", "w_site")), default=span_m * 2.0, min_val=span_m)
+    l_site_m = _a000_to_float(_a000_lookup([inputs, m6, raw], ("L_site", "l_site", "length_m")), default=bay_m * 3.0, min_val=bay_m)
+    site_span_count = _a000_to_int(
+        _a000_lookup([m1, inputs, raw], ("arch_span_count", "total_spans", "site_spans")),
+        default=max(1, int(round(w_site_m / max(span_m, 1e-6)))),
+        min_val=1,
+    )
+    site_section_count = _a000_to_int(
+        _a000_lookup([m1, inputs, raw], ("arch_section_count", "total_sections")),
+        default=max(1, int(round(l_site_m / max(bay_m, 1e-6)))),
+        min_val=1,
+    )
+
+    # 3D PyNite FEA용 대표 단위 골조 연동 수 (26연동 전체를 3D FEA로 풀지 않고 대표 2연동 모델 생성)
+    frame_spans = 2 if site_span_count >= 2 else 1
+
+    # 부재 단면 규격 추출 및 등가 A, I 계산
+    col_spec = str(_a000_lookup([inputs, m1, raw], ("arch_col_spec",)) or "SHS 100x100x3.2t")
+    truss_spec = str(_a000_lookup([inputs, m1, raw], ("arch_truss_spec",)) or "SHS 100x100x4.0t")
+    truss_web_spec = str(_a000_lookup([inputs, m1, raw], ("arch_truss_web_spec",)) or DEFAULT_TRUSS_WEB_SPEC)
+    tie_beam_spec = str(_a000_lookup([raw, inputs, m1], ("arch_tie_beam_spec",)) or DEFAULT_TIE_BEAM_SPEC)
+    purlin_spec = str(_a000_lookup([raw, inputs, m1], ("arch_purlin_spec",)) or DEFAULT_PURLIN_SPEC)
+    side_girt_spec = str(_a000_lookup([raw, inputs, m1], ("arch_side_girt_spec",)) or DEFAULT_SIDE_GIRT_SPEC)
+
+    col_a, col_i, col_label = parse_truss_web_section(col_spec, default_spec="SHS 100x100x3.2t")
+    raf_a, raf_i, raf_label = parse_truss_web_section(truss_spec, default_spec="SHS 100x100x4.0t")
+
+    # 하중 (kPa) 추출
+    dl_kpa = _a000_to_float(
+        _a000_lookup([m1, inputs, raw], ("q_dead_total_kpa", "ref_dl_struct_kpa", "DL")),
+        default=0.45,
+        min_val=0.05,
+    )
+    ll_crop_kpa = _a000_to_float(
+        _a000_lookup([m1, inputs, raw], ("ref_ll_crop_kpa", "ref_ll_crop_auto_kpa", "LL_crop")),
+        default=0.15,
+        min_val=0.0,
+    )
+    ll_maint_kpa = _a000_to_float(
+        _a000_lookup([inputs, m1, raw], ("ref_ll_maint_kpa", "LL_maint")),
+        default=0.20,
+        min_val=0.0,
+    )
+    snow_kpa = _a000_to_float(
+        _a000_lookup([m1, inputs, raw], ("geo_snow_eff_kpa", "geo_snow_load_kpa", "Snow")),
+        default=0.50,
+        min_val=0.0,
+    )
+    wind_v_ms = _a000_to_float(_a000_lookup([inputs, raw], ("geo_wind_speed_ms",)), default=30.0, min_val=5.0)
+    fallback_qz = round(0.5 * 1.25 * (wind_v_ms ** 2) / 1000.0, 4)
+    wind_qz_kpa = _a000_to_float(
+        _a000_lookup([m1, inputs, raw], ("geo_wind_press_kpa", "q_env_kpa", "ref_q_env_kpa", "Wind_qz")),
+        default=fallback_qz,
+        min_val=0.05,
+    )
+    seismic_cs = _a000_to_float(_a000_lookup([inputs, m1, raw], ("seismic_cs",)), default=0.08, min_val=0.0)
+
+    # 2D 대표 골조 절점 / 부재 / 고정 지점 생성
+    nodes: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        nodes.append({"id": i, "x_m": round(i * span_m, 4), "y_m": 0.0})
+    for i in range(frame_spans + 1):
+        nodes.append({"id": frame_spans + 1 + i, "x_m": round(i * span_m, 4), "y_m": round(eave_h_m, 4)})
+    for i in range(frame_spans):
+        nodes.append(
+            {
+                "id": (frame_spans + 1) * 2 + i,
+                "x_m": round(i * span_m + span_m * 0.5, 4),
+                "y_m": round(eave_h_m + roof_h_m, 4),
+            }
+        )
+
+    elements: list[dict[str, Any]] = []
+    for i in range(frame_spans + 1):
+        role = "col_windward" if i == 0 else ("col_leeward" if i == frame_spans else "col_interior")
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": i,
+                "j": frame_spans + 1 + i,
+                "A_m2": col_a,
+                "I_m4": col_i,
+                "role": role,
+                "spec": col_label,
+            }
+        )
+    for i in range(frame_spans):
+        left_eave = frame_spans + 1 + i
+        right_eave = frame_spans + 1 + i + 1
+        ridge = (frame_spans + 1) * 2 + i
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": left_eave,
+                "j": ridge,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_left",
+                "spec": raf_label,
+            }
+        )
+        elements.append(
+            {
+                "id": len(elements) + 1,
+                "i": ridge,
+                "j": right_eave,
+                "A_m2": raf_a,
+                "I_m4": raf_i,
+                "role": "rafter_right",
+                "spec": raf_label,
+            }
+        )
+
+    supports = [{"node": i, "rx": True, "ry": True, "rz": True} for i in range(frame_spans + 1)]
+
+    # 관리동·복도·탱크 정규화 메타 (원본 키도 그대로 병합 보존)
+    mgmt_side_raw = _a000_lookup([env, inputs, raw], ("mgmt_bldg_side", "mgmt_side", "side")) or "east"
+    mgmt_side = "west" if any(t in str(mgmt_side_raw).lower() for t in ("west", "left", "서", "좌")) else "east"
+    mgmt_width_m = _a000_to_float(
+        _a000_lookup([env, inputs, raw], ("mgmt_bldg_width_m", "mgmt_width_m", "width_m")),
+        default=32.0,
+        min_val=4.0,
+    )
+    corridor_w_m = _a000_to_float(
+        _a000_lookup([inputs, m6, raw], ("sc_central_corridor_w_m", "central_corridor_w_m", "corridor_w_m")),
+        default=bay_m,
+        min_val=1.5,
+    )
+    hot_dia_m = _a000_to_float(
+        _a000_lookup([m5, raw], ("heat_buffer_diam_m", "hot_buffer_dia_m")),
+        default=13.2,
+        min_val=1.0,
+    )
+    cold_dia_m = _a000_to_float(
+        _a000_lookup([m5, raw], ("cold_buffer_diam_m", "cold_buffer_dia_m")),
+        default=32.5,
+        min_val=1.0,
+    )
+    raw_tank_m3 = _a000_to_float(
+        _a000_lookup([m2, m7, raw], ("mep_raw_tank_total_m3", "raw_tank_total_m3", "raw_tank_m3")),
+        default=739.5,
+        min_val=10.0,
+    )
+    raw_tank_count = _a000_to_int(
+        _a000_lookup([m2, raw], ("mep_raw_tank_count", "raw_tank_count")),
+        default=2,
+        min_val=1,
+    )
+
+    site_name = str(
+        _a000_lookup([proj_meta, inputs, raw], ("site_name", "project_name")) or "Pre-FEED 온실 프로젝트"
+    ).strip()
+
+    converted: dict[str, Any] = {
+        "python_solver_schema": "anastruct_pynite_v1",
+        "engine_version": str(proj_meta.get("engine_version") or "prefeed-v91"),
+        "project_name": site_name,
+        "project_meta": proj_meta,
+        "envelope": env,
+        "management": {
+            "side": mgmt_side,
+            "width_m": round(mgmt_width_m, 3),
+        },
+        "tanks": {
+            "hot_buffer_dia_m": round(hot_dia_m, 2),
+            "cold_buffer_dia_m": round(cold_dia_m, 2),
+            "raw_tank_m3": round(raw_tank_m3, 1),
+            "raw_tank_count": int(raw_tank_count),
+        },
+        "inputs": inputs,
+        "outputs": outputs,
+        "arch_truss_web_spec": truss_web_spec,
+        "arch_tie_beam_spec": tie_beam_spec,
+        "arch_purlin_spec": purlin_spec,
+        "arch_side_girt_spec": side_girt_spec,
+        "geometry": {
+            "span_m": round(span_m, 4),
+            "frame_spans": int(frame_spans),
+            "site_spans": int(site_span_count),
+            "site_sections": int(site_section_count),
+            "W_site": round(w_site_m, 3),
+            "L_site": round(l_site_m, 3),
+            "length_m": round(l_site_m, 3),
+            "corridor_w_m": round(corridor_w_m, 3),
+            "eave_h_m": round(eave_h_m, 4),
+            "roof_h_m": round(roof_h_m, 4),
+            "truss_height_m": round(truss_h_m, 4),
+            "section_bay_m": round(bay_m, 4),
+            "base_support": "fixed",
+            "arch_truss_web_spec": truss_web_spec,
+            "arch_tie_beam_spec": tie_beam_spec,
+            "arch_purlin_spec": purlin_spec,
+            "arch_side_girt_spec": side_girt_spec,
+        },
+        "sections": {
+            "column": {"spec": col_label, "A_m2": col_a, "I_m4": col_i},
+            "rafter": {"spec": raf_label, "A_m2": raf_a, "I_m4": raf_i},
+            "arch_truss_web_spec": truss_web_spec,
+            "arch_tie_beam_spec": tie_beam_spec,
+            "arch_purlin_spec": purlin_spec,
+            "arch_side_girt_spec": side_girt_spec,
+        },
+        "material": {"E_mpa": 205000.0, "Fy_mpa": 275.0},
+        "loads_kpa": {
+            "DL": round(dl_kpa, 4),
+            "LL_crop": round(ll_crop_kpa, 4),
+            "LL_maint": round(ll_maint_kpa, 4),
+            "Snow": round(snow_kpa, 4),
+            "Wind_qz": round(wind_qz_kpa, 4),
+            "seismic_cs": round(seismic_cs, 4),
+        },
+        "seismic": {"cs": round(seismic_cs, 4)},
+        "nodes": nodes,
+        "elements": elements,
+        "supports": supports,
+        "governing": {"uls_combo_id": "LC2"},
+        "results_by_combo": [],
+        "_prefeed_converted": True,
+        "_prefeed_summary": {
+            "site_name": site_name,
+            "w_site_m": round(w_site_m, 2),
+            "l_site_m": round(l_site_m, 2),
+            "site_spans": int(site_span_count),
+            "span_m": round(span_m, 2),
+            "frame_spans_fea": int(frame_spans),
+            "mgmt_side": mgmt_side,
+            "mgmt_width_m": round(mgmt_width_m, 2),
+            "corridor_w_m": round(corridor_w_m, 2),
+        },
+    }
+    return converted
+
+
 def extract_plan_drawing_meta(
     data: dict[str, Any] | None,
     params: dict[str, Any] | None,
     pynite_3d_meta: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """
-    업로드된 JSON(`data`)과 현재 3D 해석 `params` / `pynite_3d_meta`에서
+    업로드된 JSON(`data`, Pre-FEED V91 또는 struct_analysis)과 현재 3D 해석 `params` / `pynite_3d_meta`에서
     A-000 기초 평면도 · 남측 입면도 생성에 필요한 제원을 안전하게 추출합니다.
-    누락된 키는 모두 기본값(Fallback)으로 채워져 하위 호환성을 보장합니다.
+    Pre-FEED 원본 부지 치수(`W_site`, `L_site`, `arch_span_count`, `module_2_water`, `module_5_energy_buffer`,
+    `envelope.north_wall` 등)가 있으면 전체 부지 치수로 우선 반영하며, 누락 키는 기본값으로 Fallback 합니다.
     """
     raw = data if isinstance(data, dict) else {}
     p = params if isinstance(params, dict) else {}
     meta3d = pynite_3d_meta if isinstance(pynite_3d_meta, dict) else {}
 
     geom = raw.get("geometry") if isinstance(raw.get("geometry"), dict) else {}
+    inputs = raw.get("inputs") if isinstance(raw.get("inputs"), dict) else {}
+    outputs = raw.get("outputs") if isinstance(raw.get("outputs"), dict) else {}
+    modules = outputs.get("modules") if isinstance(outputs.get("modules"), dict) else {}
+    m1 = modules.get("module_1_structure") if isinstance(modules.get("module_1_structure"), dict) else {}
+    m2 = modules.get("module_2_water") if isinstance(modules.get("module_2_water"), dict) else {}
+    m4 = modules.get("module_4_heating_emergency") if isinstance(modules.get("module_4_heating_emergency"), dict) else {}
+    m5 = modules.get("module_5_energy_buffer") if isinstance(modules.get("module_5_energy_buffer"), dict) else {}
+    m6 = modules.get("module_6_semi_closed") if isinstance(modules.get("module_6_semi_closed"), dict) else {}
+    m7 = modules.get("module_7_water_balance") if isinstance(modules.get("module_7_water_balance"), dict) else {}
     mgmt = raw.get("management") if isinstance(raw.get("management"), dict) else {}
-    env = raw.get("envelope") if isinstance(raw.get("envelope"), dict) else {}
+    struct_sub = raw.get("struct_analysis") if isinstance(raw.get("struct_analysis"), dict) else {}
+    env = (
+        raw.get("envelope")
+        if isinstance(raw.get("envelope"), dict)
+        else (struct_sub.get("envelope") if isinstance(struct_sub.get("envelope"), dict) else {})
+    )
     layout = raw.get("layout") if isinstance(raw.get("layout"), dict) else {}
     site = raw.get("site") if isinstance(raw.get("site"), dict) else {}
+    proj_meta = raw.get("project_meta") if isinstance(raw.get("project_meta"), dict) else {}
 
     span_m = _a000_to_float(
-        p.get("span_m") if p.get("span_m") is not None else geom.get("span_m"),
+        _a000_lookup([inputs, m6, p, geom, raw], ("arch_span_m", "span_m")),
         default=8.0,
         min_val=2.0,
     )
-    frame_spans = _a000_to_int(
-        p.get("frame_spans")
-        if p.get("frame_spans") is not None
-        else _a000_lookup([geom, raw], ("frame_spans", "spans", "n_spans", "num_spans")),
-        default=2,
-        min_val=1,
-    )
     section_bay_m = _a000_to_float(
-        p.get("section_bay_m")
-        if p.get("section_bay_m") is not None
-        else _a000_lookup([geom, raw], ("section_bay_m", "bay_m", "bay_spacing_m")),
+        _a000_lookup([inputs, p, geom, raw], ("arch_section_m", "section_bay_m", "bay_m", "bay_spacing_m")),
         default=4.5,
         min_val=1.5,
     )
-    n_bays_z = _a000_to_int(
-        meta3d.get("n_bays_z")
-        if meta3d.get("n_bays_z") is not None
-        else _a000_lookup([p, geom, raw], ("n_bays_z", "bays_z", "num_bays")),
-        default=3,
-        min_val=1,
-    )
     eave_h_m = _a000_to_float(
-        p.get("eave_h_m")
-        if p.get("eave_h_m") is not None
-        else _a000_lookup([geom, raw], ("eave_h_m", "eave_height_m", "column_height_m")),
+        _a000_lookup([inputs, m6, p, geom, raw], ("arch_eave_h_m", "eave_h_m", "eave_height_m", "column_height_m")),
         default=6.0,
         min_val=2.0,
     )
     roof_h_m = _a000_to_float(
-        p.get("roof_h_m")
-        if p.get("roof_h_m") is not None
-        else _a000_lookup([geom, raw], ("roof_h_m", "roof_height_m", "ridge_rise_m")),
+        _a000_lookup([inputs, p, geom, raw], ("arch_roof_h_m", "roof_h_m", "roof_height_m", "ridge_rise_m")),
         default=1.0,
         min_val=0.3,
     )
 
+    # 전체 부지 연동 수 (Pre-FEED module_1_structure.arch_span_count / W_site 우선, 없으면 3D 모델 frame_spans)
+    explicit_site_spans = _a000_lookup(
+        [m1, geom, inputs, raw],
+        ("arch_span_count", "site_spans", "total_spans"),
+    )
+    w_site_raw = _a000_lookup([inputs, m6, geom, site, raw], ("W_site", "w_site"))
+    if explicit_site_spans is not None:
+        frame_spans = _a000_to_int(explicit_site_spans, default=2, min_val=1)
+    elif w_site_raw is not None:
+        w_site_val = _a000_to_float(w_site_raw, default=span_m * 2.0, min_val=span_m)
+        frame_spans = max(1, int(round(w_site_val / max(span_m, 1e-6))))
+    else:
+        frame_spans = _a000_to_int(
+            p.get("frame_spans")
+            if p.get("frame_spans") is not None
+            else _a000_lookup([geom, raw], ("frame_spans", "spans", "n_spans", "num_spans")),
+            default=2,
+            min_val=1,
+        )
+
+    n_bays_z = _a000_to_int(
+        _a000_lookup([m1, geom], ("arch_section_count", "site_sections"))
+        if _a000_lookup([m1, geom], ("arch_section_count", "site_sections")) is not None
+        else (
+            meta3d.get("n_bays_z")
+            if meta3d.get("n_bays_z") is not None
+            else _a000_lookup([p, geom, raw], ("n_bays_z", "bays_z", "num_bays"))
+        ),
+        default=3,
+        min_val=1,
+    )
+
     corridor_raw = _a000_lookup(
-        [geom, layout, mgmt, env, raw],
-        ("corridor_w_m", "corridor_width_m", "central_corridor_w_m", "center_corridor_m"),
+        [inputs, m6, geom, layout, mgmt, env, raw],
+        ("sc_central_corridor_w_m", "central_corridor_w_m", "corridor_w_m", "corridor_width_m", "center_corridor_m"),
     )
     corridor_w_m = _a000_to_float(
         corridor_raw,
@@ -7476,59 +7808,60 @@ def extract_plan_drawing_meta(
         min_val=1.5,
     )
 
-    # 재배동 장변 길이: JSON 명시 길이 우선, 없으면 베이 간격 × 장변 베이 수 사용
+    # 재배동 장변 길이: Pre-FEED L_site / 명시 길이 우선, 없으면 베이 간격 × 장변 베이 수
     explicit_len_raw = _a000_lookup(
-        [geom, layout, site, raw],
-        ("length_m", "total_length_m", "greenhouse_length_m", "house_length_m"),
+        [inputs, m6, geom, layout, site, raw],
+        ("L_site", "l_site", "length_m", "total_length_m", "greenhouse_length_m", "house_length_m"),
     )
     default_len_m = max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)
     length_m = _a000_to_float(explicit_len_raw, default=default_len_m, min_val=max(corridor_w_m + 2.0, 6.0))
 
     # 관리동 방향 (기본 east)
     mgmt_side_raw = _a000_lookup(
-        [mgmt, env, layout, geom, raw],
+        [mgmt, env, inputs, m4, layout, geom, raw],
         ("side", "mgmt_bldg_side", "mgmt_side", "management_side", "position"),
     )
     side_str = str(mgmt_side_raw).strip().lower() if mgmt_side_raw is not None else "east"
-    if any(tok in side_str for tok in ("west", "left", "서", "좌")):
-        mgmt_side = "west"
-    else:
-        mgmt_side = "east"
+    mgmt_side = "west" if any(tok in side_str for tok in ("west", "left", "서", "좌")) else "east"
 
     # 관리동 폭 (기본 32.0m)
     mgmt_width_raw = _a000_lookup(
-        [mgmt, env, layout, geom, raw],
+        [mgmt, env, inputs, m4, layout, geom, raw],
         ("width_m", "mgmt_bldg_width_m", "mgmt_width_m", "management_width_m"),
     )
     mgmt_width_m = _a000_to_float(mgmt_width_raw, default=32.0, min_val=4.0)
 
-    # 북측 100mm 우레탄 판넬 단열벽 여부
+    # 북측 100mm 우레탄 판넬 단열벽 여부 (dict / str / bool 모두 지원)
+    def _is_urethane_indicator(val: Any) -> bool:
+        if val is None:
+            return False
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, dict):
+            joined = " ".join(
+                str(val.get(k) or "") for k in ("spec", "label_ko", "label_en", "type", "material")
+            ).lower()
+            return any(tok in joined for tok in ("urethane", "우레탄", "100mm", "100t", "sandwich", "샌드위치", "단열"))
+        s = str(val).strip().lower()
+        if s in ("true", "1", "yes", "y", "on"):
+            return True
+        return any(tok in s for tok in ("urethane", "우레탄", "100mm", "100t", "sandwich", "샌드위치", "판넬", "panel", "단열"))
+
     north_is_urethane = False
-    north_bool_raw = _a000_lookup(
-        [env, geom, raw],
-        ("north_is_urethane", "north_urethane", "north_urethane_100mm", "north_insulated_wall"),
-    )
-    if isinstance(north_bool_raw, bool):
-        north_is_urethane = north_bool_raw
-    elif north_bool_raw is not None:
-        nb_str = str(north_bool_raw).strip().lower()
-        if nb_str in ("true", "1", "yes", "y", "on"):
+    for cand_val in (
+        _a000_lookup([env, inputs, m4, geom, raw], ("north_is_urethane", "north_urethane", "north_urethane_100mm", "north_insulated_wall")),
+        env.get("north_wall"),
+        inputs.get("env_north_wall_spec"),
+        m4.get("env_north_wall_spec"),
+        m4.get("env_north_label_ko"),
+        _a000_lookup([env, geom, raw], ("north_wall_type", "north_wall_material", "north_cladding", "north_panel")),
+    ):
+        if _is_urethane_indicator(cand_val):
             north_is_urethane = True
-        elif any(tok in nb_str for tok in ("urethane", "우레탄", "100mm", "sandwich", "샌드위치", "단열")):
-            north_is_urethane = True
+            break
 
-    if not north_is_urethane:
-        north_spec_raw = _a000_lookup(
-            [env, geom, raw],
-            ("north_wall", "north_wall_type", "north_wall_material", "north_cladding", "north_panel"),
-        )
-        if north_spec_raw is not None:
-            ns_str = str(north_spec_raw).strip().lower()
-            if any(tok in ns_str for tok in ("urethane", "우레탄", "100mm", "100t", "sandwich", "샌드위치", "판넬", "panel", "단열")):
-                north_is_urethane = True
-
-    # 설비 탱크 제원 (tanks / module_summary / utilities 등 다중 경로 탐색)
-    tank_containers: list[Any] = []
+    # 설비 탱크 제원 (Pre-FEED module_5_energy_buffer / module_2_water / module_7_water_balance 우선)
+    tank_containers: list[Any] = [m5, m2, m7]
     for key in ("tanks", "utilities", "equipment", "hvac", "water", "thermal", "summary", "module_summary"):
         node = raw.get(key)
         if isinstance(node, dict):
@@ -7536,12 +7869,14 @@ def extract_plan_drawing_meta(
             sub_tanks = node.get("tanks")
             if isinstance(sub_tanks, dict):
                 tank_containers.append(sub_tanks)
-    tank_containers.extend([mgmt, raw])
+    if isinstance(outputs.get("summary"), dict):
+        tank_containers.append(outputs["summary"])
+    tank_containers.extend([mgmt, inputs, raw])
 
     hot_buffer_dia_m = _a000_to_float(
         _a000_lookup(
             tank_containers,
-            ("hot_buffer_dia_m", "hot_tank_dia_m", "thermal_buffer_dia_m", "hot_water_dia_m"),
+            ("heat_buffer_diam_m", "hot_buffer_dia_m", "hot_tank_dia_m", "thermal_buffer_dia_m", "hot_water_dia_m"),
         ),
         default=13.2,
         min_val=1.0,
@@ -7549,7 +7884,7 @@ def extract_plan_drawing_meta(
     cold_buffer_dia_m = _a000_to_float(
         _a000_lookup(
             tank_containers,
-            ("cold_buffer_dia_m", "cold_tank_dia_m", "chilled_buffer_dia_m", "cold_water_dia_m"),
+            ("cold_buffer_diam_m", "cold_buffer_dia_m", "cold_tank_dia_m", "chilled_buffer_dia_m", "cold_water_dia_m"),
         ),
         default=32.5,
         min_val=1.0,
@@ -7557,7 +7892,7 @@ def extract_plan_drawing_meta(
     raw_tank_m3 = _a000_to_float(
         _a000_lookup(
             tank_containers,
-            ("raw_tank_m3", "raw_water_tank_m3", "raw_tank_volume_m3", "raw_water_m3"),
+            ("mep_raw_tank_total_m3", "raw_tank_total_m3", "raw_tank_m3", "raw_water_tank_m3", "raw_tank_volume_m3"),
         ),
         default=739.5,
         min_val=10.0,
@@ -7565,20 +7900,25 @@ def extract_plan_drawing_meta(
     raw_tank_count = _a000_to_int(
         _a000_lookup(
             tank_containers,
-            ("raw_tank_count", "raw_water_tank_count", "raw_tanks"),
+            ("mep_raw_tank_count", "raw_tank_count", "raw_water_tank_count", "raw_tanks"),
         ),
         default=2,
         min_val=1,
     )
-    # 원수 탱크 직경(미지정 시 탱크 높이 5.0m 가정 등가 원통 직경 계산)
+    # 1기당 체적 기준 등가 직경 (높이 5.0m 가정)
+    unit_raw_m3 = raw_tank_m3 / float(max(raw_tank_count, 1))
     raw_tank_dia_m = _a000_to_float(
         _a000_lookup(tank_containers, ("raw_tank_dia_m", "raw_water_tank_dia_m")),
-        default=math.sqrt(4.0 * raw_tank_m3 / (math.pi * 5.0)),
+        default=math.sqrt(4.0 * unit_raw_m3 / (math.pi * 5.0)),
         min_val=1.0,
     )
 
-    prefix = extract_project_prefix(raw)
-    project_name = prefix if prefix else "그린하우스 A-000"
+    site_title_raw = _a000_lookup([proj_meta, inputs, raw], ("site_name", "project_name"))
+    if site_title_raw is not None and str(site_title_raw).strip():
+        project_name = str(site_title_raw).strip()
+    else:
+        prefix = extract_project_prefix(raw)
+        project_name = prefix if prefix else "그린하우스 A-000"
 
     return {
         "project_name": project_name,
@@ -7666,12 +8006,32 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         mgmt_x0, mgmt_x1 = 0.0, mgmt_w
         gh_x0, gh_x1 = mgmt_w, total_w
 
-    # 도면 크기 비례 텍스트/기호 기준 스케일
+    # X/Y 그리드 좌표를 먼저 계산해 다연동(예: 26연동×8m=208m)에서도 겹침 없는 스케일 산정
+    x_grid_coords: list[float] = []
+    if mgmt_side == "west":
+        x_grid_coords.append(0.0)
+        for i in range(frame_spans + 1):
+            x_grid_coords.append(gh_x0 + i * span_mm)
+    else:
+        for i in range(frame_spans + 1):
+            x_grid_coords.append(gh_x0 + i * span_mm)
+        x_grid_coords.append(total_w)
+    x_grid_coords = sorted({round(v, 3) for v in x_grid_coords})
+    y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
+
+    min_x_gap = (
+        min(x_grid_coords[i + 1] - x_grid_coords[i] for i in range(len(x_grid_coords) - 1))
+        if len(x_grid_coords) >= 2
+        else span_mm
+    )
+
+    # 도면 크기 비례 텍스트/기호 기준 스케일 (다연동 시 버블·치수 겹침 방지 클램프 포함)
     ref_dim = max(total_w, total_len, 24000.0)
-    txt_sm = max(320.0, ref_dim * 0.011)
-    txt_md = max(460.0, ref_dim * 0.015)
-    txt_lg = max(680.0, ref_dim * 0.022)
-    bubble_r = max(650.0, ref_dim * 0.021)
+    txt_sm = max(320.0, min(ref_dim * 0.011, 2400.0))
+    txt_md = max(460.0, min(ref_dim * 0.015, 3200.0))
+    txt_lg = max(680.0, min(ref_dim * 0.022, 4600.0))
+    bubble_r = min(max(650.0, ref_dim * 0.016), max(400.0, min_x_gap * 0.36))
+    bubble_txt_h = min(txt_sm * 0.90, bubble_r * 0.72)
     dim_step = max(1450.0, ref_dim * 0.042)
     grid_ext = max(1100.0, ref_dim * 0.032)
 
@@ -7680,26 +8040,42 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     doc.header["$MEASUREMENT"] = 1  # Metric
     msp = doc.modelspace()
 
+    # Standard 텍스트 스타일 안전 설정 (CAD/Matplotlib 호환)
+    try:
+        if "Standard" in doc.styles:
+            std_style = doc.styles.get("Standard")
+            std_style.dxf.font = "Arial.ttf"
+    except Exception:
+        pass
+
     # 사용 가능한 선종 확인
     center_lt = "CENTER" if "CENTER" in doc.linetypes else "DASHED"
     dashed_lt = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
 
-    # 고정 6개 레이어 정의 (ACI 색상 & 선종)
+    # 고정 6개 레이어 정의 (ACI 색상 & 선종 · A-WALL/G-TEXT는 ACI 7 검정/흰색 자동 반전)
     layer_specs = [
-        ("A-GRID", 8, center_lt),
-        ("A-DIM", 1, "CONTINUOUS"),
-        ("A-WALL", 7, "CONTINUOUS"),
-        ("S-BRAC", 5, dashed_lt),
-        ("M-TANK", 3, "CONTINUOUS"),
-        ("G-TEXT", 7, "CONTINUOUS"),
+        ("A-GRID", 8, center_lt, 13),
+        ("A-DIM", 1, "CONTINUOUS", 18),
+        ("A-WALL", 7, "CONTINUOUS", 35),
+        ("S-BRAC", 5, dashed_lt, 18),
+        ("M-TANK", 3, "CONTINUOUS", 25),
+        ("G-TEXT", 7, "CONTINUOUS", 18),
     ]
-    for lname, color_aci, ltype in layer_specs:
+    for lname, color_aci, ltype, lw in layer_specs:
         if lname in doc.layers:
             layer_obj = doc.layers.get(lname)
             layer_obj.dxf.color = color_aci
             layer_obj.dxf.linetype = ltype
+            try:
+                layer_obj.dxf.lineweight = lw
+            except Exception:
+                pass
         else:
-            doc.layers.add(lname, color=color_aci, linetype=ltype)
+            layer_obj = doc.layers.add(lname, color=color_aci, linetype=ltype)
+            try:
+                layer_obj.dxf.lineweight = lw
+            except Exception:
+                pass
 
     # 내부 도면 헬퍼
     def _add_rect(x0: float, y0: float, x1: float, y1: float, layer: str, close: bool = True) -> None:
@@ -7730,44 +8106,47 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         )
         ent.dxf.insert = (x, y)
 
-    def _add_h_dim(x0: float, x1: float, y_ref: float, y_dim: float, label: str) -> None:
-        tick = max(180.0, txt_sm * 0.45)
+    def _add_h_dim(
+        x0: float,
+        x1: float,
+        y_ref: float,
+        y_dim: float,
+        label: str,
+        text_h: float | None = None,
+    ) -> None:
+        th_val = float(text_h) if text_h is not None else txt_sm
+        tick = max(180.0, th_val * 0.45)
         msp.add_line((x0, y_ref), (x0, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x1, y_ref), (x1, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x0 - tick * 0.5, y_dim), (x1 + tick * 0.5, y_dim), dxfattribs={"layer": "A-DIM"})
         # 건축 사선 틱 마크
         msp.add_line((x0 - tick * 0.6, y_dim - tick * 0.6), (x0 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x1 - tick * 0.6, y_dim - tick * 0.6), (x1 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
-        _add_text_centered(label, (x0 + x1) * 0.5, y_dim + txt_sm * 0.72, txt_sm, "A-DIM")
+        _add_text_centered(label, (x0 + x1) * 0.5, y_dim + th_val * 0.72, th_val, "A-DIM")
 
-    def _add_v_dim(y0: float, y1: float, x_ref: float, x_dim: float, label: str, text_side: str = "left") -> None:
-        tick = max(180.0, txt_sm * 0.45)
+    def _add_v_dim(
+        y0: float,
+        y1: float,
+        x_ref: float,
+        x_dim: float,
+        label: str,
+        text_side: str = "left",
+        text_h: float | None = None,
+    ) -> None:
+        th_val = float(text_h) if text_h is not None else txt_sm
+        tick = max(180.0, th_val * 0.45)
         ext_dir = -1.0 if x_dim < x_ref else 1.0
         msp.add_line((x_ref, y0), (x_dim + ext_dir * tick * 0.6, y0), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_ref, y1), (x_dim + ext_dir * tick * 0.6, y1), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_dim, y0 - tick * 0.5), (x_dim, y1 + tick * 0.5), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_dim - tick * 0.6, y0 - tick * 0.6), (x_dim + tick * 0.6, y0 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x_dim - tick * 0.6, y1 - tick * 0.6), (x_dim + tick * 0.6, y1 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
-        offset = -txt_sm * 0.85 if text_side == "left" else txt_sm * 0.85
-        _add_text_centered(label, x_dim + offset, (y0 + y1) * 0.5, txt_sm, "A-DIM", rotation=90.0)
+        offset = -th_val * 0.85 if text_side == "left" else th_val * 0.85
+        _add_text_centered(label, x_dim + offset, (y0 + y1) * 0.5, th_val, "A-DIM", rotation=90.0)
 
     # -----------------------------------------------------------------------
     # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
     # -----------------------------------------------------------------------
-    x_grid_coords: list[float] = []
-    if mgmt_side == "west":
-        x_grid_coords.append(0.0)
-        for i in range(frame_spans + 1):
-            x_grid_coords.append(gh_x0 + i * span_mm)
-    else:
-        for i in range(frame_spans + 1):
-            x_grid_coords.append(gh_x0 + i * span_mm)
-        x_grid_coords.append(total_w)
-    # 중복 제거 및 정렬
-    x_grid_coords = sorted({round(v, 3) for v in x_grid_coords})
-
-    y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
-
     top_bubble_y = total_len + dim_step * 3.65 + bubble_r
     left_bubble_x = -dim_step * 2.55 - bubble_r
 
@@ -7778,7 +8157,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             dxfattribs={"layer": "A-GRID"},
         )
         msp.add_circle((gx, top_bubble_y), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
-        _add_text_centered(f"X{idx}", gx, top_bubble_y, txt_sm * 0.95, "A-GRID")
+        _add_text_centered(f"X{idx}", gx, top_bubble_y, bubble_txt_h, "A-GRID")
 
     for idx, gy in enumerate(y_grid_coords, start=1):
         msp.add_line(
@@ -7787,7 +8166,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             dxfattribs={"layer": "A-GRID"},
         )
         msp.add_circle((left_bubble_x, gy), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
-        _add_text_centered(f"Y{idx}", left_bubble_x, gy, txt_sm * 0.95, "A-GRID")
+        _add_text_centered(f"Y{idx}", left_bubble_x, gy, bubble_txt_h, "A-GRID")
 
     # -----------------------------------------------------------------------
     # 2. A-DIM: 상단 3단 치수선 & 좌측 치수선
@@ -7796,11 +8175,12 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     dim_y2 = total_len + dim_step * 1.95
     dim_y3 = total_len + dim_step * 2.95
 
-    # 상단 1단: 스팬 간격 + 관리동 폭
+    # 상단 1단: 스팬 간격 + 관리동 폭 (다연동 시 폭 비례 폰트 축소로 겹침 방지)
     for i in range(len(x_grid_coords) - 1):
         xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
         seg_mm = xb - xa
-        _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}")
+        seg_txt_h = min(txt_sm * 0.92, max(280.0, seg_mm * 0.17))
+        _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}", text_h=seg_txt_h)
 
     # 상단 2단: 재배동 + 관리동
     _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
@@ -7949,12 +8329,12 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_line((cx - cr, cy), (cx + cr, cy), dxfattribs={"layer": "M-TANK"})
         msp.add_line((cx, cy - cr), (cx, cy + cr), dxfattribs={"layer": "M-TANK"})
 
-        lbl_h = min(txt_sm * 0.82, max(200.0, cell_h * 0.085))
-        _add_text_centered(title, cx, cy + lbl_h * 0.8, lbl_h, "G-TEXT")
-        dim_line = f"실치수 Ø{real_dia_m:.1f}m (축소)" if scaled_down else f"Ø{real_dia_m:.1f}m"
-        _add_text_centered(dim_line, cx, cy - lbl_h * 0.55, lbl_h * 0.85, "G-TEXT")
+        lbl_h = min(txt_sm * 0.78, max(200.0, min(cell_w, cell_h) * 0.085))
+        _add_text_centered(title, cx, cy + lbl_h * 0.85, lbl_h, "G-TEXT")
+        dim_line = f"실치수 Ø{real_dia_m:.2f}m (축소)" if scaled_down else f"Ø{real_dia_m:.2f}m"
+        _add_text_centered(dim_line, cx, cy - lbl_h * 0.55, lbl_h * 0.82, "G-TEXT")
         if sub:
-            _add_text_centered(sub, cx, cy - lbl_h * 1.75, lbl_h * 0.8, "G-TEXT")
+            _add_text_centered(sub, cx, cy - lbl_h * 1.80, lbl_h * 0.78, "G-TEXT")
 
     if tw >= th:
         # 3열 가로 배치
@@ -8027,16 +8407,17 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     sl_y = elev_y0 + eave_h
     rl_y = elev_y0 + total_h
 
-    # 레벨 기준선 (GL ±0, SL +측고, RL +총고)
+    # 레벨 기준선 (GL ±0, SL +측고, RL +총고) — 광폭 부지에서도 라벨 겹침 방지
+    elev_txt_h = min(txt_sm * 0.85, max(350.0, eave_h * 0.24))
     lv_left = left_bubble_x
     lv_right = total_w + grid_ext * 1.2
     msp.add_line((lv_left, elev_y0), (lv_right, elev_y0), dxfattribs={"layer": "A-WALL"})
     msp.add_line((lv_left, sl_y), (lv_right, sl_y), dxfattribs={"layer": "A-GRID"})
     msp.add_line((lv_left, rl_y), (lv_right, rl_y), dxfattribs={"layer": "A-GRID"})
 
-    _add_text_left("GL ±0", lv_left, elev_y0 + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
-    _add_text_left(f"SL +{eave_h_m:.2f}m", lv_left, sl_y + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
-    _add_text_left(f"RL +{eave_h_m + roof_h_m:.2f}m", lv_left, rl_y + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
+    _add_text_left("GL ±0", lv_left, elev_y0 - elev_txt_h * 1.15, elev_txt_h, "G-TEXT")
+    _add_text_left(f"SL +{eave_h_m:.2f}m", lv_left, sl_y - elev_txt_h * 1.05, elev_txt_h, "G-TEXT")
+    _add_text_left(f"RL +{eave_h_m + roof_h_m:.2f}m", lv_left, rl_y + elev_txt_h * 0.35, elev_txt_h, "G-TEXT")
 
     # 재배동 남측 입면 (기둥 + Venlo 톱니 지붕 프로파일 + 외곽 X-가새)
     ridges_per_span = 3 if span_m >= 9.6 else 2
@@ -8076,21 +8457,20 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     door_h = min(4200.0, eave_h * 0.72)
     door_cx = (mgmt_x0 + mgmt_x1) * 0.5
     _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "A-WALL")
-    _add_text_centered("관리동 입면", door_cx, elev_y0 + door_h + (mgmt_roof_y - (elev_y0 + door_h)) * 0.5, txt_sm * 0.9, "G-TEXT")
+    _add_text_centered("관리동 입면", door_cx, elev_y0 + door_h + (mgmt_roof_y - (elev_y0 + door_h)) * 0.5, elev_txt_h, "G-TEXT")
     _add_text_centered(
         f"재배동 입면 ({frame_spans}연동 Venlo)",
         (gh_x0 + gh_x1) * 0.5,
         elev_y0 + eave_h * 0.5,
-        txt_sm * 0.92,
+        elev_txt_h,
         "G-TEXT",
     )
 
     # 입면 우측 높이 치수선 (측고 / 지붕고 / 총고)
     edim_x1 = total_w + dim_step * 0.95
     edim_x2 = total_w + dim_step * 1.95
-    _add_v_dim(elev_y0, sl_y, total_w, edim_x1, f"측고 {eave_h:,.0f}", text_side="right")
-    _add_v_dim(sl_y, rl_y, total_w, edim_x1, f"지붕 {roof_h:,.0f}", text_side="right")
-    _add_v_dim(elev_y0, rl_y, total_w, edim_x2, f"총고 {total_h:,.0f}", text_side="right")
+    _add_v_dim(elev_y0, sl_y, total_w, edim_x1, f"측고 {eave_h:,.0f}", text_side="right", text_h=elev_txt_h * 0.9)
+    _add_v_dim(elev_y0, rl_y, total_w, edim_x2, f"총고 {total_h:,.0f}", text_side="right", text_h=elev_txt_h * 0.9)
 
     # 남측 입면도 제목
     elev_title_y = elev_y0 - txt_lg * 1.55
@@ -8195,31 +8575,226 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     return stream.getvalue().encode("utf-8")
 
 
-def _configure_matplotlib_korean_font() -> str:
-    """시스템에 설치된 한글 폰트를 안전하게 탐색해 Matplotlib 기본 폰트로 설정합니다."""
-    preferred = [
+def _find_korean_ttf_font() -> tuple[str | None, str | None]:
+    """
+    시스템에 설치된 한글 TTF/OTF 폰트 `(font_family_name, font_file_path)`를 탐색합니다.
+    Linux/Streamlit Cloud 환경에서 한글 폰트가 없으면 `(None, None)`을 반환합니다.
+    """
+    preferred_names = (
         "NanumGothic",
         "NanumBarunGothic",
         "Malgun Gothic",
         "AppleGothic",
+        "Apple SD Gothic Neo",
         "Noto Sans CJK KR",
         "Noto Sans KR",
         "UnDotum",
-    ]
-    selected = "DejaVu Sans"
+        "Batang",
+        "Gulim",
+    )
+    preferred_paths = (
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "C:/Windows/Fonts/malgun.ttf",
+    )
     try:
         from matplotlib import font_manager
 
-        available_names = {f.name for f in font_manager.fontManager.ttflist}
-        for cand in preferred:
-            if cand in available_names:
-                selected = cand
-                break
-        plt.rcParams["font.family"] = [selected, "DejaVu Sans"]
-        plt.rcParams["axes.unicode_minus"] = False
+        # 1) Matplotlib 폰트 캐시에서 우선 탐색
+        by_name: dict[str, str] = {}
+        for f_entry in font_manager.fontManager.ttflist:
+            if f_entry.name not in by_name:
+                by_name[f_entry.name] = f_entry.fname
+        for cand in preferred_names:
+            if cand in by_name:
+                return cand, by_name[cand]
+
+        # 2) OS 표준 경로에 파일이 존재하면 직접 등록
+        for fpath in preferred_paths:
+            if os.path.isfile(fpath):
+                try:
+                    font_manager.fontManager.addfont(fpath)
+                    prop = font_manager.FontProperties(fname=fpath)
+                    return prop.get_name(), fpath
+                except Exception:
+                    continue
     except Exception:
+        pass
+    return None, None
+
+
+def _configure_matplotlib_korean_font() -> tuple[str, str | None, bool]:
+    """
+    한글 폰트를 탐색해 Matplotlib 기본 폰트로 설정하고
+    `(selected_family, font_path, has_korean_font)`를 반환합니다.
+    """
+    kr_name, kr_path = _find_korean_ttf_font()
+    if kr_name is not None:
+        plt.rcParams["font.family"] = [kr_name, "DejaVu Sans"]
         plt.rcParams["axes.unicode_minus"] = False
-    return selected
+        return kr_name, kr_path, True
+    plt.rcParams["font.family"] = ["DejaVu Sans"]
+    plt.rcParams["axes.unicode_minus"] = False
+    return "DejaVu Sans", None, False
+
+
+def _korean_to_ascii_preview_text(text: str) -> str:
+    """
+    서버(Linux/Streamlit Cloud 등)에 한글 폰트가 전혀 없을 때 PNG 미리보기에서
+    네모 깨짐(□)을 방지하기 위해 한글 라벨을 영문/숫자 건축 표기로 변환합니다.
+    (다운로드되는 원본 `.dxf` 파일에는 한글 표기가 그대로 유지됩니다.)
+    """
+    if not text or not re.search(r"[가-힣]", text):
+        return text
+
+    exact_note_map = {
+        "[NOTE · 설계 참고 및 인허가 안내]": "[NOTE] CONCEPTUAL PRE-FEED DRAWING DISCLAIMER",
+        "본 도면은 Pre-FEED 산출 데이터 기반으로 자동 생성된 개념설계 참고용 도면이며,": (
+            "Auto-generated conceptual plan from Pre-FEED data (reference only)."
+        ),
+        "건축 인허가 및 실시도면으로 사용하려면 관리동 내부 구획·피난 동선·설비 배관 등에 대해": (
+            "For building permit / construction use, licensed architect & MEP/structural"
+        ),
+        "건축사사무소 및 관계전문기술자의 추가 편집과 설계 검토·날인이 필요합니다.": (
+            "review, editing (mgmt rooms/egress/piping), and official stamp are required."
+        ),
+    }
+    if text in exact_note_map:
+        return exact_note_map[text]
+
+    replacements = [
+        ("1층 평면도 (1F FLOOR PLAN)", "1F FLOOR PLAN"),
+        ("남측 입면도 (SOUTH ELEVATION)", "SOUTH ELEVATION"),
+        ("1층 평면도 · 남측 입면도", "1F FLOOR PLAN / SOUTH ELEV"),
+        ("북측 단열벽 (우레탄 판넬 100mm)", "NORTH INSULATED WALL (URETHANE 100mm)"),
+        ("우레탄 판넬 100mm", "Urethane Panel 100mm"),
+        ("표준 유리/피복", "Standard Glazing"),
+        ("중앙 복도 (Corridor", "CENTRAL CORRIDOR ("),
+        ("상부 재배구역", "NORTH CULTIVATION ZONE"),
+        ("하부 재배구역", "SOUTH CULTIVATION ZONE"),
+        ("관리동 참고 구획 (실 배치 예시)", "MGMT REF. ROOMS (CONCEPT)"),
+        ("관리동 입면", "MGMT BLDG ELEV"),
+        ("재배동 입면", "GREENHOUSE ELEV"),
+        ("냉수 축냉조", "COLD BUFFER"),
+        ("온수 축열조", "HOT BUFFER"),
+        ("원수 탱크", "RAW TANK"),
+        ("원수 ", "RAW "),
+        ("저온저장고", "COLD STOR."),
+        ("선별/포장", "SORT/PACK"),
+        ("사무실", "OFFICE"),
+        ("제어실", "CTRL RM"),
+        ("화장실", "WC"),
+        ("전체 폭", "TOTAL W"),
+        ("전체 길이", "TOTAL L"),
+        ("재배동", "GREENHOUSE"),
+        ("관리동", "MGMT BLDG"),
+        ("동측(East)", "EAST"),
+        ("서측(West)", "WEST"),
+        ("동측", "EAST"),
+        ("서측", "WEST"),
+        ("실치수", "ACT"),
+        ("(축소)", "(SCALED)"),
+        ("하부", "SOUTH"),
+        ("상부", "NORTH"),
+        ("복도", "CORR"),
+        ("측고", "EAVE H"),
+        ("지붕", "ROOF H"),
+        ("총고", "TOTAL H"),
+        ("연동", " SPANS"),
+        ("폭 ", "W="),
+        ("그린하우스", "GREENHOUSE"),
+        ("·", "/"),
+        ("×", "x"),
+        ("Ø", "D="),
+        ("±", "+/-"),
+        ("³", "3"),
+    ]
+    out = text
+    for k_src, en_dst in replacements:
+        out = out.replace(k_src, en_dst)
+
+    # 남은 한글(프로젝트명 등)은 깨짐(□) 대신 깔끔한 ASCII/숫자 토큰만 유지
+    if re.search(r"[가-힣]", out):
+        stripped = re.sub(r"[가-힣]+", " ", out)
+        stripped = re.sub(r"\s+", " ", stripped).strip(" -_/")
+        out = stripped if stripped else "GREENHOUSE A-000"
+    return out
+
+
+def _enforce_preview_artist_visibility(ax: Any, kr_font_prop: Any = None) -> None:
+    """
+    흰 배경(`facecolor='white'`) 위에서 ACI 7(`A-WALL`, `G-TEXT`) 선·도형·글자가
+    흰색/투명으로 묻히지 않도록 후처리 색상·선두께·폰트를 보정합니다.
+    """
+    from matplotlib import colors as mcolors
+
+    dark_slate = (0.06, 0.09, 0.16, 1.0)  # #0f172a
+
+    def _is_too_light(color_val: Any) -> bool:
+        try:
+            rgba = mcolors.to_rgba(color_val)
+        except Exception:
+            return False
+        if rgba[3] <= 0.05:
+            return False
+        # 흰색/매우 밝은 회색은 흰 배경에서 보이지 않으므로 어두운 슬레이트로 반전
+        return (rgba[0] > 0.80 and rgba[1] > 0.80 and rgba[2] > 0.80)
+
+    # 1) Line2D (선·폴리라인)
+    for line in list(getattr(ax, "lines", [])):
+        try:
+            if _is_too_light(line.get_color()):
+                line.set_color(dark_slate)
+            lw = line.get_linewidth()
+            if lw is not None and lw < 0.75:
+                line.set_linewidth(0.85)
+        except Exception:
+            pass
+
+    # 2) Collections (LineCollection / PathCollection / PatchCollection)
+    for col in list(getattr(ax, "collections", [])):
+        try:
+            ec = col.get_edgecolor()
+            if ec is not None and len(ec) > 0:
+                new_ec = [dark_slate if _is_too_light(c) else tuple(c) for c in ec]
+                col.set_edgecolor(new_ec)
+            fc = col.get_facecolor()
+            if fc is not None and len(fc) > 0:
+                new_fc = [dark_slate if _is_too_light(c) else tuple(c) for c in fc]
+                col.set_facecolor(new_fc)
+            lws = col.get_linewidths()
+            if lws is not None and len(lws) > 0:
+                col.set_linewidths([max(float(w), 0.75) for w in lws])
+        except Exception:
+            pass
+
+    # 3) Patches (Circle / Polygon / PathPatch)
+    for patch in list(getattr(ax, "patches", [])):
+        try:
+            if _is_too_light(patch.get_edgecolor()):
+                patch.set_edgecolor(dark_slate)
+            if patch.get_fill() and _is_too_light(patch.get_facecolor()):
+                patch.set_facecolor(dark_slate)
+            lw = patch.get_linewidth()
+            if lw is not None and lw < 0.75:
+                patch.set_linewidth(0.85)
+        except Exception:
+            pass
+
+    # 4) Texts (표제란·치수·그리드 버블·NOTE)
+    for txt in list(getattr(ax, "texts", [])):
+        try:
+            if _is_too_light(txt.get_color()):
+                txt.set_color(dark_slate)
+            if kr_font_prop is not None:
+                txt.set_fontproperties(kr_font_prop)
+        except Exception:
+            pass
 
 
 def render_dxf_preview_png_bytes(
@@ -8230,50 +8805,103 @@ def render_dxf_preview_png_bytes(
     생성된 DXF 바이트를 `ezdxf.addons.drawing` + `MatplotlibBackend`로 렌더링해
     브라우저 표시용 PNG 바이트로 변환합니다.
 
-    오류를 삼키지 않고 `(png_bytes, None)` 또는 `(None, error_message)` 튜플을 반환해
-    미리보기 실패 시에도 DXF 원본 다운로드는 정상 동작하도록 분리합니다.
+    - 흰 배경(`BackgroundPolicy.WHITE`)에서 `A-WALL`/`G-TEXT`(ACI 7)가 묻히지 않도록
+      레이아웃 배경색·ColorPolicy 및 후처리 아티스트 색상 보정을 함께 적용합니다.
+    - 리눅스/Streamlit Cloud에 한글 폰트가 없을 경우 미리보기 임시 사본의 텍스트만
+      영문/숫자 표기로 안전 변환해 네모 깨짐(□)을 방지합니다(원본 DXF는 한글 유지).
+    - 오류를 삼키지 않고 `(png_bytes, None)` 또는 `(None, error_message)` 튜플을 반환합니다.
     """
     if not EZDXF_AVAILABLE or ezdxf is None:
         return None, f"ezdxf 미설치: {EZDXF_IMPORT_ERROR}"
 
     fig = None
     try:
+        from matplotlib import font_manager
         from ezdxf.addons.drawing import Frontend, RenderContext
         from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
-        _configure_matplotlib_korean_font()
+        kr_family, kr_path, has_korean_font = _configure_matplotlib_korean_font()
+        kr_font_prop = (
+            font_manager.FontProperties(fname=kr_path)
+            if kr_path is not None
+            else (font_manager.FontProperties(family=kr_family) if has_korean_font else None)
+        )
 
         dxf_text = dxf_bytes.decode("utf-8", errors="replace")
         doc = ezdxf.read(io.StringIO(dxf_text))
         msp = doc.modelspace()
 
-        fig = plt.figure(figsize=(14.0, 9.2), dpi=dpi, facecolor="white")
+        # 미리보기 임시 사본의 텍스트 스타일 및 한글 폰트 부재 시 ASCII 안전 변환
+        try:
+            if "Standard" in doc.styles:
+                std_style = doc.styles.get("Standard")
+                std_style.dxf.font = os.path.basename(kr_path) if kr_path else "DejaVuSans.ttf"
+        except Exception:
+            pass
+
+        if not has_korean_font:
+            for ent in msp.query("TEXT"):
+                try:
+                    orig_txt = str(ent.dxf.text or "")
+                    ent.dxf.text = _korean_to_ascii_preview_text(orig_txt)
+                except Exception:
+                    pass
+
+        fig = plt.figure(figsize=(15.0, 9.5), dpi=dpi, facecolor="white")
         ax = fig.add_axes([0.01, 0.01, 0.98, 0.98], facecolor="white")
 
         ctx = RenderContext(doc)
+        # LayoutProperties에 흰 배경을 명시해 ACI 7이 검정(#000000)으로 해석되게 강제
+        layout_props = None
+        try:
+            from ezdxf.addons.drawing.properties import LayoutProperties
+
+            layout_props = LayoutProperties.from_layout(msp)
+            layout_props.set_colors(bg="#ffffff")
+        except Exception:
+            layout_props = None
+
         backend = MatplotlibBackend(ax)
 
-        # ezdxf 버전별 Configuration 호환 (흰 배경 + 검정 자동 반전)
+        # ezdxf 버전별 Configuration 호환 (흰 배경 + ACI 7 검정 반전 / 컬러 유지)
+        frontend = None
         try:
             from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
 
-            cfg = Configuration.defaults().with_changes(
-                {
-                    "background_policy": BackgroundPolicy.WHITE,
-                    "color_policy": ColorPolicy.COLOR_SWAP_BW,
-                }
-            )
+            color_policy = getattr(ColorPolicy, "COLOR", None) or getattr(ColorPolicy, "BLACK", None)
+            try:
+                cfg = Configuration.defaults().with_changes(
+                    background_policy=BackgroundPolicy.WHITE,
+                    color_policy=color_policy,
+                )
+            except TypeError:
+                cfg = Configuration.defaults().with_changes(
+                    {
+                        "background_policy": BackgroundPolicy.WHITE,
+                        "color_policy": color_policy,
+                    }
+                )
             frontend = Frontend(ctx, backend, config=cfg)
         except Exception:
             frontend = Frontend(ctx, backend)
 
-        frontend.draw_layout(msp, finalize=True)
+        if layout_props is not None:
+            try:
+                frontend.draw_layout(msp, finalize=True, layout_properties=layout_props)
+            except TypeError:
+                frontend.draw_layout(msp, finalize=True)
+        else:
+            frontend.draw_layout(msp, finalize=True)
+
+        # 흰 배경 위 흰색/연한 아티스트 강제 검정 슬레이트 보정 + 한글 폰트 직접 바인딩
+        _enforce_preview_artist_visibility(ax, kr_font_prop=kr_font_prop)
+
         ax.set_aspect("equal", adjustable="box")
         ax.autoscale()
         ax.axis("off")
 
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.15)
+        fig.savefig(buf, format="png", dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.18)
         return buf.getvalue(), None
     except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
@@ -8352,7 +8980,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         uploaded_file = None
         if st.session_state["show_uploader_3d"] or not st.session_state["use_sample_3d"]:
             uploaded_file = st.file_uploader(
-                "struct_analysis JSON 파일 선택 (greenhouse_feed_app 내보내기 · anastruct_pynite_v1)",
+                "JSON 파일 선택 (struct_analysis · anastruct_pynite_v1 또는 Pre-FEED 계산기 V91 JSON 직접 지원)",
                 type=["json"],
                 key="struct_json_uploader_3d",
             )
@@ -8369,6 +8997,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             st.session_state["last_upload_hash_3d"] = None
             st.session_state["use_sample_3d"] = True
 
+    prefeed_auto_converted = False
     if not st.session_state["use_sample_3d"] and uploaded_file is not None and uploaded_bytes is not None:
         raw_bytes = uploaded_bytes
         source_label = uploaded_file.name
@@ -8377,6 +9006,9 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         except Exception as exc:
             st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
             st.stop()
+        if is_prefeed_json(data):
+            data = convert_prefeed_json_to_struct_json(data)
+            prefeed_auto_converted = True
     else:
         raw_bytes = sample_json_bytes
         source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
@@ -8385,10 +9017,21 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     validation_errors = validate_struct_json(data)
     if validation_errors:
         st.error(
-            "지원하지 않는 JSON 구조입니다. `anastruct_pynite_v1` 스키마 내보내기 파일인지 확인해 주세요.\n\n"
+            "지원하지 않는 JSON 구조입니다. `anastruct_pynite_v1` 구조해석 JSON 또는 Pre-FEED 계산기(V91) 내보내기 JSON인지 확인해 주세요.\n\n"
             + "\n".join(f"- {m}" for m in validation_errors)
         )
         st.stop()
+
+    if prefeed_auto_converted:
+        pf_info = data.get("_prefeed_summary") if isinstance(data.get("_prefeed_summary"), dict) else {}
+        pf_side_kr = "동측" if pf_info.get("mgmt_side") == "east" else "서측"
+        st.info(
+            f"**Pre-FEED 계산기 JSON 자동 변환 완료** — "
+            f"전체 부지 **{pf_info.get('w_site_m', 0):.1f}m × {pf_info.get('l_site_m', 0):.1f}m** "
+            f"({pf_info.get('site_spans', 2)}연동 × {pf_info.get('span_m', 8.0):.1f}m · "
+            f"관리동 {pf_side_kr} {pf_info.get('mgmt_width_m', 32.0):.1f}m · 복도 {pf_info.get('corridor_w_m', 4.0):.1f}m) "
+            f"메타데이터를 보존하고, 3D FEA 대표 **{pf_info.get('frame_spans_fea', 2)}연동** 골조 및 **A-000 전체 부지 도면** 생성을 활성화했습니다."
+        )
 
     params = extract_model_parameters(data)
     file_hash = hashlib.sha256(raw_bytes).hexdigest()
@@ -9698,14 +10341,20 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                         preview_png_bytes,
                         caption=(
                             f"A-000 1층 평면도 · 남측 입면도 ({plan_meta['project_name']}) | "
-                            f"재배동 {plan_meta['span_m']:.1f}m×{plan_meta['frame_spans']}연동 (L={plan_meta['length_m']:.1f}m) · "
+                            f"재배동 {plan_meta['span_m']:.1f}m×{plan_meta['frame_spans']}연동={plan_meta['span_m']*plan_meta['frame_spans']:.1f}m "
+                            f"(L={plan_meta['length_m']:.1f}m) · "
                             f"관리동 {plan_meta['mgmt_width_m']:.1f}m({side_label_kr}) · "
                             f"중앙 복도 {plan_meta['corridor_w_m']:.1f}m · {north_label_kr} · "
-                            f"온수 Ø{tanks_info['hot_buffer_dia_m']:.1f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.1f}m / "
-                            f"원수 {tanks_info['raw_tank_m3']:.1f}m³×{tanks_info['raw_tank_count']}"
+                            f"온수 Ø{tanks_info['hot_buffer_dia_m']:.2f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.2f}m / "
+                            f"원수 {tanks_info['raw_tank_m3']:.1f}m³×{tanks_info['raw_tank_count']}기"
                         ),
                         use_container_width=True,
                     )
+                    if _find_korean_ttf_font()[0] is None:
+                        st.caption(
+                            "※ 현재 실행 서버에 한글 TTF 폰트가 설치되어 있지 않아 PNG 미리보기는 영문/숫자 표기로 표시됩니다. "
+                            "상단에서 다운로드하는 `.dxf` 원본 파일에는 한글 표기가 그대로 포함되어 있습니다."
+                        )
                 else:
                     st.warning(
                         "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다.\n\n"

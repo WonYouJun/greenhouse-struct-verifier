@@ -1,0 +1,1708 @@
+{
+  "exported_at": "2026-12-27T13:33:36.788Z",
+  "project_meta": {
+    "site_name": "에이그린 유리온실 1단지 신축공사",
+    "region_code": "KR_YESAN",
+    "region_preset": "KR_YESAN",
+    "ref_design_code": "KDS_41_12_00",
+    "envelope_type": "glass",
+    "envelope_label_ko": "유리온실 (Venlo Glass)",
+    "envelope_label_en": "Glass Greenhouse (Venlo Glass)",
+    "climate_ref_period": null,
+    "climate_note": null,
+    "respondent": {
+      "name": "김진국",
+      "organization": "(주)하임원예건축건축사사무소",
+      "contact": "010-8355-1202/visionkjkj@naver.com",
+      "date": "2026-12-26"
+    },
+    "engine_version": "3.3.0"
+  },
+  "respondent": {
+    "name": "김진국",
+    "organization": "(주)하임원예건축건축사사무소",
+    "contact": "010-8355-1202/visionkjkj@naver.com",
+    "date": "2026-12-26"
+  },
+  "rain_source": "ASOS_10Y_GUMBEL_ESTIMATE_PROVISIONAL",
+  "rain_is_official": false,
+  "proxy_station_id": "177",
+  "rain_source_ref": "",
+  "target_env": {
+    "summer_day": {
+      "temp_c": 25,
+      "rh_pct": 72
+    },
+    "summer_night": {
+      "temp_c": 18,
+      "rh_pct": 72
+    },
+    "winter_day": {
+      "temp_c": 21,
+      "rh_pct": 65
+    },
+    "winter_night": {
+      "temp_c": 16,
+      "rh_pct": 72
+    },
+    "winter_night_min": {
+      "temp_c": 14,
+      "rh_pct": 72
+    },
+    "winter_predawn": {
+      "temp_c": 20,
+      "rh_pct": 70
+    },
+    "winter_predawn_enabled": false,
+    "winter_predawn_lead_min": null
+  },
+  "envelope": {
+    "envelope_type": "glass",
+    "directional_active": true,
+    "roof": {
+      "spec": "default",
+      "label_ko": "4mm 단판 강화/저철분 유리",
+      "label_en": "4mm Single Tempered/Low-Iron Glass",
+      "u_wm2k": 3.2,
+      "area_m2": 20561.94
+    },
+    "north_wall": {
+      "spec": "urethane_100mm",
+      "label_ko": "100mm 우레탄 판넬",
+      "label_en": "100mm Urethane Panel",
+      "u_wm2k": 0.24,
+      "solar_tau": 0,
+      "area_m2": 1310.4
+    },
+    "ews_wall": {
+      "spec": "glass_double_16mm",
+      "label_ko": "16mm 복층유리 (4+8+4)",
+      "label_en": "16mm Double Glazing (4+8+4)",
+      "u_wm2k": 2.9,
+      "area_south_m2": 1310.4,
+      "area_ew_m2": 1190.7,
+      "area_total_m2": 2501.1
+    },
+    "mgmt_bldg_side": "east",
+    "mgmt_bldg_width_m": 32,
+    "total_env_area_m2": 24373.44,
+    "u_avg_wm2k": 3.0101,
+    "summary_ko": "북측 100mm 우레탄 판넬 / 동·서·남측 16mm 복층유리 (4+8+4) 적용 가중 평균 U = 3.01 W/m²·K",
+    "summary_en": "North 100mm Urethane Panel / E/W/S 16mm Double Glazing (4+8+4) area-weighted U_avg = 3.01 W/m²·K"
+  },
+  "struct_analysis": {
+    "envelope": {
+      "envelope_type": "glass",
+      "directional_active": true,
+      "roof": {
+        "spec": "default",
+        "label_ko": "4mm 단판 강화/저철분 유리",
+        "label_en": "4mm Single Tempered/Low-Iron Glass",
+        "u_wm2k": 3.2,
+        "area_m2": 20561.94
+      },
+      "north_wall": {
+        "spec": "urethane_100mm",
+        "label_ko": "100mm 우레탄 판넬",
+        "label_en": "100mm Urethane Panel",
+        "u_wm2k": 0.24,
+        "solar_tau": 0,
+        "area_m2": 1310.4
+      },
+      "ews_wall": {
+        "spec": "glass_double_16mm",
+        "label_ko": "16mm 복층유리 (4+8+4)",
+        "label_en": "16mm Double Glazing (4+8+4)",
+        "u_wm2k": 2.9,
+        "area_south_m2": 1310.4,
+        "area_ew_m2": 1190.7,
+        "area_total_m2": 2501.1
+      },
+      "mgmt_bldg_side": "east",
+      "mgmt_bldg_width_m": 32,
+      "total_env_area_m2": 24373.44,
+      "u_avg_wm2k": 3.0101,
+      "summary_ko": "북측 100mm 우레탄 판넬 / 동·서·남측 16mm 복층유리 (4+8+4) 적용 가중 평균 U = 3.01 W/m²·K",
+      "summary_en": "North 100mm Urethane Panel / E/W/S 16mm Double Glazing (4+8+4) area-weighted U_avg = 3.01 W/m²·K"
+    }
+  },
+  "arch_tie_beam_spec": "SHS 60x60x2.3t",
+  "arch_purlin_spec": "SHS 50x50x2.3t",
+  "arch_side_girt_spec": "RHS 60x30x2.3t",
+  "inputs": {
+    "site_name": "에이그린 유리온실 1단지 신축공사",
+    "respondent": {
+      "name": "김진국",
+      "organization": "(주)하임원예건축건축사사무소",
+      "contact": "010-8355-1202/visionkjkj@naver.com",
+      "date": "2026-12-26"
+    },
+    "region_code": "KR_YESAN",
+    "region_preset": "KR_YESAN",
+    "ref_design_code": "KDS_41_12_00",
+    "envelope_type": "glass",
+    "env_roof_spec": "default",
+    "env_north_wall_spec": "urethane_100mm",
+    "env_ews_wall_spec": "glass_double_16mm",
+    "mgmt_bldg_side": "east",
+    "mgmt_bldg_width_m": 32,
+    "env_po_tau": 0.85,
+    "env_po_u_wm2k": 5.8,
+    "env_north_panel_u_wm2k": 0.35,
+    "env_north_panel_area_m2": null,
+    "arch_area_total_m2": 19656,
+    "W_site": 208,
+    "L_site": 94.5,
+    "geo_alt_m": 78.6,
+    "geo_wind_speed_ms": 35,
+    "geo_snow_load_kpa": 0.52,
+    "geo_soil_type": "normal",
+    "geo_hail_tornado_risk": false,
+    "geo_rain_2yr_24h_mm": 137.4,
+    "geo_rain_10yr_24h_mm": 252.1,
+    "rain_source": "ASOS_10Y_GUMBEL_ESTIMATE_PROVISIONAL",
+    "rain_is_official": false,
+    "proxy_station_id": "177",
+    "rain_source_ref": "",
+    "geo_gcd_regulated": false,
+    "geo_temp_min_c": -14,
+    "geo_temp_max_c": 35.5,
+    "geo_t_summer_peak_c": 34.5,
+    "geo_rh_summer_peak_pct": 68,
+    "geo_solar_peak_wm2": 997,
+    "geo_t_winter_min_c": -12,
+    "target_env": {
+      "summer_day": {
+        "temp_c": 25,
+        "rh_pct": 72
+      },
+      "summer_night": {
+        "temp_c": 18,
+        "rh_pct": 72
+      },
+      "winter_day": {
+        "temp_c": 21,
+        "rh_pct": 65
+      },
+      "winter_night": {
+        "temp_c": 16,
+        "rh_pct": 72
+      },
+      "winter_night_min": {
+        "temp_c": 14,
+        "rh_pct": 72
+      },
+      "winter_predawn": {
+        "temp_c": 20,
+        "rh_pct": 70
+      },
+      "winter_predawn_enabled": false,
+      "winter_predawn_lead_min": null
+    },
+    "arch_span_m": 8,
+    "arch_section_m": 4.5,
+    "arch_eave_h_m": 6.3,
+    "arch_roof_h_m": 1,
+    "arch_truss_height_m": 0.5,
+    "arch_col_spec": "SHS 100x100x3.2t",
+    "arch_truss_spec": "SHS 100x100x4.0t",
+    "arch_truss_web_spec": "C-50x50x2.3t",
+    "arch_tie_beam_spec": "SHS 60x60x2.3t",
+    "arch_purlin_spec": "SHS 50x50x2.3t",
+    "arch_side_girt_spec": "RHS 60x30x2.3t",
+    "arch_gutter_per_span": null,
+    "arch_gutter_orthogonal": 1,
+    "ref_dl_struct_kpa": 0.45,
+    "ref_ll_crop_kpa": null,
+    "ref_ll_maint_kpa": 1.25,
+    "ref_gust_factor": 1,
+    "ref_q_env_kpa": null,
+    "ref_fa_col_mpa": 80,
+    "ref_fa_truss_mpa": 120,
+    "crops": [
+      {
+        "preset_key": "tomato",
+        "name": "토마토 (Tomato, 완숙)",
+        "area_m2": 19656,
+        "density": 3.3,
+        "water_l_plant": 3.8,
+        "target_temp_heat_c": 14,
+        "gutter_per_span": 5,
+        "load_kpa_per_gutter": 0.064
+      }
+    ],
+    "ref_plant_density": 2.67,
+    "ref_water_peak_l_plant": 2.5,
+    "ref_raw_buffer_days": 3,
+    "ref_runoff_coeff": 0.95,
+    "ref_first_flush_mm": 1.5,
+    "mep_rain_pond_m3": 500,
+    "ref_irrig_hours_day": 8,
+    "ref_pump_safety_factor": 1.15,
+    "ref_pipe_max_vel_ms": 1.5,
+    "ref_t_in_cool_c": 27,
+    "ref_rh_in_cool_pct": 75,
+    "ref_t_target_cool_c": 25,
+    "ref_rh_target_cool_pct": 70,
+    "ref_screen1_shade_ratio": 0.5,
+    "ref_tau_glass": 0.915,
+    "ref_f_heat": 0.6,
+    "q_cond_sensible_wm2": 25,
+    "ref_crop_transp_wm2": 120,
+    "cool_dist_mode": "hybrid",
+    "cool_chiller_share_pct": 70,
+    "chiller_unit_rt": 50,
+    "air_hp_unit_rt": 44,
+    "hvac_n_plus_1": true,
+    "cool_sizing_basis": "annual_peak",
+    "cool_peak_reduction_factor": 1,
+    "ref_cool_shade_factor": 0.75,
+    "ref_cool_vent_diversity": 0.7,
+    "ref_vent_area_ratio": 17,
+    "ref_vent_max_angle": 40,
+    "arch_env_area_m2": null,
+    "ref_u_value_wm2k": 3.2,
+    "ref_infiltration_ach": 0.4,
+    "ref_t_target_heat_c": null,
+    "ref_heat_safety_factor": 1.2,
+    "ref_emer_load_kw": 250,
+    "ref_emer_hours": 72,
+    "ref_gen_load_factor": 0.8,
+    "ref_fuel_spec_l_kwh": 0.27,
+    "heat_source_mode": "hybrid_hp_boiler",
+    "heat_buffer_mode": "shift",
+    "hp_heat_cap_kw": null,
+    "boiler_heat_cap_kw": null,
+    "hp_cool_cap_kw": null,
+    "buffer_shift_heat_h": 14,
+    "buffer_dt_heat_k": 15,
+    "buffer_shift_cold_h": 7,
+    "buffer_dt_cold_k": 6,
+    "buffer_tank_height_m": 10,
+    "heat_buffer_vol_m3_override": null,
+    "cold_buffer_vol_m3_override": null,
+    "annual_heat_demand_kwh_m2": 228.6,
+    "annual_cool_demand_kwh_m2": 62.3,
+    "hp_heat_share_ratio": 0.683,
+    "hp_cop_heating": 2.97,
+    "hp_cop_cooling": 5.54,
+    "boiler_thermal_eff": 0.89,
+    "lng_lhv_mj_kg": 49,
+    "elec_base_kwh_m2": 26,
+    "elec_fans_kwh_m2": 12.5,
+    "elec_lights_kwh_m2": null,
+    "liquid_co2_cap_kg_h_ha": 270,
+    "boiler_co2_factor_kg_kwh": 0.2,
+    "boiler_co2_util_ratio": 1,
+    "annual_co2_gross_kg_m2": 39.8,
+    "liquid_co2_import_kg_m2_override": null,
+    "tariff_currency": "KRW",
+    "tariff_elec_per_kwh": null,
+    "tariff_lng_per_kg": null,
+    "tariff_co2_per_kg": null,
+    "cultivation_start_month": 9,
+    "cultivation_end_month": 5,
+    "semi_closed_enabled": false,
+    "sc_duct_pitch_m": null,
+    "sc_duct_run_sides": 2,
+    "sc_central_corridor_w_m": 4,
+    "sc_duct_count_override": null,
+    "sc_duct_od_mm": 800,
+    "sc_duct_id_mm": 730,
+    "sc_duct_friction_f": 0.025,
+    "sc_design_vent_rate_m3_m2h": 60,
+    "sc_fan_total_eff": 0.52,
+    "sc_dp_coil_pa": 90,
+    "sc_dp_nozzle_pa": 120,
+    "sc_dp_pad_pa_override": null,
+    "sc_fan_motor_margin": 1.35,
+    "sc_fan_rated_kw_override": null,
+    "sc_fan_eflh_yr": 1180,
+    "sc_pad_thickness_mm": 300,
+    "sc_pad_eff_override": null,
+    "sc_pad_face_vel_target_ms": 2,
+    "sc_pad_wall_count": null,
+    "sc_pad_h_m_override": null,
+    "sc_pad_flush_ratio": 0.1,
+    "sc_cool_shr": 0.7,
+    "sc_winter_flow_ratio": 0.3,
+    "sc_night_cool_flow_ratio": 0.35,
+    "sc_chamber_count": 2,
+    "sc_chamber_depth_m": 4,
+    "sc_chamber_footprint_mode": "inside",
+    "sc_chamber_diffused_glass": true,
+    "sc_louver_vel_target_ms": 2.5,
+    "wb_general_m3_m2_yr": 0.3,
+    "wb_irrig_annual_factor": 0.55,
+    "wb_irrig_gross_m3_m2_override": null,
+    "wb_drain_ratio": 0.25,
+    "wb_drain_recirc_eff": 0.85,
+    "wb_pad_equiv_h_yr": 650,
+    "wb_pad_peak_hours_day": 8,
+    "wb_pad_flush_ratio_override": null,
+    "wb_pad_annual_m3_m2_override": null,
+    "wb_cond_recovery_eff": 0.9,
+    "wb_cond_shr_annual": null,
+    "wb_cond_annual_m3_m2_override": null,
+    "wb_annual_rain_mm": 1500,
+    "wb_rain_days_yr": 100,
+    "wb_rain_util_eff": 0.65,
+    "wb_ro_enabled": false,
+    "wb_ro_recovery_ratio": 0.75,
+    "wb_raw_tank_actual_days_target": null,
+    "wb_tariff_external_per_m3": null,
+    "wb_tariff_wastewater_per_m3": null
+  },
+  "outputs": {
+    "summary": {
+      "envelope_type": "glass",
+      "effective_u_wm2k": 3.0101,
+      "effective_tau": 0.915,
+      "ref_design_code": "KDS_41_12_00",
+      "gh_volume_m3": 133660.8,
+      "arch_col_spec": "SHS 100x100x3.2t",
+      "arch_col_axial_kn": 144.9,
+      "arch_col_axial_service_kn": 54.66,
+      "arch_col_area_req_mm2": 683.2,
+      "arch_col_count": 594,
+      "arch_truss_spec": "SHS 100x100x4.0t",
+      "arch_truss_web_spec": "C-50x50x2.3t",
+      "arch_truss_axial_kn": 109.31,
+      "arch_truss_area_req_mm2": 911,
+      "mep_water_peak_m3_day": 246.49,
+      "mep_pipe_dn_mm": 100,
+      "mep_pipe_actual_vel_ms": 1.09,
+      "mep_cool_total_kw": 8229.51,
+      "mep_cool_rated_kw": 8279.02,
+      "mep_hp_total_rt": 2339.92,
+      "cool_sizing_basis": "annual_peak",
+      "cool_peak_reduction_factor": 1,
+      "cult_cool_peak_kw": 5566.34,
+      "cult_cool_peak_rt": 1582.7,
+      "cool_dist_mode": "hybrid",
+      "cool_chiller_share_pct": 70,
+      "chiller_unit_rt": 50,
+      "air_hp_unit_rt": 44,
+      "hvac_n_plus_1": true,
+      "mep_chiller_units_total": 34,
+      "mep_air_hp_units_total": 17,
+      "mep_hp_units": 51,
+      "mep_hvac_total_installed_rt": 2448,
+      "mep_heat_total_kw": 2380.14,
+      "mep_boiler_cap_kw": 2856.17,
+      "mep_emer_gen_kw": 312.5,
+      "heat_source_mode": "hybrid_hp_boiler",
+      "heat_buffer_mode": "shift",
+      "confirmed_heat_cap_kw": 2856.2,
+      "hp_cool_cap_kw_eff": 8279,
+      "heat_buffer_vol_m3": 1304.6,
+      "cold_buffer_vol_m3": 8305.1,
+      "elec_total_mwh": 1504.21,
+      "elec_total_kwh_m2": 76.53,
+      "fuel_lng_ton": 87.9,
+      "co2_liquid_import_ton": 372.1,
+      "sc_enabled": false,
+      "sc_duct_count": 260,
+      "sc_total_airflow_m3h": 1179360,
+      "sc_dp_total_pa": 222.8,
+      "sc_fan_total_oper_kw": 140.3,
+      "sc_est_elec_fans_mwh": 165.6,
+      "wb_gross_demand_yr_m3": 44864.6,
+      "wb_credit_cond_yr_m3": 0,
+      "wb_credit_rain_yr_m3": 16289.9,
+      "wb_external_makeup_yr_m3": 28574.6,
+      "wb_self_sufficiency_pct": 36.3,
+      "wb_raw_tank_actual_days": 2.82
+    },
+    "modules": {
+      "module_1_structure": {
+        "envelope_type": "glass",
+        "ref_design_code": "KDS_41_12_00",
+        "arch_load_combo": "1.2D + 1.6(Lc+Lm) + max(1.2S_eff, 1.3W)",
+        "geo_snow_eff_kpa": 0.442,
+        "arch_span_count": 26,
+        "arch_section_count": 21,
+        "arch_col_count": 594,
+        "gh_volume": 133660.8,
+        "geo_wind_press_kpa": 0.7509,
+        "q_dl_conn_base_kpa": 0.035,
+        "q_dl_conn_actual_kpa": 0.0323,
+        "q_dead_base_kpa": 0.415,
+        "q_dead_total_kpa": 0.4473,
+        "q_dl_conn_adjusted": true,
+        "q_tie_beam_kpa": 0.0102,
+        "q_purlin_kpa": 0.0193,
+        "q_side_girt_kpa": 0.0028,
+        "arch_load_total_kpa": 4.025,
+        "q_env_kpa": 0.7509,
+        "q_total_service_kpa": 1.5183,
+        "A_trib_m2": 36,
+        "arch_col_axial_kn": 144.9,
+        "arch_col_axial_service_kn": 54.66,
+        "arch_col_area_req_mm2": 683.2,
+        "arch_col_spec": "SHS 100x100x3.2t",
+        "arch_col_area_mm2": 1213,
+        "arch_col_overflow": false,
+        "arch_col_catalog_code": "KDS_41_12_00",
+        "arch_col_load_grade": "light",
+        "arch_col_auto_spec": "SHS 100x100x3.2t",
+        "arch_truss_height_m": 0.5,
+        "arch_truss_w_kn_m": 6.832,
+        "arch_truss_moment_knm": 54.66,
+        "arch_truss_axial_kn": 109.31,
+        "arch_truss_area_req_mm2": 911,
+        "arch_truss_spec": "SHS 100x100x4.0t",
+        "arch_truss_area_mm2": 1495,
+        "arch_truss_overflow": false,
+        "arch_truss_load_grade": "standard",
+        "arch_truss_auto_spec": "SHS 75x75x3.2t",
+        "arch_truss_web_spec": "C-50x50x2.3t",
+        "arch_truss_web_area_mm2": 427,
+        "arch_truss_web_area_is_estimated": false,
+        "arch_truss_v_max_kn": 27.33,
+        "arch_truss_web_axial_kn": 38.65,
+        "arch_truss_web_area_req_mm2": 322.1,
+        "arch_truss_web_margin_pct": 32.6,
+        "arch_truss_web_status": "ok",
+        "arch_truss_web_load_grade": "standard",
+        "arch_truss_web_auto_spec": "SHS 40x40x2.3t",
+        "arch_tie_beam_spec": "SHS 60x60x2.3t",
+        "arch_purlin_spec": "SHS 50x50x2.3t",
+        "arch_side_girt_spec": "RHS 60x30x2.3t",
+        "arch_gutter_per_span": 5,
+        "arch_gutter_auto_per_span": 5,
+        "arch_gutter_auto_crop_name": "토마토 (Tomato, 완숙)",
+        "ref_ll_crop_kpa": 0.32,
+        "ref_ll_crop_auto_kpa": 0.32,
+        "ref_ll_crop_auto_crop_name": "토마토 (Tomato, 완숙)",
+        "arch_truss_point_load_kn": 2.304,
+        "arch_flag_ortho_check": true
+      },
+      "module_2_water": {
+        "crop_breakdown": [
+          {
+            "preset_key": "tomato",
+            "name": "토마토 (Tomato, 완숙)",
+            "area_m2": 19656,
+            "density": 3.3,
+            "water_l_plant": 3.8,
+            "target_temp_heat_c": 14,
+            "plants": 64865,
+            "water_m3_day": 246.49
+          }
+        ],
+        "mep_water_peak_m3_day": 246.49,
+        "mep_raw_tank_total_m3": 739.46,
+        "mep_raw_tank_count": 2,
+        "mep_raw_tank_unit_m3": 369.73,
+        "mep_rain_capture_2yr_m3": 2565.7,
+        "mep_rain_runoff_10yr_m3": 4707.51,
+        "mep_rain_pond_m3": 500,
+        "mep_rain_bypass_m3": 4207.51,
+        "mep_pump_flow_m3h": 30.81,
+        "mep_pump_flow_lpm": 590.54,
+        "mep_pipe_id_calc_mm": 85.23,
+        "mep_pipe_dn_mm": 100,
+        "mep_pipe_actual_vel_ms": 1.09
+      },
+      "module_3_hvac": {
+        "envelope_type": "glass",
+        "effective_tau": 0.915,
+        "env_north_panel_solar_tau": null,
+        "gh_volume_linked_m3": 133660.8,
+        "crop_area_m2": 19656,
+        "crop_area_source": "crops",
+        "pressure_local_hpa": 1003.84,
+        "enthalpy_in_kj_kg": 70.58,
+        "enthalpy_out_kj_kg": 96.07,
+        "ref_t_target_cool_c": 25,
+        "ref_rh_target_cool_pct": 70,
+        "ref_t_target_cool_basis": "target_env",
+        "ref_rh_target_cool_basis": "override",
+        "enthalpy_target_kj_kg": 60.93,
+        "hvac_mode": "MECHANICAL_COOLING_MODE",
+        "hvac_mode_label": "MECHANICAL_COOLING_MODE (기계냉방 모드)",
+        "mep_cool_sensible_kw": 5870.79,
+        "mep_cool_latent_kw": 2358.72,
+        "mep_cool_total_kw": 8229.51,
+        "mep_cool_rated_kw": 8279.02,
+        "mep_hp_total_rt": 2339.92,
+        "cool_sizing_basis": "annual_peak",
+        "cool_peak_reduction_factor": 1,
+        "ref_cool_shade_factor": 0.75,
+        "ref_cool_vent_diversity": 0.7,
+        "cool_practical_factor": 0.525,
+        "cool_practical_kw": 2922.33,
+        "cool_practical_rt": 830.92,
+        "cult_cool_peak_raw_kw": 5566.34,
+        "cult_cool_peak_kw": 5566.34,
+        "cult_cool_peak_rt": 1582.7,
+        "cult_peak_month": 5,
+        "cult_peak_temp_c": 28.9,
+        "cult_peak_solar_wm2": 660,
+        "cult_peak_used_weather": true,
+        "cultivation_start_month": 9,
+        "cultivation_end_month": 5,
+        "cultivation_is_year_round": false,
+        "sizing_req_rt": 2339.92,
+        "cool_dist_mode": "hybrid",
+        "cool_chiller_share_pct": 70,
+        "cool_air_hp_share_pct": 30,
+        "chiller_unit_rt": 50,
+        "air_hp_unit_rt": 44,
+        "hvac_n_plus_1": true,
+        "has_chiller": true,
+        "has_air_hp": true,
+        "chiller_sizing": {
+          "systemKey": "chiller",
+          "active": true,
+          "sharePct": 70,
+          "reqRt": 1637.95,
+          "unitRt": 50,
+          "qtyBase": 33,
+          "qtyStandby": 1,
+          "qtyTotal": 34,
+          "baseInstalledRt": 1650,
+          "installedRt": 1700,
+          "marginPct": 0.74
+        },
+        "air_hp_sizing": {
+          "systemKey": "air_hp",
+          "active": true,
+          "sharePct": 30,
+          "reqRt": 701.98,
+          "unitRt": 44,
+          "qtyBase": 16,
+          "qtyStandby": 1,
+          "qtyTotal": 17,
+          "baseInstalledRt": 704,
+          "installedRt": 748,
+          "marginPct": 0.29
+        },
+        "hvac_systems": [
+          {
+            "systemKey": "chiller",
+            "active": true,
+            "sharePct": 70,
+            "reqRt": 1637.95,
+            "unitRt": 50,
+            "qtyBase": 33,
+            "qtyStandby": 1,
+            "qtyTotal": 34,
+            "baseInstalledRt": 1650,
+            "installedRt": 1700,
+            "marginPct": 0.74
+          },
+          {
+            "systemKey": "air_hp",
+            "active": true,
+            "sharePct": 30,
+            "reqRt": 701.98,
+            "unitRt": 44,
+            "qtyBase": 16,
+            "qtyStandby": 1,
+            "qtyTotal": 17,
+            "baseInstalledRt": 704,
+            "installedRt": 748,
+            "marginPct": 0.29
+          }
+        ],
+        "mep_chiller_req_rt": 1637.95,
+        "mep_chiller_units_base": 33,
+        "mep_chiller_units_total": 34,
+        "mep_chiller_installed_rt": 1700,
+        "mep_chiller_margin_pct": 0.74,
+        "mep_air_hp_req_rt": 701.98,
+        "mep_air_hp_units_base": 16,
+        "mep_air_hp_units_total": 17,
+        "mep_air_hp_installed_rt": 748,
+        "mep_air_hp_margin_pct": 0.29,
+        "mep_hp_units_base": 49,
+        "mep_hp_units": 51,
+        "mep_hvac_total_base_rt": 2354,
+        "mep_hvac_total_installed_rt": 2448,
+        "mep_hvac_total_margin_pct": 0.6,
+        "ref_vent_area_ratio_pct": 17,
+        "ref_vent_max_angle_deg": 40,
+        "mep_screen_spec": "상부 스크린 1(알루미늄 50% 반사형) + 하부 스크린 2(산광·고투습 보온형, 야간 결로 방지 1~2% Micro-gap 지원)"
+      },
+      "module_4_heating_emergency": {
+        "envelope_type": "glass",
+        "directional_envelope_active": true,
+        "effective_u_wm2k": 3.0101,
+        "u_avg_wm2k": 3.0101,
+        "env_roof_spec": "default",
+        "env_north_wall_spec": "urethane_100mm",
+        "env_ews_wall_spec": "glass_double_16mm",
+        "env_roof_label_ko": "4mm 단판 강화/저철분 유리",
+        "env_roof_label_en": "4mm Single Tempered/Low-Iron Glass",
+        "env_north_label_ko": "100mm 우레탄 판넬",
+        "env_north_label_en": "100mm Urethane Panel",
+        "env_ews_label_ko": "16mm 복층유리 (4+8+4)",
+        "env_ews_label_en": "16mm Double Glazing (4+8+4)",
+        "env_u_roof_wm2k": 3.2,
+        "env_u_north_wm2k": 0.24,
+        "env_u_ews_wm2k": 2.9,
+        "env_area_roof_m2": 20561.94,
+        "env_area_north_m2": 1310.4,
+        "env_area_south_m2": 1310.4,
+        "env_area_ew_m2": 1190.7,
+        "env_directional_summary_ko": "북측 100mm 우레탄 판넬 / 동·서·남측 16mm 복층유리 (4+8+4) 적용 가중 평균 U = 3.01 W/m²·K",
+        "env_directional_summary_en": "North 100mm Urethane Panel / E/W/S 16mm Double Glazing (4+8+4) area-weighted U_avg = 3.01 W/m²·K",
+        "mgmt_bldg_side": "east",
+        "mgmt_bldg_width_m": 32,
+        "env_area_split_applied": true,
+        "env_area_film_m2": 24373.44,
+        "env_area_north_panel_m2": 1310.4,
+        "env_po_u_wm2k": null,
+        "env_north_panel_u_wm2k": null,
+        "arch_env_area_m2": 24373.44,
+        "ref_t_target_heat_c": 14,
+        "ref_t_target_heat_basis": "target_env",
+        "winter_night_temp_c": 16,
+        "winter_night_min_temp_c": 14,
+        "winter_predawn_temp_c": 20,
+        "winter_predawn_enabled": false,
+        "winter_predawn_lead_min": null,
+        "predawn_preheat_active": false,
+        "predawn_preheat_delta_c": null,
+        "delta_t_heat_c": 26,
+        "mep_heat_loss_cond_kw": 1907.51,
+        "mep_heat_loss_inf_kw": 472.62,
+        "mep_heat_total_kw": 2380.14,
+        "mep_boiler_cap_kw": 2856.17,
+        "mep_emer_gen_kw": 312.5,
+        "mep_emer_fuel_l": 4860
+      },
+      "module_5_energy_buffer": {
+        "area_m2": 19656,
+        "area_ha": 1.9656,
+        "heat_source_mode": "hybrid_hp_boiler",
+        "heat_buffer_mode": "shift",
+        "hp_heat_share_ratio_eff": 0.683,
+        "buffer_heat_ref_kw": 1625.6,
+        "buffer_heat_ref_source": "hp_heat_cap_kw_eff",
+        "auto_hp_heat_cap_kw": 1625.6,
+        "auto_boiler_heat_cap_kw": 2856.2,
+        "auto_hp_cool_cap_kw": 8279,
+        "hp_heat_cap_kw": 1625.6,
+        "hp_heat_cap_kw_eff": 1625.6,
+        "hp_heat_cap_is_override": false,
+        "boiler_heat_cap_kw": 2856.2,
+        "boiler_heat_cap_kw_eff": 2856.2,
+        "boiler_heat_cap_is_override": false,
+        "confirmed_heat_cap_kw": 2856.2,
+        "total_installed_heat_cap_kw": 4481.8,
+        "hp_cool_cap_kw": 8279,
+        "hp_cool_cap_kw_eff": 8279,
+        "hp_cool_cap_is_override": false,
+        "heat_buffer_vol_auto_m3": 1304.6,
+        "heat_buffer_vol_m3": 1304.6,
+        "heat_buffer_is_override": false,
+        "heat_buffer_energy_mwh": 22.76,
+        "heat_buffer_m3_per_ha": 663.7,
+        "heat_buffer_l_per_m2": 66.4,
+        "heat_buffer_foot_area_m2": 130.5,
+        "heat_buffer_diam_m": 12.89,
+        "cold_buffer_vol_auto_m3": 8305.1,
+        "cold_buffer_vol_m3": 8305.1,
+        "cold_buffer_is_override": false,
+        "cold_buffer_energy_mwh": 57.95,
+        "cold_buffer_m3_per_ha": 4225.2,
+        "cold_buffer_l_per_m2": 422.5,
+        "cold_buffer_foot_area_m2": 830.5,
+        "cold_buffer_diam_m": 32.52,
+        "annual_heat_total_mwh": 3360.8,
+        "annual_cool_total_mwh": 915.9,
+        "heat_from_hp_mwh": 2295.4,
+        "heat_from_boiler_mwh": 1065.4,
+        "cold_from_hp_mwh": 915.9,
+        "elec_base_mwh": 382.2,
+        "elec_fans_mwh": 183.8,
+        "elec_lights_mwh": 0,
+        "elec_heat_hp_mwh": 772.9,
+        "elec_cool_hp_mwh": 165.3,
+        "elec_total_mwh": 1504.21,
+        "elec_total_kwh_m2": 76.53,
+        "elec_breakdown": [
+          {
+            "key": "base",
+            "mwh": 382.2,
+            "kwh_m2": 19.45,
+            "share_pct": 25.4
+          },
+          {
+            "key": "fans",
+            "mwh": 183.8,
+            "kwh_m2": 9.35,
+            "share_pct": 12.2
+          },
+          {
+            "key": "lights",
+            "mwh": 0,
+            "kwh_m2": 0,
+            "share_pct": 0
+          },
+          {
+            "key": "heat_hp",
+            "mwh": 772.9,
+            "kwh_m2": 39.32,
+            "share_pct": 51.4
+          },
+          {
+            "key": "cool_hp",
+            "mwh": 165.3,
+            "kwh_m2": 8.41,
+            "share_pct": 11
+          }
+        ],
+        "lng_kwh_per_kg": 13.611,
+        "boiler_fuel_input_kwh": 1197044.8,
+        "fuel_lng_kg": 87946.1,
+        "fuel_lng_ton": 87.9,
+        "fuel_lng_kg_m2": 4.47,
+        "liquid_co2_cap_kg_h": 530.7,
+        "co2_from_boiler_kg": 213074,
+        "co2_from_boiler_ton": 213.1,
+        "co2_from_boiler_kg_m2": 10.84,
+        "co2_gross_need_kg": 585124.1,
+        "co2_gross_need_ton": 585.1,
+        "co2_liquid_auto_kg_m2": 18.93,
+        "co2_liquid_import_kg": 372050.1,
+        "co2_liquid_import_ton": 372.1,
+        "co2_liquid_import_kg_m2": 18.93,
+        "co2_liquid_is_override": false,
+        "tariff_currency": "KRW",
+        "has_any_tariff": false,
+        "has_elec_tariff": false,
+        "has_lng_tariff": false,
+        "has_co2_tariff": false,
+        "opex_elec": 0,
+        "opex_lng": 0,
+        "opex_co2": 0,
+        "opex_total": 0,
+        "opex_per_m2": 0,
+        "cultivation_start_month": 9,
+        "cultivation_end_month": 5,
+        "cultivation_active_months": 9,
+        "cultivation_active_days": 273,
+        "cultivation_active_ratio": 0.7479,
+        "cultivation_is_year_round": false
+      },
+      "module_6_semi_closed": {
+        "enabled": false,
+        "area_m2": 19656,
+        "site_rect_area_m2": 19656,
+        "W_site": 208,
+        "L_site": 94.5,
+        "arch_eave_h_m": 6.3,
+        "arch_span_m": 8,
+        "gutter_per_span": 5,
+        "gh_volume_m3": 133660.8,
+        "pressure_local_hpa": 1003.84,
+        "t_out_c": 34.5,
+        "rh_out_pct": 68,
+        "t_wb_c": 29.4,
+        "t_pad_out_c": 29.6,
+        "rho_air": 1.1367,
+        "rho_ref": 1.2,
+        "auto_duct_pitch_m": 1.6,
+        "duct_pitch_m": 1.6,
+        "duct_run_sides": 2,
+        "central_corridor_w_m": 4,
+        "duct_rows_per_zone": 130,
+        "duct_count_auto": 260,
+        "duct_count": 260,
+        "duct_count_is_override": false,
+        "duct_od_mm": 800,
+        "duct_id_mm": 730,
+        "id_clamped": false,
+        "wall_thickness_mm": 35,
+        "clear_gap_mm": 800,
+        "duct_friction_f": 0.025,
+        "duct_len_m": 41.25,
+        "total_duct_len_m": 10725,
+        "a_duct_m2": 0.4185,
+        "design_vent_rate_m3_m2h": 60,
+        "total_airflow_m3h": 1179360,
+        "total_airflow_m3s": 327.6,
+        "q_per_duct_m3h": 4536,
+        "q_per_duct_m3s": 1.26,
+        "duct_vel_ms": 3.01,
+        "equiv_ach_eave": 9.52,
+        "equiv_ach_vol": 8.82,
+        "pad_thickness_mm": 300,
+        "pad_eff_auto": 0.96,
+        "pad_eff": 0.96,
+        "pad_face_vel_target_ms": 2,
+        "pad_wall_count": 2,
+        "pad_total_w_m": 416,
+        "pad_area_req_m2": 163.8,
+        "pad_h_auto_m": 1,
+        "pad_h_installed_m": 1,
+        "pad_area_installed_m2": 416,
+        "pad_face_vel_ms": 0.788,
+        "pad_flush_ratio": 0.1,
+        "pad_evap_peak_m3h": 2.67,
+        "pad_supply_peak_m3h": 2.97,
+        "pad_flush_peak_m3h": 0.3,
+        "dp_pad_auto_pa": 7.8,
+        "dp_pad_pa": 7.8,
+        "dp_coil_pa": 90,
+        "dp_nozzle_pa": 120,
+        "q_dyn_pa": 5.15,
+        "duct_loss_coeff": 0.971,
+        "dp_duct_in_fric_pa": 5,
+        "dp_total_pa": 222.8,
+        "dp_duct_ref_pa": 5.3,
+        "dp_total_ref_pa": 223,
+        "fan_total_eff": 0.52,
+        "fan_motor_margin": 1.35,
+        "fan_eflh_yr": 1180,
+        "fan_oper_kw": 0.54,
+        "fan_oper_ref_kw": 0.54,
+        "fan_req_rated_kw": 0.73,
+        "fan_rated_auto_kw": 0.75,
+        "fan_rated_kw": 0.75,
+        "fan_rated_is_override": false,
+        "fan_total_oper_kw": 140.3,
+        "fan_total_rated_kw": 195,
+        "fan_total_oper_ref_kw": 140.5,
+        "est_elec_fans_mwh": 165.6,
+        "est_elec_fans_kwh_m2": 8.42,
+        "est_elec_fans_ref_mwh": 165.8,
+        "est_elec_fans_ref_kwh_m2": 8.44,
+        "m5_elec_fans_kwh_m2": 12.5,
+        "m5_elec_fans_mwh": 183.8,
+        "fan_vs_m5_diff_pct": -32.6,
+        "chamber_count": 2,
+        "chamber_depth_m": 4,
+        "chamber_footprint_mode": "inside",
+        "chamber_diffused_glass": true,
+        "chamber_area_m2": 1664,
+        "chamber_area_ratio_pct": 8.47,
+        "net_growing_area_m2": 17992,
+        "gross_footprint_m2": 19656,
+        "chamber_vert_vel_ms": 0.197,
+        "louver_vel_target_ms": 2.5,
+        "louver_area_req_m2": 131,
+        "auto_heat_cap_kw": 2856.2,
+        "auto_cool_cap_kw": 8279,
+        "heat_cap_kw": 2856.2,
+        "cool_cap_kw": 8279,
+        "cool_shr": 0.7,
+        "cool_sensible_kw": 5795.3,
+        "winter_flow_ratio": 0.3,
+        "night_cool_flow_ratio": 0.35,
+        "heat_cap_kw_per_duct": 10.99,
+        "heat_cap_wm2": 145.3,
+        "dt_heat_100_k": 7.6,
+        "dt_heat_winter_k": 25.4,
+        "cool_cap_kw_per_duct": 31.84,
+        "cool_cap_wm2": 421.2,
+        "dt_cool_100_k": 15.5,
+        "dt_cool_night_k": 44.2
+      },
+      "module_7_water_balance": {
+        "area_m2": 19656,
+        "sum_crop_area_m2": 19656,
+        "region_preset": "KR_YESAN",
+        "sc_enabled": false,
+        "cool_dist_mode": "hybrid",
+        "gcd_regulated": false,
+        "irrig_peak_m3d": 246.49,
+        "raw_tank_total_m3": 739.5,
+        "raw_buffer_days": 3,
+        "rain_capture_2yr_m3": 2565.7,
+        "rain_runoff_10yr_m3": 4707.5,
+        "rain_pond_m3": 500,
+        "rain_bypass_m3": 4207.5,
+        "runoff_coeff": 0.95,
+        "first_flush_mm": 1.5,
+        "m3_cool_latent_kw": 2358.7,
+        "m3_cool_rated_kw": 8279,
+        "annual_cool_mwh": 915.9,
+        "hp_cool_cap_kw_eff": 8279,
+        "m6_airflow_m3h": 0,
+        "m6_pad_supply_peak_m3h": 0,
+        "m6_pad_flush_peak_m3h": 0,
+        "m6_pad_flush_ratio": 0.1,
+        "m6_rho_air": 1.137,
+        "m6_pad_eff": 0.96,
+        "general_m3_m2_yr": 0.3,
+        "general_yr_m3": 5896.8,
+        "general_peak_m3d": 16.16,
+        "irrig_annual_factor": 0.55,
+        "drain_ratio": 0.25,
+        "drain_recirc_eff": 0.85,
+        "irrig_auto_gross_yr_m3": 49482.9,
+        "irrig_gross_yr_m3": 49482.9,
+        "irrig_gross_is_override": false,
+        "drain_yr_m3": 12370.7,
+        "drain_recirc_yr_m3": 10515.1,
+        "drain_loss_yr_m3": 1855.6,
+        "irrig_makeup_yr_m3": 38967.8,
+        "irrig_makeup_peak_m3d": 194.11,
+        "pad_equiv_h_yr": 650,
+        "pad_peak_hours_day": 8,
+        "flush_ratio_eff": 0.1,
+        "flush_ratio_is_override": false,
+        "pad_annual_is_override": false,
+        "pad_auto_total_yr_m3": 0,
+        "pad_evap_peak_m3h": 0,
+        "pad_supply_peak_m3h": 0,
+        "pad_flush_peak_m3h": 0,
+        "pad_total_peak_m3d": 0,
+        "pad_evap_yr_m3": 0,
+        "pad_flush_yr_m3": 0,
+        "pad_total_yr_m3": 0,
+        "crop_pad_yr_m3": 38967.8,
+        "crop_pad_m3_m2": 1.982,
+        "cond_active": false,
+        "cond_recovery_eff": 0.9,
+        "cond_shr_eff": 0.7,
+        "cond_shr_is_override": false,
+        "cond_is_override": false,
+        "cond_theo_yr_m3": 0,
+        "cond_auto_recovered_yr_m3": 0,
+        "cond_auto_m3_m2": 0,
+        "cond_recovered_yr_m3": 0,
+        "credit_cond_yr_m3": 0,
+        "cond_m3_m2": 0,
+        "cond_peak_m3h": 0,
+        "annual_rain_mm": 1500,
+        "rain_days_yr": 100,
+        "rain_util_eff": 0.65,
+        "rain_annual_gross_m3": 28009.8,
+        "rain_first_flush_yr_m3": 2948.4,
+        "rain_net_collect_yr_m3": 25061.4,
+        "rain_usable_yr_m3": 16289.9,
+        "rain_overflow_loss_yr_m3": 8771.5,
+        "ro_enabled": false,
+        "ro_recovery_ratio": 0.75,
+        "gross_demand_yr_m3": 44864.6,
+        "net_demand_before_rain_yr_m3": 44864.6,
+        "credit_rain_yr_m3": 16289.9,
+        "net_external_product_yr_m3": 28574.6,
+        "ro_feed_yr_m3": 28574.6,
+        "ro_reject_yr_m3": 0,
+        "external_makeup_yr_m3": 28574.6,
+        "wastewater_total_yr_m3": 1855.6,
+        "self_sufficiency_pct": 36.3,
+        "pdf_abs_sum_ref_m3": 44864.6,
+        "pdf_orig_total_m3": 62762,
+        "total_peak_m3d": 262.65,
+        "raw_tank_actual_days": 2.82,
+        "raw_tank_target_days": 3,
+        "raw_tank_shortfall": true,
+        "tariff_currency": "KRW",
+        "has_any_tariff": false,
+        "opex_external": null,
+        "opex_wastewater": null,
+        "opex_total": null
+      }
+    }
+  },
+  "assumptions": {
+    "ref_design_code": {
+      "value": "KDS_41_12_00",
+      "source": "DEFAULT"
+    },
+    "envelope_type": {
+      "value": "glass",
+      "source": "DEFAULT"
+    },
+    "arch_area_total_m2": {
+      "value": 19656,
+      "source": "OVERRIDE"
+    },
+    "W_site": {
+      "value": 208,
+      "source": "OVERRIDE"
+    },
+    "L_site": {
+      "value": 94.5,
+      "source": "OVERRIDE"
+    },
+    "arch_span_m": {
+      "value": 8,
+      "source": "DEFAULT"
+    },
+    "arch_section_m": {
+      "value": 4.5,
+      "source": "DEFAULT"
+    },
+    "arch_eave_h_m": {
+      "value": 6.3,
+      "source": "OVERRIDE"
+    },
+    "arch_roof_h_m": {
+      "value": 1,
+      "source": "OVERRIDE"
+    },
+    "arch_truss_height_m": {
+      "value": 0.5,
+      "source": "OVERRIDE"
+    },
+    "arch_gutter_per_span": {
+      "value": 5,
+      "source": "DEFAULT"
+    },
+    "arch_gutter_orthogonal": {
+      "value": 1,
+      "source": "DEFAULT"
+    },
+    "ref_dl_struct_kpa": {
+      "value": 0.45,
+      "source": "OVERRIDE"
+    },
+    "ref_ll_crop_kpa": {
+      "value": 0.32,
+      "source": "DEFAULT"
+    },
+    "ref_ll_maint_kpa": {
+      "value": 1.25,
+      "source": "OVERRIDE"
+    },
+    "geo_wind_speed_ms": {
+      "value": 35,
+      "source": "OVERRIDE"
+    },
+    "geo_snow_load_kpa": {
+      "value": 0.52,
+      "source": "DEFAULT"
+    },
+    "ref_gust_factor": {
+      "value": 1,
+      "source": "DEFAULT"
+    },
+    "ref_fa_col_mpa": {
+      "value": 80,
+      "source": "DEFAULT"
+    },
+    "ref_fa_truss_mpa": {
+      "value": 120,
+      "source": "DEFAULT"
+    },
+    "geo_soil_type": {
+      "value": "normal",
+      "source": "DEFAULT"
+    },
+    "geo_hail_tornado_risk": {
+      "value": false,
+      "source": "DEFAULT"
+    },
+    "ref_q_env_kpa": {
+      "value": 0.7509,
+      "source": "DEFAULT"
+    },
+    "arch_col_spec": {
+      "value": "SHS 100x100x3.2t",
+      "source": "DEFAULT"
+    },
+    "arch_truss_spec": {
+      "value": "SHS 100x100x4.0t",
+      "source": "OVERRIDE"
+    },
+    "arch_truss_web_spec": {
+      "value": "C-50x50x2.3t",
+      "source": "OVERRIDE"
+    },
+    "arch_tie_beam_spec": {
+      "value": "SHS 60x60x2.3t",
+      "source": "OVERRIDE"
+    },
+    "arch_purlin_spec": {
+      "value": "SHS 50x50x2.3t",
+      "source": "OVERRIDE"
+    },
+    "arch_side_girt_spec": {
+      "value": "RHS 60x30x2.3t",
+      "source": "OVERRIDE"
+    },
+    "ref_raw_buffer_days": {
+      "value": 3,
+      "source": "DEFAULT"
+    },
+    "geo_rain_2yr_24h_mm": {
+      "value": 137.4,
+      "source": "DEFAULT"
+    },
+    "geo_rain_10yr_24h_mm": {
+      "value": 252.1,
+      "source": "DEFAULT"
+    },
+    "ref_runoff_coeff": {
+      "value": 0.95,
+      "source": "DEFAULT"
+    },
+    "ref_first_flush_mm": {
+      "value": 1.5,
+      "source": "DEFAULT"
+    },
+    "ref_irrig_hours_day": {
+      "value": 8,
+      "source": "DEFAULT"
+    },
+    "ref_pump_safety_factor": {
+      "value": 1.15,
+      "source": "DEFAULT"
+    },
+    "ref_pipe_max_vel_ms": {
+      "value": 1.5,
+      "source": "DEFAULT"
+    },
+    "rain_source_ref": {
+      "value": "",
+      "source": "DEFAULT"
+    },
+    "geo_gcd_regulated": {
+      "value": false,
+      "source": "DEFAULT"
+    },
+    "crops": {
+      "value": [
+        {
+          "preset_key": "tomato",
+          "name": "토마토 (Tomato, 완숙)",
+          "area_m2": 19656,
+          "density": 3.3,
+          "water_l_plant": 3.8,
+          "target_temp_heat_c": 14,
+          "gutter_per_span": 5,
+          "load_kpa_per_gutter": 0.064
+        }
+      ],
+      "source": "OVERRIDE"
+    },
+    "mep_rain_pond_m3": {
+      "value": 500,
+      "source": "OVERRIDE"
+    },
+    "geo_alt_m": {
+      "value": 78.6,
+      "source": "OVERRIDE"
+    },
+    "geo_t_summer_peak_c": {
+      "value": 34.5,
+      "source": "OVERRIDE"
+    },
+    "geo_rh_summer_peak_pct": {
+      "value": 68,
+      "source": "OVERRIDE"
+    },
+    "ref_t_in_cool_c": {
+      "value": 27,
+      "source": "DEFAULT"
+    },
+    "ref_rh_in_cool_pct": {
+      "value": 75,
+      "source": "DEFAULT"
+    },
+    "geo_solar_peak_wm2": {
+      "value": 997,
+      "source": "DEFAULT"
+    },
+    "ref_t_target_cool_c": {
+      "value": 25,
+      "source": "DEFAULT"
+    },
+    "ref_rh_target_cool_pct": {
+      "value": 70,
+      "source": "OVERRIDE"
+    },
+    "ref_screen1_shade_ratio": {
+      "value": 0.5,
+      "source": "DEFAULT"
+    },
+    "ref_tau_glass": {
+      "value": 0.915,
+      "source": "OVERRIDE"
+    },
+    "ref_f_heat": {
+      "value": 0.6,
+      "source": "DEFAULT"
+    },
+    "q_cond_sensible_wm2": {
+      "value": 25,
+      "source": "DEFAULT"
+    },
+    "ref_crop_transp_wm2": {
+      "value": 120,
+      "source": "DEFAULT"
+    },
+    "cool_dist_mode": {
+      "value": "hybrid",
+      "source": "DEFAULT"
+    },
+    "cool_sizing_basis": {
+      "value": "annual_peak",
+      "source": "DEFAULT"
+    },
+    "cool_peak_reduction_factor": {
+      "value": 1,
+      "source": "DEFAULT"
+    },
+    "ref_cool_shade_factor": {
+      "value": 0.75,
+      "source": "DEFAULT"
+    },
+    "ref_cool_vent_diversity": {
+      "value": 0.7,
+      "source": "DEFAULT"
+    },
+    "cool_chiller_share_pct": {
+      "value": 70,
+      "source": "DEFAULT"
+    },
+    "chiller_unit_rt": {
+      "value": 50,
+      "source": "DEFAULT"
+    },
+    "air_hp_unit_rt": {
+      "value": 44,
+      "source": "DEFAULT"
+    },
+    "hvac_n_plus_1": {
+      "value": true,
+      "source": "DEFAULT"
+    },
+    "ref_vent_area_ratio": {
+      "value": 17,
+      "source": "OVERRIDE"
+    },
+    "ref_vent_max_angle": {
+      "value": 40,
+      "source": "DEFAULT"
+    },
+    "arch_env_area_m2": {
+      "value": 24373.44,
+      "source": "DEFAULT"
+    },
+    "ref_u_value_wm2k": {
+      "value": 3.2,
+      "source": "DEFAULT"
+    },
+    "env_roof_spec": {
+      "value": "default",
+      "source": "DEFAULT"
+    },
+    "env_north_wall_spec": {
+      "value": "urethane_100mm",
+      "source": "OVERRIDE"
+    },
+    "env_ews_wall_spec": {
+      "value": "glass_double_16mm",
+      "source": "OVERRIDE"
+    },
+    "ref_infiltration_ach": {
+      "value": 0.4,
+      "source": "DEFAULT"
+    },
+    "geo_t_winter_min_c": {
+      "value": -12,
+      "source": "OVERRIDE"
+    },
+    "ref_t_target_heat_c": {
+      "value": 14,
+      "source": "DEFAULT"
+    },
+    "ref_heat_safety_factor": {
+      "value": 1.2,
+      "source": "DEFAULT"
+    },
+    "ref_emer_load_kw": {
+      "value": 250,
+      "source": "DEFAULT"
+    },
+    "ref_emer_hours": {
+      "value": 72,
+      "source": "DEFAULT"
+    },
+    "ref_gen_load_factor": {
+      "value": 0.8,
+      "source": "DEFAULT"
+    },
+    "ref_fuel_spec_l_kwh": {
+      "value": 0.27,
+      "source": "DEFAULT"
+    },
+    "heat_source_mode": {
+      "value": "hybrid_hp_boiler",
+      "source": "DEFAULT"
+    },
+    "heat_buffer_mode": {
+      "value": "shift",
+      "source": "DEFAULT"
+    },
+    "hp_heat_share_ratio": {
+      "value": 0.683,
+      "source": "DEFAULT"
+    },
+    "hp_heat_cap_kw": {
+      "value": 1625.6,
+      "source": "DEFAULT"
+    },
+    "boiler_heat_cap_kw": {
+      "value": 2856.2,
+      "source": "DEFAULT"
+    },
+    "hp_cool_cap_kw": {
+      "value": 8279,
+      "source": "DEFAULT"
+    },
+    "buffer_shift_heat_h": {
+      "value": 14,
+      "source": "DEFAULT"
+    },
+    "buffer_dt_heat_k": {
+      "value": 15,
+      "source": "DEFAULT"
+    },
+    "buffer_shift_cold_h": {
+      "value": 7,
+      "source": "DEFAULT"
+    },
+    "buffer_dt_cold_k": {
+      "value": 6,
+      "source": "DEFAULT"
+    },
+    "buffer_tank_height_m": {
+      "value": 10,
+      "source": "DEFAULT"
+    },
+    "heat_buffer_vol_m3_override": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "cold_buffer_vol_m3_override": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "cultivation_start_month": {
+      "value": 9,
+      "source": "OVERRIDE"
+    },
+    "cultivation_end_month": {
+      "value": 5,
+      "source": "OVERRIDE"
+    },
+    "annual_heat_demand_kwh_m2": {
+      "value": 228.6,
+      "source": "DEFAULT"
+    },
+    "annual_cool_demand_kwh_m2": {
+      "value": 62.3,
+      "source": "DEFAULT"
+    },
+    "hp_cop_heating": {
+      "value": 2.97,
+      "source": "DEFAULT"
+    },
+    "hp_cop_cooling": {
+      "value": 5.54,
+      "source": "DEFAULT"
+    },
+    "boiler_thermal_eff": {
+      "value": 0.89,
+      "source": "DEFAULT"
+    },
+    "lng_lhv_mj_kg": {
+      "value": 49,
+      "source": "DEFAULT"
+    },
+    "elec_base_kwh_m2": {
+      "value": 26,
+      "source": "DEFAULT"
+    },
+    "elec_fans_kwh_m2": {
+      "value": 12.5,
+      "source": "DEFAULT"
+    },
+    "elec_lights_kwh_m2": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "liquid_co2_cap_kg_h_ha": {
+      "value": 270,
+      "source": "DEFAULT"
+    },
+    "boiler_co2_factor_kg_kwh": {
+      "value": 0.2,
+      "source": "DEFAULT"
+    },
+    "boiler_co2_util_ratio": {
+      "value": 1,
+      "source": "DEFAULT"
+    },
+    "annual_co2_gross_kg_m2": {
+      "value": 39.8,
+      "source": "DEFAULT"
+    },
+    "liquid_co2_import_kg_m2_override": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "tariff_currency": {
+      "value": "KRW",
+      "source": "DEFAULT"
+    },
+    "tariff_elec_per_kwh": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "tariff_lng_per_kg": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "tariff_co2_per_kg": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "semi_closed_enabled": {
+      "value": false,
+      "source": "OVERRIDE"
+    },
+    "sc_duct_pitch_m": {
+      "value": 1.6,
+      "source": "DEFAULT"
+    },
+    "sc_duct_run_sides": {
+      "value": 2,
+      "source": "DEFAULT"
+    },
+    "sc_central_corridor_w_m": {
+      "value": 4,
+      "source": "DEFAULT"
+    },
+    "sc_chamber_count": {
+      "value": 2,
+      "source": "DEFAULT"
+    },
+    "sc_chamber_depth_m": {
+      "value": 4,
+      "source": "DEFAULT"
+    },
+    "sc_chamber_footprint_mode": {
+      "value": "inside",
+      "source": "DEFAULT"
+    },
+    "sc_chamber_diffused_glass": {
+      "value": true,
+      "source": "DEFAULT"
+    },
+    "sc_louver_vel_target_ms": {
+      "value": 2.5,
+      "source": "DEFAULT"
+    },
+    "sc_duct_count_override": {
+      "value": 260,
+      "source": "DEFAULT"
+    },
+    "sc_duct_od_mm": {
+      "value": 800,
+      "source": "DEFAULT"
+    },
+    "sc_duct_id_mm": {
+      "value": 730,
+      "source": "DEFAULT"
+    },
+    "sc_duct_friction_f": {
+      "value": 0.025,
+      "source": "DEFAULT"
+    },
+    "sc_design_vent_rate_m3_m2h": {
+      "value": 60,
+      "source": "DEFAULT"
+    },
+    "sc_pad_thickness_mm": {
+      "value": 300,
+      "source": "DEFAULT"
+    },
+    "sc_pad_eff_override": {
+      "value": 0.96,
+      "source": "DEFAULT"
+    },
+    "sc_pad_face_vel_target_ms": {
+      "value": 2,
+      "source": "DEFAULT"
+    },
+    "sc_pad_wall_count": {
+      "value": 2,
+      "source": "DEFAULT"
+    },
+    "sc_pad_h_m_override": {
+      "value": 1,
+      "source": "DEFAULT"
+    },
+    "sc_pad_flush_ratio": {
+      "value": 0.1,
+      "source": "DEFAULT"
+    },
+    "sc_dp_pad_pa_override": {
+      "value": 7.8,
+      "source": "DEFAULT"
+    },
+    "sc_dp_coil_pa": {
+      "value": 90,
+      "source": "DEFAULT"
+    },
+    "sc_dp_nozzle_pa": {
+      "value": 120,
+      "source": "DEFAULT"
+    },
+    "sc_fan_total_eff": {
+      "value": 0.52,
+      "source": "DEFAULT"
+    },
+    "sc_fan_motor_margin": {
+      "value": 1.35,
+      "source": "DEFAULT"
+    },
+    "sc_fan_eflh_yr": {
+      "value": 1180,
+      "source": "DEFAULT"
+    },
+    "sc_fan_rated_kw_override": {
+      "value": 0.75,
+      "source": "DEFAULT"
+    },
+    "sc_cool_shr": {
+      "value": 0.7,
+      "source": "DEFAULT"
+    },
+    "sc_winter_flow_ratio": {
+      "value": 0.3,
+      "source": "DEFAULT"
+    },
+    "sc_night_cool_flow_ratio": {
+      "value": 0.35,
+      "source": "DEFAULT"
+    },
+    "wb_general_m3_m2_yr": {
+      "value": 0.3,
+      "source": "DEFAULT"
+    },
+    "wb_irrig_annual_factor": {
+      "value": 0.55,
+      "source": "DEFAULT"
+    },
+    "wb_drain_ratio": {
+      "value": 0.25,
+      "source": "DEFAULT"
+    },
+    "wb_drain_recirc_eff": {
+      "value": 0.85,
+      "source": "DEFAULT"
+    },
+    "wb_irrig_gross_m3_m2_override": {
+      "value": 2.5174,
+      "source": "DEFAULT"
+    },
+    "wb_pad_equiv_h_yr": {
+      "value": 650,
+      "source": "DEFAULT"
+    },
+    "wb_pad_peak_hours_day": {
+      "value": 8,
+      "source": "DEFAULT"
+    },
+    "wb_pad_flush_ratio_override": {
+      "value": 0.1,
+      "source": "DEFAULT"
+    },
+    "wb_pad_annual_m3_m2_override": {
+      "value": 0,
+      "source": "DEFAULT"
+    },
+    "wb_cond_recovery_eff": {
+      "value": 0.9,
+      "source": "DEFAULT"
+    },
+    "wb_cond_shr_annual": {
+      "value": 0.7,
+      "source": "DEFAULT"
+    },
+    "wb_cond_annual_m3_m2_override": {
+      "value": 0,
+      "source": "DEFAULT"
+    },
+    "wb_annual_rain_mm": {
+      "value": 1500,
+      "source": "OVERRIDE"
+    },
+    "wb_rain_days_yr": {
+      "value": 100,
+      "source": "OVERRIDE"
+    },
+    "wb_rain_util_eff": {
+      "value": 0.65,
+      "source": "DEFAULT"
+    },
+    "wb_ro_enabled": {
+      "value": false,
+      "source": "DEFAULT"
+    },
+    "wb_ro_recovery_ratio": {
+      "value": 0.75,
+      "source": "DEFAULT"
+    },
+    "wb_raw_tank_actual_days_target": {
+      "value": 3,
+      "source": "DEFAULT"
+    },
+    "wb_tariff_external_per_m3": {
+      "value": null,
+      "source": "DEFAULT"
+    },
+    "wb_tariff_wastewater_per_m3": {
+      "value": null,
+      "source": "DEFAULT"
+    }
+  },
+  "flags": [
+    "CHECK: 기둥 작용 축력(144.9 kN) > 120 kN — 고축력 구간 구조기술사 상세 검토 권장.",
+    "CHECK: 거터-트러스 직교 교차부 집중하중 검토 필수 (arch_gutter_orthogonal=1).",
+    "CHECK: 사용자 지정(OVERRIDE) 구조 규격(트러스 상·하현재 SHS 100x100x4.0t, 트러스 사재 C-50x50x2.3t) 적용 중 — 구조기술사 검토 필요.",
+    "CHECK: 월류로 방류 검토 필수 (10년 빈도 초과 바이패스: 4207.5 m³).",
+    "INFO: 초기우수 1.5 mm 배제(3-Way 자동 전환 밸브) 구성 권장.",
+    "INFO: 외기 엔탈피(96.1 kJ/kg) >= 실내(70.6 kJ/kg) — 기계냉방 모드 운전 필요.",
+    "INFO: 칠러 계통(70%, 50 RT × 34대) — 냉수·온수 배관 루프, 순환펌프, 축열·축냉조 및 보일러/재열 연계 검토 필요.",
+    "INFO: 공기열 HP 계통(30%, 44 RT × 17대) — 냉매 배관 최대 연장거리 및 실외기 배치·통풍 공간 검토 필요.",
+    "INFO: 목표 온습도 조건(target_env.winter_night_min = 14.0℃) 기준으로 최대 난방 부하를 산정했습니다.",
+    "INFO: 방위별 외피 마감 적용 — 북측 100mm 우레탄 판넬 / 동·서·남측 16mm 복층유리 (4+8+4) 적용 가중 평균 U = 3.01 W/m²·K (지붕 20562m²×3.20 + 북측 1310m²×0.24 + 남측 1310m²×2.90 + 동·서측 1191m²×2.90).",
+    "CHECK: 영하권 극값(-12℃) 배관 보온/자동 배수 검토.",
+    "INFO: 재배기간 9~5월 (9개월 · 6~8월 휴작) 적용 중 (연간 에너지·연료·CO₂·OPEX에 활성 기간 비율 74.8% 반영, 설비 피크 용량 및 축열·축냉조는 유지).",
+    "INFO: 반밀폐형 모듈⑥(semi_closed_enabled)가 비활성화되어 있습니다.",
+    "CHECK: 원수 탱크(739 m³)가 관수+패드+일반용수 합산 피크(262.6 m³/d) 기준 실가용 2.82일로, 목표 저류일수(3.0일) 미만입니다.",
+    "INFO: 지붕 내부 결로수(서브 거터 [B] 채널)는 수질·병원균 관리 원칙에 따라 재이용에서 제외(별도 배수)하며, 농약 살포 폐수는 우수저류조 혼합이 금지됩니다."
+  ],
+  "report_cover_meta": {
+    "screens": {
+      "gable": {
+        "model": "RBO100 R FR W",
+        "shadePct": "99.9",
+        "energySavingPct": "70",
+        "controlCond": ""
+      },
+      "deckUpper": {
+        "model": "RSS17 D FR",
+        "shadePct": "78",
+        "energySavingPct": "68",
+        "controlCond": ""
+      },
+      "deckMiddle": {
+        "model": "",
+        "shadePct": "",
+        "energySavingPct": "",
+        "controlCond": ""
+      },
+      "deckLower": {
+        "model": "RLD15 FR O",
+        "shadePct": "25",
+        "energySavingPct": "16",
+        "controlCond": ""
+      }
+    }
+  }
+}
