@@ -9099,6 +9099,170 @@ def _enforce_preview_artist_visibility(ax: Any, kr_font_prop: Any = None) -> Non
             pass
 
 
+def _resolve_dxf_preview_text_color(doc: Any, ent: Any) -> str:
+    """
+    흰 배경 PNG 미리보기에서 가독성이 확보되도록 DXF TEXT/MTEXT 엔티티의
+    색상(엔티티 지정 ACI 또는 레이어 ACI)을 고대비 Hex 색상으로 변환합니다.
+    """
+    layer_name = str(getattr(ent.dxf, "layer", "0") or "0")
+    aci = int(getattr(ent.dxf, "color", 256) or 256)
+    if aci in (0, 256):
+        try:
+            if layer_name in doc.layers:
+                aci = abs(int(doc.layers.get(layer_name).dxf.color))
+            else:
+                aci = 7
+        except Exception:
+            aci = 7
+    else:
+        aci = abs(aci)
+
+    aci_color_map = {
+        1: "#b91c1c",  # A-DIM (Red -> crisp drafting crimson)
+        2: "#b45309",  # Yellow -> readable ochre
+        3: "#15803d",  # M-TANK (Green -> readable emerald)
+        4: "#0e7490",  # Cyan -> readable teal
+        5: "#1d4ed8",  # S-BRAC (Blue -> drafting blue)
+        6: "#a21caf",  # Magenta -> readable purple
+        7: "#0f172a",  # A-WALL / G-TEXT (White/Black -> deep slate ink)
+        8: "#475569",  # A-GRID (Gray -> readable slate)
+        9: "#64748b",  # Light gray -> medium slate
+    }
+    if aci in aci_color_map:
+        return aci_color_map[aci]
+
+    layer_fallback_map = {
+        "A-GRID": "#475569",
+        "A-DIM": "#b91c1c",
+        "A-WALL": "#0f172a",
+        "S-BRAC": "#1d4ed8",
+        "M-TANK": "#15803d",
+        "G-TEXT": "#0f172a",
+    }
+    return layer_fallback_map.get(layer_name.upper(), "#0f172a")
+
+
+def _extract_dxf_text_records(
+    doc: Any,
+    msp: Any,
+    has_korean_font: bool,
+) -> list[dict[str, Any]]:
+    """
+    DXF modelspace의 TEXT / MTEXT 엔티티에서 좌표, 정렬, 높이, 회전, 색상, 표시 문자열을
+    추출합니다. (리눅스/Streamlit Cloud에 한글 폰트가 없을 경우 영문/숫자 안전 표기로 변환)
+    """
+    records: list[dict[str, Any]] = []
+
+    halign_map = {
+        0: "left",
+        1: "center",
+        2: "right",
+        3: "center",
+        4: "center",
+        5: "center",
+    }
+    valign_map = {
+        0: "baseline",
+        1: "bottom",
+        2: "center",
+        3: "top",
+    }
+
+    for ent in msp.query("TEXT"):
+        try:
+            raw_text = str(getattr(ent.dxf, "text", "") or "")
+            if not raw_text.strip():
+                continue
+            display_text = raw_text if has_korean_font else _korean_to_ascii_preview_text(raw_text)
+            if not display_text.strip():
+                continue
+
+            halign = int(getattr(ent.dxf, "halign", 0) or 0)
+            valign = int(getattr(ent.dxf, "valign", 0) or 0)
+
+            pt = None
+            if (halign != 0 or valign != 0) and ent.dxf.hasattr("align_point"):
+                pt = ent.dxf.align_point
+            if pt is None and ent.dxf.hasattr("insert"):
+                pt = ent.dxf.insert
+            if pt is None:
+                continue
+
+            tx = float(pt.x) if hasattr(pt, "x") else float(pt[0])
+            ty = float(pt.y) if hasattr(pt, "y") else float(pt[1])
+            height = max(float(getattr(ent.dxf, "height", 500.0) or 500.0), 1.0)
+            rotation = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+
+            ha = halign_map.get(halign, "left")
+            va = "center" if (halign == 4 and valign == 0) else valign_map.get(valign, "baseline")
+            color_hex = _resolve_dxf_preview_text_color(doc, ent)
+            layer_name = str(getattr(ent.dxf, "layer", "0") or "0")
+
+            records.append(
+                {
+                    "text": display_text,
+                    "x": tx,
+                    "y": ty,
+                    "height": height,
+                    "rotation": rotation,
+                    "ha": ha,
+                    "va": va,
+                    "color": color_hex,
+                    "layer": layer_name,
+                }
+            )
+        except Exception:
+            continue
+
+    # MTEXT 엔티티가 포함된 경우에도 동일하게 직접 렌더링 지원
+    mtext_align_map = {
+        1: ("left", "top"),
+        2: ("center", "top"),
+        3: ("right", "top"),
+        4: ("left", "center"),
+        5: ("center", "center"),
+        6: ("right", "center"),
+        7: ("left", "bottom"),
+        8: ("center", "bottom"),
+        9: ("right", "bottom"),
+    }
+    for ent in msp.query("MTEXT"):
+        try:
+            raw_text = ent.plain_text() if hasattr(ent, "plain_text") else str(getattr(ent, "text", "") or "")
+            if not raw_text.strip():
+                continue
+            display_text = raw_text if has_korean_font else _korean_to_ascii_preview_text(raw_text)
+            if not display_text.strip():
+                continue
+            pt = ent.dxf.insert
+            tx = float(pt.x) if hasattr(pt, "x") else float(pt[0])
+            ty = float(pt.y) if hasattr(pt, "y") else float(pt[1])
+            height = max(float(getattr(ent.dxf, "char_height", 500.0) or 500.0), 1.0)
+            rotation = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+            att = int(getattr(ent.dxf, "attachment_point", 1) or 1)
+            ha, va = mtext_align_map.get(att, ("left", "top"))
+            color_hex = _resolve_dxf_preview_text_color(doc, ent)
+            layer_name = str(getattr(ent.dxf, "layer", "0") or "0")
+
+            records.append(
+                {
+                    "text": display_text,
+                    "x": tx,
+                    "y": ty,
+                    "height": height,
+                    "rotation": rotation,
+                    "ha": ha,
+                    "va": va,
+                    "color": color_hex,
+                    "layer": layer_name,
+                }
+            )
+        except Exception:
+            continue
+
+    return records
+
+
 def render_dxf_preview_png_bytes(
     dxf_bytes: bytes,
     dpi: int = 150,
@@ -9107,10 +9271,13 @@ def render_dxf_preview_png_bytes(
     생성된 DXF 바이트를 `ezdxf.addons.drawing` + `MatplotlibBackend`로 렌더링해
     브라우저 표시용 PNG 바이트로 변환합니다.
 
-    - 흰 배경(`BackgroundPolicy.WHITE`)에서 `A-WALL`/`G-TEXT`(ACI 7)가 묻히지 않도록
-      레이아웃 배경색·ColorPolicy 및 후처리 아티스트 색상 보정을 함께 적용합니다.
-    - 리눅스/Streamlit Cloud에 한글 폰트가 없을 경우 미리보기 임시 사본의 텍스트만
-      영문/숫자 표기로 안전 변환해 네모 깨짐(□)을 방지합니다(원본 DXF는 한글 유지).
+    - `TextPolicy.IGNORE`로 `ezdxf`가 폰트 미탐색 시 빈 사각형 박스(Bounding Box)를 그리지 못하도록
+      도형·선·원·해치만 먼저 렌더링한 뒤, `msp.query("TEXT")` 엔티티를 순회하며
+      Matplotlib `ax.text()`로 직접 텍스트를 배치합니다.
+    - 리눅스/Streamlit Cloud에 한글 폰트가 없어도 Matplotlib 내장 `DejaVu Sans` 폰트로
+      그리드 버블·치수·실명·NOTE·표제란이 빈 박스 없이 또렷하게 렌더링됩니다.
+    - 원본 `.dxf` 다운로드 파일(`dxf_bytes`)의 한글 표기와 `Standard`(`Arial.ttf`) 스타일은
+      전혀 수정하지 않고 그대로 유지합니다.
     - 오류를 삼키지 않고 `(png_bytes, None)` 또는 `(None, error_message)` 튜플을 반환합니다.
     """
     if not EZDXF_AVAILABLE or ezdxf is None:
@@ -9129,31 +9296,19 @@ def render_dxf_preview_png_bytes(
             else (font_manager.FontProperties(family=kr_family) if has_korean_font else None)
         )
 
+        # 원본 dxf_bytes는 변경하지 않고 메모리 사본만 파싱
         dxf_text = dxf_bytes.decode("utf-8", errors="replace")
         doc = ezdxf.read(io.StringIO(dxf_text))
         msp = doc.modelspace()
 
-        # 미리보기 임시 사본의 텍스트 스타일 및 한글 폰트 부재 시 ASCII 안전 변환
-        try:
-            if "Standard" in doc.styles:
-                std_style = doc.styles.get("Standard")
-                std_style.dxf.font = os.path.basename(kr_path) if kr_path else "DejaVuSans.ttf"
-        except Exception:
-            pass
+        # 1) 모든 TEXT/MTEXT 엔티티 정보 사전 추출 (ax.text 직접 렌더링용)
+        text_records = _extract_dxf_text_records(doc, msp, has_korean_font=has_korean_font)
 
-        if not has_korean_font:
-            for ent in msp.query("TEXT"):
-                try:
-                    orig_txt = str(ent.dxf.text or "")
-                    ent.dxf.text = _korean_to_ascii_preview_text(orig_txt)
-                except Exception:
-                    pass
-
-        fig = plt.figure(figsize=(15.0, 9.5), dpi=dpi, facecolor="white")
+        fig_w, fig_h = 15.0, 9.5
+        fig = plt.figure(figsize=(fig_w, fig_h), dpi=dpi, facecolor="white")
         ax = fig.add_axes([0.01, 0.01, 0.98, 0.98], facecolor="white")
 
         ctx = RenderContext(doc)
-        # LayoutProperties에 흰 배경을 명시해 ACI 7이 검정(#000000)으로 해석되게 강제
         layout_props = None
         try:
             from ezdxf.addons.drawing.properties import LayoutProperties
@@ -9165,27 +9320,42 @@ def render_dxf_preview_png_bytes(
 
         backend = MatplotlibBackend(ax)
 
-        # ezdxf 버전별 Configuration 호환 (흰 배경 + ACI 7 검정 반전 / 컬러 유지)
+        # 2) ezdxf Frontend는 TextPolicy.IGNORE로 도형·선·원·해치만 렌더링 (빈 텍스트 박스 원천 차단)
         frontend = None
+        text_policy_ignored = False
         try:
-            from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
+            from ezdxf.addons.drawing.config import (
+                BackgroundPolicy,
+                ColorPolicy,
+                Configuration,
+                TextPolicy,
+            )
 
             color_policy = getattr(ColorPolicy, "COLOR", None) or getattr(ColorPolicy, "BLACK", None)
+            ignore_policy = getattr(TextPolicy, "IGNORE", None)
+            cfg_kwargs: dict[str, Any] = {
+                "background_policy": BackgroundPolicy.WHITE,
+                "color_policy": color_policy,
+            }
+            if ignore_policy is not None:
+                cfg_kwargs["text_policy"] = ignore_policy
             try:
-                cfg = Configuration.defaults().with_changes(
-                    background_policy=BackgroundPolicy.WHITE,
-                    color_policy=color_policy,
-                )
+                cfg = Configuration.defaults().with_changes(**cfg_kwargs)
             except TypeError:
-                cfg = Configuration.defaults().with_changes(
-                    {
-                        "background_policy": BackgroundPolicy.WHITE,
-                        "color_policy": color_policy,
-                    }
-                )
+                cfg = Configuration.defaults().with_changes(cfg_kwargs)
             frontend = Frontend(ctx, backend, config=cfg)
+            text_policy_ignored = ignore_policy is not None
         except Exception:
             frontend = Frontend(ctx, backend)
+            text_policy_ignored = False
+
+        # 구버전 ezdxf에서 TextPolicy.IGNORE 미지원 시 임시 사본에서만 TEXT/MTEXT 제거
+        if not text_policy_ignored:
+            for ent in list(msp.query("TEXT MTEXT")):
+                try:
+                    msp.delete_entity(ent)
+                except Exception:
+                    pass
 
         if layout_props is not None:
             try:
@@ -9195,11 +9365,53 @@ def render_dxf_preview_png_bytes(
         else:
             frontend.draw_layout(msp, finalize=True)
 
-        # 흰 배경 위 흰색/연한 아티스트 강제 검정 슬레이트 보정 + 한글 폰트 직접 바인딩
+        # 3) 흰 배경 위 흰색/연한 도형·선 강제 고대비 보정
         _enforce_preview_artist_visibility(ax, kr_font_prop=kr_font_prop)
 
         ax.set_aspect("equal", adjustable="box")
         ax.autoscale()
+
+        # 4) 도형 + 텍스트 전체 범위를 기준으로 정확한 pt/mm 폰트 스케일 산정
+        xmin, xmax = ax.get_xlim()
+        ymin, ymax = ax.get_ylim()
+        if text_records:
+            for rec in text_records:
+                pad_t = rec["height"] * 1.4
+                xmin = min(xmin, rec["x"] - pad_t)
+                xmax = max(xmax, rec["x"] + pad_t)
+                ymin = min(ymin, rec["y"] - pad_t)
+                ymax = max(ymax, rec["y"] + pad_t)
+            ax.set_xlim(xmin, xmax)
+            ax.set_ylim(ymin, ymax)
+
+        x_span = max(float(xmax - xmin), 1.0)
+        y_span = max(float(ymax - ymin), 1.0)
+        avail_w_in = fig_w * 0.96
+        avail_h_in = fig_h * 0.96
+        in_per_unit = min(avail_w_in / x_span, avail_h_in / y_span)
+        pts_per_unit = in_per_unit * 72.0
+
+        # 5) 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링
+        for rec in text_records:
+            # DXF cap-height -> Matplotlib fontsize(pt) 환산 및 가독성 클램프
+            fs_pt = max(4.2, min(rec["height"] * pts_per_unit * 0.92, 18.0))
+            text_kwargs: dict[str, Any] = {
+                "fontsize": fs_pt,
+                "color": rec["color"],
+                "ha": rec["ha"],
+                "va": rec["va"],
+                "rotation": rec["rotation"],
+                "rotation_mode": "anchor",
+                "zorder": 20,
+                "clip_on": False,
+            }
+            if kr_font_prop is not None:
+                text_kwargs["fontproperties"] = kr_font_prop
+            else:
+                text_kwargs["fontfamily"] = "DejaVu Sans"
+
+            ax.text(rec["x"], rec["y"], rec["text"], **text_kwargs)
+
         ax.axis("off")
 
         buf = io.BytesIO()
