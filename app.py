@@ -4251,6 +4251,10 @@ def build_3d_html_report_bytes(
         governing_uls=governing_uls,
         selected_combos=list(selected_combos or [c for c, _, _ in combo_png_items]),
     )
+    n_viewer_models = len(viewer_payload["models"])
+    n_viewer_combos = len(viewer_payload["combo_meta"])
+    n_viewer_modes = 4
+    n_viewer_total = n_viewer_models * n_viewer_combos * n_viewer_modes
     viewer_payload_json = json.dumps(viewer_payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
     truss_status_str = (
@@ -5131,9 +5135,33 @@ def build_3d_html_report_bytes(
       gap: 4px;
     }}
     .viewer-ctrl label {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
       font-size: 11px;
       font-weight: 700;
       color: #475569;
+    }}
+    .sec-count-tag {{
+      display: inline-block;
+      margin-left: 6px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #e0f2fe;
+      color: #0369a1;
+      font-size: 12px;
+      font-weight: 700;
+      vertical-align: middle;
+    }}
+    .ctrl-count {{
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #e2e8f0;
+      color: #1e293b;
+      font-size: 10.5px;
+      font-weight: 700;
     }}
     .viewer-ctrl select {{
       appearance: auto;
@@ -5623,22 +5651,22 @@ def build_3d_html_report_bytes(
     </section>
 
     <section class="card avoid-break">
-      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어</h2>
-      <p class="sec-sub">아래에서 보강 단계별 구조 모델, 하중 조합(LC1~LC6z), 표시 모드를 자유롭게 선택해 3D 거동을 확인할 수 있습니다.</p>
+      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어 <span class="sec-count-tag">총 {n_viewer_total}개</span></h2>
+      <p class="sec-sub">아래에서 보강 단계별 구조 모델({n_viewer_models}개) × 하중 조합({n_viewer_combos}개) × 표시 모드({n_viewer_modes}개) = 총 {n_viewer_total}개 조합의 3D 거동을 자유롭게 확인할 수 있습니다.</p>
       <div class="notice-box">
         ※ HTML 파일에서는 마우스 회전·확대가 가능하며, PDF 인쇄 시에는 위 2번의 정적 3D 비교 이미지가 인쇄됩니다.
       </div>
       <div class="viewer-toolbar no-print">
         <div class="viewer-ctrl">
-          <label for="viewer-model-select">구조 모델 선택 (보강 단계)</label>
+          <label for="viewer-model-select">구조 모델 선택 (보강 단계) <span class="ctrl-count">{n_viewer_models}개</span></label>
           <select id="viewer-model-select"></select>
         </div>
         <div class="viewer-ctrl">
-          <label for="viewer-combo-select">하중 조합 선택 (LC1~LC6z)</label>
+          <label for="viewer-combo-select">하중 조합 선택 (LC1~LC6z) <span class="ctrl-count">{n_viewer_combos}개</span></label>
           <select id="viewer-combo-select"></select>
         </div>
         <div class="viewer-ctrl">
-          <label for="viewer-mode-select">3D 표시 모드</label>
+          <label for="viewer-mode-select">3D 표시 모드 <span class="ctrl-count">{n_viewer_modes}개</span></label>
           <select id="viewer-mode-select">
             <option value="displacement">변위 컨투어 (Displacement)</option>
             <option value="moment">부재력 컨투어 · 휨모멘트 |M|</option>
