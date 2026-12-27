@@ -8354,14 +8354,14 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     center_lt = "CENTER" if "CENTER" in doc.linetypes else "DASHED"
     dashed_lt = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
 
-    # 고정 6개 레이어 정의 (ACI 색상 & 선종 · A-WALL/G-TEXT는 ACI 7 검정/흰색 자동 반전)
+    # 고정 6개 레이어 정의 (ACI 색상 & 선종 · 건축 도면 세선화 기준 lineweight 1/100 mm)
     layer_specs = [
-        ("A-GRID", 8, center_lt, 13),
-        ("A-DIM", 1, "CONTINUOUS", 18),
-        ("A-WALL", 7, "CONTINUOUS", 35),
-        ("S-BRAC", 5, dashed_lt, 18),
-        ("M-TANK", 3, "CONTINUOUS", 25),
-        ("G-TEXT", 7, "CONTINUOUS", 18),
+        ("A-GRID", 8, center_lt, 5),
+        ("A-DIM", 1, "CONTINUOUS", 9),
+        ("A-WALL", 7, "CONTINUOUS", 20),
+        ("S-BRAC", 5, dashed_lt, 9),
+        ("M-TANK", 3, "CONTINUOUS", 13),
+        ("G-TEXT", 7, "CONTINUOUS", 13),
     ]
     for lname, color_aci, ltype, lw in layer_specs:
         if lname in doc.layers:
@@ -9031,30 +9031,71 @@ def _korean_to_ascii_preview_text(text: str) -> str:
 def _enforce_preview_artist_visibility(ax: Any, kr_font_prop: Any = None) -> None:
     """
     흰 배경(`facecolor='white'`) 위에서 ACI 7(`A-WALL`, `G-TEXT`) 선·도형·글자가
-    흰색/투명으로 묻히지 않도록 후처리 색상·선두께·폰트를 보정합니다.
+    흰색/투명으로 묻히지 않도록 보정하고, 건축 기본도면 선두께 강약을 적용합니다.
+    - 보조선(A-GRID 회색, A-DIM 빨간색, S-BRAC 파란색): 0.25 ~ 0.40 pt
+    - 설비/구획(M-TANK 초록색): 0.45 ~ 0.55 pt
+    - 외곽선(A-WALL) · 표제란/도곽(G-TEXT): 0.60 ~ 0.80 pt
     """
     from matplotlib import colors as mcolors
 
     dark_slate = (0.06, 0.09, 0.16, 1.0)  # #0f172a
 
-    def _is_too_light(color_val: Any) -> bool:
+    def _to_rgba_safe(color_val: Any) -> tuple[float, float, float, float] | None:
         try:
-            rgba = mcolors.to_rgba(color_val)
+            r, g, b, a = mcolors.to_rgba(color_val)
+            return float(r), float(g), float(b), float(a)
         except Exception:
-            return False
-        if rgba[3] <= 0.05:
+            return None
+
+    def _is_too_light(color_val: Any) -> bool:
+        rgba = _to_rgba_safe(color_val)
+        if rgba is None or rgba[3] <= 0.05:
             return False
         # 흰색/매우 밝은 회색은 흰 배경에서 보이지 않으므로 어두운 슬레이트로 반전
         return (rgba[0] > 0.80 and rgba[1] > 0.80 and rgba[2] > 0.80)
 
+    def _architectural_linewidth(color_val: Any, orig_lw: Any) -> float:
+        try:
+            w = float(orig_lw) if orig_lw is not None else 0.35
+        except (TypeError, ValueError):
+            w = 0.35
+        if not math.isfinite(w) or w <= 0.0:
+            w = 0.30
+
+        rgba = _to_rgba_safe(color_val)
+        if rgba is None:
+            return max(0.28, min(w, 0.65))
+
+        r, g, b, _ = rgba
+        # 1) A-DIM (빨간색 치수선): 0.28 ~ 0.38 pt
+        if r > 0.55 and g < 0.35 and b < 0.35:
+            return max(0.28, min(w, 0.38))
+        # 2) S-BRAC (파란색 행잉거터/가새 점선): 0.28 ~ 0.40 pt
+        if b > 0.55 and r < 0.35 and g < 0.35:
+            return max(0.28, min(w, 0.40))
+        # 3) M-TANK (초록색 설비 탱크·구획): 0.42 ~ 0.55 pt
+        if g > 0.45 and r < 0.35 and b < 0.35:
+            return max(0.42, min(w, 0.55))
+        # 4) A-GRID (회색 중심선·그리드 버블): 0.25 ~ 0.32 pt
+        if abs(r - g) < 0.12 and abs(g - b) < 0.12 and 0.22 <= r <= 0.78:
+            return max(0.25, min(w, 0.32))
+        # 5) A-WALL 외곽선 / G-TEXT 표제란 테두리 (검정·다크 슬레이트): 0.60 ~ 0.80 pt
+        if r < 0.22 and g < 0.22 and b < 0.25:
+            if w <= 0.48:
+                return 0.60
+            return max(0.68, min(w, 0.80))
+
+        # 기타 색상 보조선: 0.28 ~ 0.45 pt
+        return max(0.28, min(w, 0.45))
+
     # 1) Line2D (선·폴리라인)
     for line in list(getattr(ax, "lines", [])):
         try:
-            if _is_too_light(line.get_color()):
+            col_c = line.get_color()
+            if _is_too_light(col_c):
+                col_c = dark_slate
                 line.set_color(dark_slate)
-            lw = line.get_linewidth()
-            if lw is not None and lw < 0.75:
-                line.set_linewidth(0.85)
+            line.set_linewidth(_architectural_linewidth(col_c, line.get_linewidth()))
         except Exception:
             pass
 
@@ -9062,6 +9103,7 @@ def _enforce_preview_artist_visibility(ax: Any, kr_font_prop: Any = None) -> Non
     for col in list(getattr(ax, "collections", [])):
         try:
             ec = col.get_edgecolor()
+            new_ec: list[tuple[float, float, float, float]] = []
             if ec is not None and len(ec) > 0:
                 new_ec = [dark_slate if _is_too_light(c) else tuple(c) for c in ec]
                 col.set_edgecolor(new_ec)
@@ -9071,20 +9113,33 @@ def _enforce_preview_artist_visibility(ax: Any, kr_font_prop: Any = None) -> Non
                 col.set_facecolor(new_fc)
             lws = col.get_linewidths()
             if lws is not None and len(lws) > 0:
-                col.set_linewidths([max(float(w), 0.75) for w in lws])
+                n_lw = len(lws)
+                n_ec = len(new_ec)
+                if n_ec > 1 and n_lw == 1:
+                    base_w = lws[0]
+                    col.set_linewidths([_architectural_linewidth(c, base_w) for c in new_ec])
+                elif n_ec > 0:
+                    col.set_linewidths(
+                        [
+                            _architectural_linewidth(new_ec[i if i < n_ec else 0], lws[i])
+                            for i in range(n_lw)
+                        ]
+                    )
+                else:
+                    col.set_linewidths([max(0.28, min(float(w), 0.60)) for w in lws])
         except Exception:
             pass
 
     # 3) Patches (Circle / Polygon / PathPatch)
     for patch in list(getattr(ax, "patches", [])):
         try:
-            if _is_too_light(patch.get_edgecolor()):
+            ec_val = patch.get_edgecolor()
+            if _is_too_light(ec_val):
+                ec_val = dark_slate
                 patch.set_edgecolor(dark_slate)
             if patch.get_fill() and _is_too_light(patch.get_facecolor()):
                 patch.set_facecolor(dark_slate)
-            lw = patch.get_linewidth()
-            if lw is not None and lw < 0.75:
-                patch.set_linewidth(0.85)
+            patch.set_linewidth(_architectural_linewidth(ec_val, patch.get_linewidth()))
         except Exception:
             pass
 
