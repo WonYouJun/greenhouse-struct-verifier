@@ -3749,6 +3749,316 @@ def _serialize_3d_viewer_payload(
     }
 
 
+def _build_3d_evaluation_summary(
+    *,
+    result_main: dict[str, Any],
+    stage_results_list: list[tuple[str, str, str, dict[str, Any]]] | None,
+    params: dict[str, Any],
+    stage_combo_id: str,
+    stage_js_m: float | None,
+) -> dict[str, Any]:
+    """
+    현재 3D 해석 결과(result_main, 1~4단계 비교, params)를 기반으로 비전공자도 바로 이해할 수 있는
+    종합 판정, 잘된 점(보강 효과), 주의할 점(취약 요소), 구체적 개선 제안을 자동 생성합니다.
+    """
+    final_combos: dict[str, dict[str, Any]] = result_main.get("combo_results", {})
+    s1_res = (
+        stage_results_list[0][3]
+        if stage_results_list and len(stage_results_list) >= 1
+        else result_main
+    )
+    s1_combos: dict[str, dict[str, Any]] = s1_res.get("combo_results", {})
+
+    def _get(cmap: dict[str, dict[str, Any]], cid: str, key: str, default: float = 0.0) -> float:
+        return float(cmap.get(cid, {}).get(key, default))
+
+    eave_h_m = float(params.get("eave_h_m", 4.5) or 4.5)
+    drift_limit_mm = max((eave_h_m * 1000.0) / 150.0, 1.0)
+
+    # 1) 고하중 지배 조합 (LC2 vs LC3)
+    grav_candidates = [c for c in ("LC2", "LC3") if c in final_combos]
+    if not grav_candidates:
+        grav_candidates = [stage_combo_id] if stage_combo_id in final_combos else list(final_combos.keys())[:1]
+    gov_grav_cid = max(grav_candidates, key=lambda c: _get(final_combos, c, "m_max_knm")) if grav_candidates else "LC3"
+    gov_grav_m_s1 = _get(s1_combos, gov_grav_cid, "m_max_knm")
+    gov_grav_m_final = _get(final_combos, gov_grav_cid, "m_max_knm")
+    gov_grav_ry_final = _get(final_combos, gov_grav_cid, "ry_max_kn")
+    gov_grav_plain = COMBO_PLAIN_LABEL_MAP.get(gov_grav_cid, gov_grav_cid)
+
+    m_red_pct = (
+        (gov_grav_m_s1 - gov_grav_m_final) / gov_grav_m_s1 * 100.0
+        if gov_grav_m_s1 > 1e-6
+        else 0.0
+    )
+
+    # 1D 기준 대비 저감률 (stage_combo_id 기준)
+    stage_m_final = _get(final_combos, stage_combo_id, "m_max_knm")
+    m_red_vs_1d = (
+        (float(stage_js_m) - stage_m_final) / float(stage_js_m) * 100.0
+        if stage_js_m is not None and float(stage_js_m) > 1e-6
+        else None
+    )
+
+    # 2) 단변 강풍 횡변위 (LC4, SLS) 및 장변 강풍 흔들림 (LC4z)
+    dx_lc4_s1 = _get(s1_combos, "LC4", "eave_dx_mm")
+    dx_lc4_final = _get(final_combos, "LC4", "eave_dx_mm")
+    dx_sls_final = _get(final_combos, "SLS", "eave_dx_mm")
+    dx_red_pct = (
+        (dx_lc4_s1 - dx_lc4_final) / dx_lc4_s1 * 100.0
+        if dx_lc4_s1 > 1e-6
+        else 0.0
+    )
+    dx_lc4_exceed = dx_lc4_final > drift_limit_mm
+    dx_sls_exceed = dx_sls_final > drift_limit_mm
+    drift_exceed_any = dx_lc4_exceed or dx_sls_exceed
+
+    dz_lc4z_s1 = _get(s1_combos, "LC4z", "eave_dz_mm")
+    dz_lc4z_final = _get(final_combos, "LC4z", "eave_dz_mm")
+    dz_red_pct = (
+        (dz_lc4z_s1 - dz_lc4z_final) / dz_lc4z_s1 * 100.0
+        if dz_lc4z_s1 > 1e-6
+        else 0.0
+    )
+    dz_lc4z_exceed = dz_lc4z_final > drift_limit_mm
+
+    # 3) 바람 들림(양압, Ry_min < -0.05 kN) 전 조합 스캔
+    uplift_list: list[tuple[str, float]] = []
+    min_ry_all = float("inf")
+    for cid, cres in final_combos.items():
+        ry_min = float(cres.get("ry_min_kn", 0.0))
+        if ry_min < min_ry_all:
+            min_ry_all = ry_min
+        if ry_min < -0.05:
+            uplift_list.append((cid, ry_min))
+    uplift_list.sort(key=lambda item: item[1])
+    if min_ry_all == float("inf"):
+        min_ry_all = 0.0
+    has_uplift = len(uplift_list) > 0
+    worst_uplift_cid, worst_uplift_kn = uplift_list[0] if has_uplift else ("", 0.0)
+    uplift_cids_str = ", ".join(cid for cid, _ in uplift_list[:3])
+
+    # 4) 한눈에 보는 종합 판정 (배지 + 1줄 요약)
+    if drift_exceed_any and has_uplift:
+        badge_label = "추가 보강 검토 필요"
+        badge_tone = "danger"
+    elif drift_exceed_any or has_uplift or dz_lc4z_exceed:
+        badge_label = "부분 보강 검토 권장"
+        badge_tone = "warn"
+    else:
+        badge_label = "전반적 구조 양호"
+        badge_tone = "good"
+
+    pos_phrase_parts: list[str] = []
+    if m_red_pct >= 10.0:
+        pos_phrase_parts.append(f"지붕이 휘는 힘(Mmax)은 1단계 대비 {m_red_pct:.1f}% 줄고")
+    elif m_red_vs_1d is not None and m_red_vs_1d >= 10.0:
+        pos_phrase_parts.append(f"지붕이 휘는 힘(Mmax)은 1D 대비 {m_red_vs_1d:.1f}% 줄고")
+    else:
+        pos_phrase_parts.append(f"지붕이 휘는 힘(Mmax = {gov_grav_m_final:.2f} kN·m)이 안정적으로 분산되며")
+
+    if dz_red_pct >= 15.0:
+        pos_phrase_parts.append(f"장변 앞뒤 흔들림(δz)도 {dz_red_pct:.1f}% 저감되어 안정적")
+    else:
+        pos_phrase_parts.append(f"장변 앞뒤 흔들림(δz = {dz_lc4z_final:.2f} mm)이 관리 범위 내")
+
+    pos_clause = " ".join(pos_phrase_parts)
+    if drift_exceed_any and has_uplift:
+        worst_dx_cid = "LC4" if dx_lc4_final >= dx_sls_final else "SLS"
+        headline = (
+            f"보강 부재(트러스 거더·X-가새) 덕분에 {pos_clause}이지만, "
+            f"단변 강풍({worst_dx_cid}) 시 옆 흔들림(δx)과 바람 들림 힘(양압 Ry_min)은 추가 보강 검토가 필요합니다."
+        )
+    elif drift_exceed_any:
+        worst_dx_cid = "LC4" if dx_lc4_final >= dx_sls_final else "SLS"
+        headline = (
+            f"보강 부재 덕분에 {pos_clause}이고 바람 들림(양압) 위험도 낮지만, "
+            f"단변 강풍({worst_dx_cid}) 시 단변 옆 흔들림(δx)을 줄이는 추가 보강 검토가 필요합니다."
+        )
+    elif has_uplift:
+        headline = (
+            f"보강 부재 덕분에 {pos_clause}이고 단변 옆 흔들림(δx)도 허용 참고치 이내이지만, "
+            f"{uplift_cids_str} 조합의 바람 들림 힘(양압 Ry_min = {worst_uplift_kn:.2f} kN)에 대한 기초 보강 검토가 필요합니다."
+        )
+    elif dz_lc4z_exceed:
+        headline = (
+            f"보강 부재 덕분에 지붕이 휘는 힘(Mmax)과 단변 옆 흔들림(δx)은 안정적이지만, "
+            f"장변 강풍(LC4z) 시 앞뒤 흔들림(δz = {dz_lc4z_final:.1f} mm)은 추가 가새 보강을 권장합니다."
+        )
+    else:
+        headline = (
+            f"보강 부재(트러스 거더·X-가새) 덕분에 {pos_clause}이며, "
+            f"단변 옆 흔들림(δx)과 바람 들림 힘(양압 Ry_min) 모두 주요 기준 내에서 전반적으로 양호합니다."
+        )
+
+    # 5) 잘된 점 (보강 효과 · 긍정 평가)
+    positives: list[str] = []
+    if m_red_pct >= 1.0:
+        positives.append(
+            f"<strong>지붕이 휘는 힘(Mmax) 대폭 저감</strong>: {gov_grav_cid} 기준 1단계({gov_grav_m_s1:.2f}) → 4단계({gov_grav_m_final:.2f} kN·m)로 "
+            f"<strong>{m_red_pct:.1f}% 감소</strong>해 지붕 부재 부담이 크게 줄었습니다."
+        )
+    else:
+        positives.append(
+            f"<strong>지붕이 휘는 힘(Mmax) 확인</strong>: {gov_grav_cid} 기준 최종 지붕이 휘는 힘(Mmax)은 "
+            f"<strong>{gov_grav_m_final:.2f} kN·m</strong>로 산정되었습니다."
+        )
+
+    if dz_red_pct >= 1.0:
+        positives.append(
+            f"<strong>장변 앞뒤 흔들림(δz) 억제</strong>: 장변 강풍(LC4z) 시 1단계({dz_lc4z_s1:.2f}) → 4단계({dz_lc4z_final:.2f} mm)로 "
+            f"<strong>{dz_red_pct:.1f}% 감소</strong>해 온실 길이 방향 흔들림을 안정적으로 잡아줍니다."
+        )
+    else:
+        positives.append(
+            f"<strong>장변 앞뒤 흔들림(δz) 현황</strong>: 장변 강풍(LC4z) 시 처마 앞뒤 흔들림(δz)은 "
+            f"<strong>{dz_lc4z_final:.2f} mm</strong>입니다."
+        )
+
+    if dx_red_pct >= 1.0:
+        dx_status_tail = (
+            f" (허용 참고치 {drift_limit_mm:.1f} mm 이내 양호)"
+            if not dx_lc4_exceed
+            else ""
+        )
+        positives.append(
+            f"<strong>단변 옆 흔들림(δx) 저감</strong>: 단변 강풍(LC4) 시 1단계({dx_lc4_s1:.2f}) → 4단계({dx_lc4_final:.2f} mm)로 "
+            f"<strong>{dx_red_pct:.1f}% 줄었습니다</strong>{dx_status_tail}."
+        )
+    else:
+        positives.append(
+            f"<strong>단변 옆 흔들림(δx) 현황</strong>: 단변 강풍(LC4) 시 처마 옆 흔들림(δx)은 "
+            f"<strong>{dx_lc4_final:.2f} mm</strong>입니다."
+        )
+
+    # 6) 주의할 점 (취약 요소 · 쉬운 설명)
+    cautions: list[str] = []
+    if dx_lc4_exceed or dx_sls_exceed:
+        if dx_lc4_exceed and dx_sls_exceed:
+            cautions.append(
+                f"<strong>단변 옆 흔들림(δx) 참고치 초과</strong>: 강풍(LC4) 시 <strong>{dx_lc4_final:.1f} mm</strong>, "
+                f"사용성(SLS) 시 <strong>{dx_sls_final:.1f} mm</strong> 흔들려 측고 기준 허용 참고치(He/150 = {drift_limit_mm:.1f} mm)를 초과합니다."
+            )
+        elif dx_lc4_exceed:
+            cautions.append(
+                f"<strong>단변 강풍 시 옆 흔들림(δx) 초과</strong>: 강풍(LC4) 시 처마가 옆으로 <strong>{dx_lc4_final:.1f} mm</strong> 흔들려 "
+                f"측고 기준 허용 참고치(He/150 = {drift_limit_mm:.1f} mm)를 초과합니다."
+            )
+        else:
+            cautions.append(
+                f"<strong>사용성 단변 옆 흔들림(δx) 초과</strong>: 사용성(SLS) 시 처마가 옆으로 <strong>{dx_sls_final:.1f} mm</strong> 흔들려 "
+                f"측고 기준 허용 참고치(He/150 = {drift_limit_mm:.1f} mm)를 초과합니다."
+            )
+    else:
+        cautions.append(
+            f"<strong>단변 옆 흔들림(δx) 관리</strong>: 강풍(LC4) {dx_lc4_final:.2f} mm · 사용성(SLS) {dx_sls_final:.2f} mm로 "
+            f"허용 참고치(He/150 = {drift_limit_mm:.1f} mm) 이내이나, 시공 시 접합부 유격 관리가 중요합니다."
+        )
+
+    if has_uplift:
+        cautions.append(
+            f"<strong>바람 들림 힘(양압 Ry_min) 발생</strong>: <strong>{html.escape(uplift_cids_str)}</strong> 조합에서 바람이 지붕을 위로 들어 올리는 힘(양압)이 "
+            f"최대 <strong>{worst_uplift_kn:.2f} kN</strong> 발생해 기초 인발 대책이 필요합니다."
+        )
+    else:
+        cautions.append(
+            f"<strong>바람 들림 힘(양압 Ry_min) 점검</strong>: 전 조합에서 기초가 들리는 양압은 발생하지 않았습니다 "
+            f"(최소 수직반력 Ry_min = <strong>{min_ry_all:.2f} kN</strong>)."
+        )
+
+    cautions.append(
+        f"<strong>고하중 지배 조합 확인</strong>: 지붕 하중이 가장 큰 조합은 <strong>{html.escape(gov_grav_plain)}({gov_grav_cid})</strong>으로, "
+        f"지붕이 휘는 힘(Mmax) <strong>{gov_grav_m_final:.2f} kN·m</strong>, 기둥이 누르는 최대 힘(Ry) <strong>{gov_grav_ry_final:.2f} kN</strong>이 작용합니다."
+    )
+
+    # 7) 구체적인 개선 제안 (실무 조치 3~4개 체크리스트)
+    actions: list[tuple[str, str]] = []
+    if drift_exceed_any or dz_lc4z_exceed:
+        actions.append(
+            (
+                "단변 옆 흔들림(δx) 저감 보강",
+                "기둥 단면 상향(또는 각관 두께 증가), 단변 프레임 모멘트 접합 강화, 내부 프레임 추가 X-가새 배치를 검토하세요.",
+            )
+        )
+    if has_uplift:
+        actions.append(
+            (
+                f"바람 들림(양압 {abs(worst_uplift_kn):.2f} kN) 기초 보강",
+                "독립기초 크기(콘크리트 자중)를 충분히 확보하거나 인발 저항용 앵커볼트·지중보 보강을 적용하세요.",
+            )
+        )
+    if not drift_exceed_any and not has_uplift:
+        actions.append(
+            (
+                f"지배 하중({gov_grav_cid}) 기초·기둥 시공 확인",
+                f"최대 기둥 하중(Ry = {gov_grav_ry_final:.2f} kN)을 안전하게 지지할 기초 지내력과 기둥 수직도·앵커 체결을 현장에서 확인하세요.",
+            )
+        )
+    actions.append(
+        (
+            "트러스·가새 접합부 국부 응력 검토",
+            "보강 부재 접합부(거셋플레이트·볼트)에 힘이 집중되므로 <code>generate_truss_joint_fem.py</code>로 국부 응력을 추가 확인하세요.",
+        )
+    )
+    actions.append(
+        (
+            "지반조사 및 건축구조기술사 최종 날인",
+            "실제 지반조사 결과 반영 및 건축 인허가 제출 시에는 건축구조기술사의 최종 검토와 날인을 권장합니다.",
+        )
+    )
+
+    return {
+        "badge_label": badge_label,
+        "badge_tone": badge_tone,
+        "headline": headline,
+        "positives": positives,
+        "cautions": cautions,
+        "actions": actions[:4],
+        "baseline_note": "※ 1D 대비 오차(%) 참고: 1D는 보강 부재를 빼고 계산한 보수적 기준선이므로, 3D 수치가 더 작게 나오는 것은 정상입니다.",
+    }
+
+
+def _render_evaluation_summary_html(eval_data: dict[str, Any]) -> str:
+    """1-1. 종합 평가 및 개선 제안 카드를 HTML로 렌더링합니다."""
+    tone = str(eval_data.get("badge_tone", "warn"))
+    badge_label = html.escape(str(eval_data.get("badge_label", "")))
+    headline = html.escape(str(eval_data.get("headline", "")))
+    pos_items = "".join(f"<li>{item}</li>" for item in eval_data.get("positives", []))
+    caution_items = "".join(f"<li>{item}</li>" for item in eval_data.get("cautions", []))
+    action_items = "".join(
+        '<div class="eval-action-item">'
+        '<span class="eval-check">✓</span>'
+        f'<div><strong>{html.escape(title)}</strong>: {detail}</div>'
+        "</div>"
+        for title, detail in eval_data.get("actions", [])
+    )
+    baseline_note = html.escape(str(eval_data.get("baseline_note", "")))
+
+    return (
+        '<section class="card eval-card avoid-break">'
+        '<div class="eval-head-row">'
+        '<h2 class="sec-heading">1-1. 종합 평가 및 개선 제안</h2>'
+        f'<span class="eval-badge eval-badge-{tone}">{badge_label}</span>'
+        "</div>"
+        f'<div class="eval-headline eval-headline-{tone}">{headline}</div>'
+        '<div class="eval-two-col">'
+        '<div class="eval-box eval-box-pos">'
+        '<div class="eval-box-title">잘된 점 (보강 효과 · 긍정 평가)</div>'
+        f"<ul>{pos_items}</ul>"
+        "</div>"
+        '<div class="eval-box eval-box-warn">'
+        '<div class="eval-box-title">주의할 점 (취약 요소 · 쉬운 설명)</div>'
+        f"<ul>{caution_items}</ul>"
+        "</div>"
+        "</div>"
+        '<div class="eval-actions-wrap">'
+        '<div class="eval-actions-title">구체적인 개선 제안 (실무 조치 체크리스트)</div>'
+        f'<div class="eval-actions-grid">{action_items}</div>'
+        "</div>"
+        f'<div class="eval-baseline-note">{baseline_note}</div>'
+        "</section>"
+    )
+
+
 def build_3d_html_report_bytes(
     *,
     project_name: str,
@@ -3773,11 +4083,13 @@ def build_3d_html_report_bytes(
     plotly_view_mode: str = "displacement",
     plotly_force_metric: str = "moment",
     selected_combos: list[str] | None = None,
+    stage_results_list: list[tuple[str, str, str, dict[str, Any]]] | None = None,
 ) -> bytes:
     """
     단독 실행 가능한 3D 구조해석 교차 검증 리포트 HTML(인쇄/PDF 대응)을 생성합니다.
-    - 표지/헤더, 1-1 요약표, 1-2~1-5 단계별 상세표, 2. 다중 조합 3D 정적 PNG 그리드(Base64),
-      3. 모델·하중조합·표시모드 선택형 인터랙티브 3D 뷰어, 하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
+    - 표지/헤더, 1-1 요약표, 1-1 종합 평가 및 개선 제안, 1-2~1-5 단계별 상세표,
+      2. 다중 조합 3D 정적 PNG 그리드(Base64), 3. 모델·하중조합·표시모드 선택형 인터랙티브 3D 뷰어,
+      하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
     """
     del project_name, plotly_fig  # 표지 제목은 깔끔하게 고정하고, 3번 뷰어는 다중 모델 JSON으로 실시간 렌더링
     kst = timezone(timedelta(hours=9))
@@ -3826,16 +4138,36 @@ def build_3d_html_report_bytes(
 
     stage_summary_html = _render_stage_summary_table_html(stage_df)
 
+    # 1-1. 종합 평가 및 개선 제안 (첫 페이지 하단 배치용 · 해석 수치 기반 자동 생성)
+    eff_stage_list = stage_results_list
+    if not eff_stage_list and viewer_models:
+        stage_lookup = {m_id: (m_lbl, m_res) for m_id, m_lbl, m_res in viewer_models}
+        if "stage1" in stage_lookup:
+            eff_stage_list = [
+                (stage_lookup[k][0], "", "", stage_lookup[k][1])
+                for k in ("stage1", "stage2", "stage3", "stage4")
+                if k in stage_lookup
+            ]
+    eval_summary_data = _build_3d_evaluation_summary(
+        result_main=result_main,
+        stage_results_list=eff_stage_list,
+        params=params,
+        stage_combo_id=stage_combo_id,
+        stage_js_m=stage_js_m,
+    )
+    eval_summary_html = _render_evaluation_summary_html(eval_summary_data)
+
     # 1-2 ~ 1-5 단계별 상세표 HTML 생성
     stage_details_blocks: list[str] = []
-    for title_txt, one_liner, st_transposed_df, st_formulas in stage_detail_entries:
+    for d_idx, (title_txt, one_liner, st_transposed_df, st_formulas) in enumerate(stage_detail_entries):
         tbl_html = _render_transposed_cross_table_html(
             st_transposed_df,
             threshold_pct=error_threshold,
             formula_notes=st_formulas,
         )
+        pb_cls = " page-break-before-print" if d_idx == 0 else ""
         stage_details_blocks.append(
-            '<section class="card avoid-break">'
+            f'<section class="card avoid-break{pb_cls}">'
             f'<h3 class="sub-heading">{html.escape(title_txt)}</h3>'
             f'<p class="stage-desc">{html.escape(one_liner)}</p>'
             f"{tbl_html}"
@@ -4866,11 +5198,173 @@ def build_3d_html_report_bytes(
       .viewer-toolbar {{
         grid-template-columns: 1fr;
       }}
+      .eval-two-col, .eval-actions-grid {{
+        grid-template-columns: 1fr;
+      }}
+    }}
+    .eval-head-row {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }}
+    .eval-head-row .sec-heading {{
+      margin: 0;
+    }}
+    .eval-badge {{
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }}
+    .eval-badge-good {{
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+    }}
+    .eval-badge-warn {{
+      background: #fff7ed;
+      color: #c2410c;
+      border: 1px solid #fed7aa;
+    }}
+    .eval-badge-danger {{
+      background: #fff1f2;
+      color: #be123c;
+      border: 1px solid #fecdd3;
+    }}
+    .eval-headline {{
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12.2px;
+      font-weight: 600;
+      line-height: 1.5;
+      margin-bottom: 10px;
+    }}
+    .eval-headline-good {{
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      color: #14532d;
+    }}
+    .eval-headline-warn {{
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #78350f;
+    }}
+    .eval-headline-danger {{
+      background: #fff1f2;
+      border: 1px solid #fecdd3;
+      color: #881337;
+    }}
+    .eval-two-col {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }}
+    .eval-box {{
+      border-radius: 9px;
+      padding: 10px 12px;
+    }}
+    .eval-box-pos {{
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-top: 3px solid #059669;
+    }}
+    .eval-box-warn {{
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-top: 3px solid #ea580c;
+    }}
+    .eval-box-title {{
+      font-size: 12px;
+      font-weight: 800;
+      margin-bottom: 5px;
+    }}
+    .eval-box-pos .eval-box-title {{
+      color: #047857;
+    }}
+    .eval-box-warn .eval-box-title {{
+      color: #c2410c;
+    }}
+    .eval-box ul {{
+      margin: 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: #1e293b;
+    }}
+    .eval-box li {{
+      margin-bottom: 4px;
+    }}
+    .eval-box li:last-child {{
+      margin-bottom: 0;
+    }}
+    .eval-actions-wrap {{
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 10px 12px;
+    }}
+    .eval-actions-title {{
+      font-size: 12px;
+      font-weight: 800;
+      color: #0f172a;
+      margin-bottom: 6px;
+    }}
+    .eval-actions-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 12px;
+    }}
+    .eval-action-item {{
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 11.3px;
+      line-height: 1.45;
+      color: #334155;
+    }}
+    .eval-action-item code {{
+      font-size: 10.5px;
+      background: #e2e8f0;
+      padding: 1px 4px;
+      border-radius: 4px;
+      color: #0f172a;
+    }}
+    .eval-check {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      min-width: 16px;
+      border-radius: 4px;
+      background: #0284c7;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 800;
+      margin-top: 2px;
+    }}
+    .eval-baseline-note {{
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed #cbd5e1;
+      font-size: 11px;
+      color: #475569;
     }}
     @media print {{
+      @page {{
+        size: A4 portrait;
+        margin: 9mm 9.5mm 9.5mm 9.5mm;
+      }}
       body {{
         background: #ffffff;
-        font-size: 10.5px;
+        font-size: 10px;
+        line-height: 1.4;
       }}
       .page-shell {{
         max-width: none;
@@ -4880,34 +5374,76 @@ def build_3d_html_report_bytes(
       .no-print {{
         display: none !important;
       }}
+      .page-break-before-print {{
+        page-break-before: always;
+        break-before: page;
+      }}
       .cover-header {{
         border-radius: 8px;
-        padding: 16px 18px;
+        padding: 11px 14px;
         box-shadow: none;
-        margin-bottom: 12px;
+        margin-bottom: 8px;
+      }}
+      .cover-eyebrow {{
+        font-size: 9px;
+        margin-bottom: 3px;
       }}
       .cover-title {{
-        font-size: 18px;
+        font-size: 16.5px;
+      }}
+      .cover-sub {{
+        font-size: 9.5px;
+        margin-top: 3px;
       }}
       .kpi-grid {{
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 6px;
-        margin-top: 10px;
+        gap: 5px;
+        margin-top: 7px;
       }}
       .kpi-box {{
-        padding: 7px 8px;
+        padding: 5px 7px;
+        border-radius: 7px;
+      }}
+      .kpi-label {{
+        font-size: 8.8px;
+        margin-bottom: 2px;
       }}
       .kpi-val {{
-        font-size: 11px;
+        font-size: 10.5px;
+        line-height: 1.3;
       }}
       .kpi-sub {{
-        font-size: 9.5px;
+        font-size: 8.8px;
+        margin-top: 2px;
+        line-height: 1.28;
       }}
       .card {{
         box-shadow: none;
-        padding: 12px 13px;
-        margin-bottom: 10px;
+        padding: 9px 11px;
+        margin-bottom: 8px;
         border-radius: 8px;
+      }}
+      .sec-heading {{
+        font-size: 12.5px;
+        margin-bottom: 3px;
+        padding-left: 8px;
+      }}
+      .sub-heading {{
+        font-size: 11.5px;
+      }}
+      .sec-sub, .stage-desc {{
+        font-size: 9.5px;
+        margin-bottom: 6px;
+      }}
+      .notice-box {{
+        padding: 5px 8px;
+        font-size: 9.2px;
+        margin: 4px 0 6px 0;
+      }}
+      .ref-banner {{
+        padding: 4.5px 8px;
+        font-size: 9.2px;
+        margin-bottom: 6px;
       }}
       .table-wrap {{
         overflow: visible !important;
@@ -4915,23 +5451,90 @@ def build_3d_html_report_bytes(
       .report-table {{
         width: 100%;
         table-layout: fixed;
-        font-size: 8.8px;
+        font-size: 8.5px;
       }}
       .report-table th, .report-table td {{
-        padding: 3.5px 4px;
+        padding: 2.8px 4px;
         word-break: keep-all;
         overflow-wrap: anywhere;
+        line-height: 1.3;
       }}
       .cross-table th.metric-col, .cross-table th.metric-name {{
         width: 23%;
         white-space: normal;
       }}
       .cross-table td.num {{
-        font-size: 8.3px;
-        padding: 3px 3px;
+        font-size: 8.2px;
+        padding: 2.8px 3px;
       }}
       .stage-table th.metric-col, .stage-table th.metric-name {{
         width: 22%;
+      }}
+      .eval-head-row {{
+        margin-bottom: 5px;
+      }}
+      .eval-badge {{
+        padding: 2px 7px;
+        font-size: 9.2px;
+      }}
+      .eval-headline {{
+        padding: 6px 8px;
+        font-size: 9.5px;
+        line-height: 1.38;
+        margin-bottom: 6px;
+      }}
+      .eval-two-col {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        margin-bottom: 6px;
+      }}
+      .eval-box {{
+        padding: 6px 8px;
+        border-radius: 7px;
+      }}
+      .eval-box-title {{
+        font-size: 9.5px;
+        margin-bottom: 3px;
+      }}
+      .eval-box ul {{
+        padding-left: 13px;
+        font-size: 8.6px;
+        line-height: 1.36;
+      }}
+      .eval-box li {{
+        margin-bottom: 2.5px;
+      }}
+      .eval-actions-wrap {{
+        padding: 6px 8px;
+        border-radius: 7px;
+      }}
+      .eval-actions-title {{
+        font-size: 9.5px;
+        margin-bottom: 4px;
+      }}
+      .eval-actions-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px 8px;
+      }}
+      .eval-action-item {{
+        font-size: 8.5px;
+        line-height: 1.34;
+        gap: 4px;
+      }}
+      .eval-action-item code {{
+        font-size: 8px;
+      }}
+      .eval-check {{
+        width: 13px;
+        height: 13px;
+        min-width: 13px;
+        font-size: 8.5px;
+        margin-top: 1px;
+      }}
+      .eval-baseline-note {{
+        margin-top: 5px;
+        padding-top: 4px;
+        font-size: 8.3px;
       }}
       .formula-note {{
         font-size: 9px;
@@ -5008,6 +5611,8 @@ def build_3d_html_report_bytes(
       {stage_ref_html}
       {stage_summary_html}
     </section>
+
+    {eval_summary_html}
 
     {stage_details_html}
 
@@ -7989,6 +8594,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         plotly_view_mode=plotly_view_mode,
         plotly_force_metric=plotly_force_metric,
         selected_combos=selected_combos if selected_combos else [primary_combo],
+        stage_results_list=stage_results_list,
     )
     rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
     with rep_btn_col:
