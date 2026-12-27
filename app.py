@@ -3165,7 +3165,7 @@ def build_plotly_3d_figure(
 
     fig.update_layout(
         title=dict(
-            text=f"PyNite 3D 인터랙티브 뷰어 · {mode_title}",
+            text=f"3D 인터랙티브 뷰어 · {mode_title}",
             font=dict(size=14, color="#0f172a"),
             x=0.01,
             xanchor="left",
@@ -3475,45 +3475,60 @@ def _html_is_missing(val: Any) -> bool:
 
 
 def _render_stage_summary_table_html(stage_df: pd.DataFrame) -> str:
-    """1-1 단계별 구조 보강 효과 비교표를 HTML 테이블로 렌더링합니다."""
-    num_cols = {
+    """
+    1-1 단계별 구조 보강 효과 비교표를 A4 인쇄/PDF에 최적화된 전치형(열=1~4단계, 행=비교 항목)
+    HTML 테이블로 렌더링합니다.
+    """
+    num_rows = {
         "지붕 휨모멘트 Mmax (kN·m)",
         "기둥 수직반력 Ry (kN)",
         "단변 흔들림 δx (mm)",
         "장변 흔들림 δz (mm)",
     }
     cols = list(stage_df.columns)
-    thead_cells = "".join(f"<th>{html.escape(str(c))}</th>" for c in cols)
+    rows_list = [row for _, row in stage_df.iterrows()]
+    if not rows_list or "단계" not in cols:
+        return '<p class="muted-note">단계별 비교 데이터가 없습니다.</p>'
+
+    metric_fields = [str(c) for c in cols if str(c) != "단계"]
+    stage_headers: list[tuple[str, bool]] = []
+    for row in rows_list:
+        s_txt = "-" if _html_is_missing(row["단계"]) else str(row["단계"])
+        stage_headers.append((s_txt, "4단계" in s_txt))
+
+    thead_cells = ['<th class="metric-col">비교 항목</th>']
+    for s_txt, is_final in stage_headers:
+        th_cls = "stage-col stage-final-head" if is_final else "stage-col"
+        thead_cells.append(f'<th class="{th_cls}">{html.escape(s_txt)}</th>')
+
     body_rows: list[str] = []
-    for _, row in stage_df.iterrows():
-        is_final = "4단계" in str(row.get("단계", ""))
-        row_cls = ' class="stage-final-row"' if is_final else ""
-        tds: list[str] = []
-        for col in cols:
-            raw = row[col]
-            col_str = str(col)
-            if col_str in num_cols:
+    for metric in metric_fields:
+        cells = [f'<th scope="row" class="metric-name">{html.escape(metric)}</th>']
+        for idx, row in enumerate(rows_list):
+            raw = row[metric]
+            is_final = stage_headers[idx][1]
+            final_cls = " stage-final-col" if is_final else ""
+            if metric in num_rows:
                 txt = "-" if _html_is_missing(raw) else f"{float(raw):.2f}"
-                tds.append(f'<td class="num">{html.escape(txt)}</td>')
-            elif col_str == "1D 대비 변화":
+                cells.append(f'<td class="num{final_cls}">{html.escape(txt)}</td>')
+            elif metric == "1D 대비 변화":
                 txt = "-" if _html_is_missing(raw) else str(raw)
                 cls = "delta-neutral"
                 if "감소" in txt:
                     cls = "delta-down"
                 elif "증가" in txt:
                     cls = "delta-up"
-                tds.append(f'<td class="{cls}">{html.escape(txt)}</td>')
+                cells.append(f'<td class="{cls}{final_cls}">{html.escape(txt)}</td>')
             else:
                 txt = "-" if _html_is_missing(raw) else str(raw)
-                td_cls = ' class="stage-label"' if col_str == "단계" else ""
-                tds.append(f"<td{td_cls}>{html.escape(txt)}</td>")
-        body_rows.append(f"<tr{row_cls}>{''.join(tds)}</tr>")
+                cells.append(f'<td class="stage-text{final_cls}">{html.escape(txt)}</td>')
+        body_rows.append(f"<tr>{''.join(cells)}</tr>")
 
     return (
         '<div class="table-wrap">'
         '<table class="report-table stage-table">'
-        f"<thead><tr>{thead_cells}</tr></thead>"
-        f"<tbody>{''.join(body_rows)}</tbody>"
+        f'<thead><tr>{"".join(thead_cells)}</tr></thead>'
+        f'<tbody>{"".join(body_rows)}</tbody>'
         "</table>"
         "</div>"
     )
@@ -3584,6 +3599,156 @@ def _render_transposed_cross_table_html(
     )
 
 
+def _compute_auto_scale_for_html(
+    node_coords: dict[str, tuple[float, float, float]],
+    disp_map: dict[str, tuple[float, float, float]],
+) -> float:
+    """NumPy 의존 없이 3D 변형 자동 확대 배율을 산정합니다."""
+    if not node_coords:
+        return 1.0
+    xs = [float(c[0]) for c in node_coords.values()]
+    ys = [float(c[2]) for c in node_coords.values()]
+    zs = [float(c[1]) for c in node_coords.values()]
+    char_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs), 1.0)
+    max_disp_m = max(
+        (
+            math.sqrt(float(dx) ** 2 + float(dy) ** 2 + float(dz) ** 2)
+            for dx, dy, dz in disp_map.values()
+        ),
+        default=0.0,
+    )
+    if max_disp_m > 1e-7:
+        raw = (0.09 * char_dim) / max_disp_m
+        return float(min(max(raw, 5.0), 400.0))
+    return 1.0
+
+
+def _serialize_3d_viewer_payload(
+    *,
+    viewer_models: list[tuple[str, str, dict[str, Any]]],
+    default_model_id: str,
+    default_combo_id: str,
+    default_mode_key: str,
+    governing_uls: str,
+    selected_combos: list[str],
+) -> dict[str, Any]:
+    """HTML 리포트의 인터랙티브 3D 뷰어에서 다중 모델·조합·표시 모드를 전환할 수 있도록 경량 JSON 페이로드를 생성합니다."""
+    combo_order = [cid for cid, _, _, _ in LOAD_COMBOS_3D]
+    models_payload: list[dict[str, Any]] = []
+
+    for m_id, m_label, res_3d in viewer_models:
+        node_coords: dict[str, tuple[float, float, float]] = res_3d.get("node_coords", {})
+        member_meta: dict[str, dict[str, Any]] = res_3d.get("member_meta", {})
+        support_nodes: list[str] = list(res_3d.get("support_nodes", []))
+        key_nodes: list[str] = list(res_3d.get("eave_nodes", [])) + list(res_3d.get("ridge_nodes", []))
+        combo_results: dict[str, dict[str, Any]] = res_3d.get("combo_results", {})
+
+        member_names = list(member_meta.keys())
+        members_compact = [
+            [
+                m_name,
+                str(member_meta[m_name]["i"]),
+                str(member_meta[m_name]["j"]),
+                str(member_meta[m_name]["category"]),
+            ]
+            for m_name in member_names
+        ]
+        nodes_compact = {
+            str(n_name): [round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)]
+            for n_name, c in node_coords.items()
+        }
+
+        combos_compact: dict[str, Any] = {}
+        avail_cids = [c for c in combo_order if c in combo_results] + [
+            c for c in combo_results if c not in combo_order
+        ]
+        for cid in avail_cids:
+            c_res = combo_results[cid]
+            disp_map: dict[str, tuple[float, float, float]] = c_res.get("disp_by_node", {})
+            rxn_map: dict[str, tuple[float, float, float]] = c_res.get("rxn_by_node", {})
+            member_axial_map: dict[str, float] = c_res.get("member_axial_map", {})
+            brace_ax_map: dict[str, float] = c_res.get("brace_axial_map", {})
+            truss_web_ax_map: dict[str, float] = c_res.get("truss_web_axial_map", {})
+            member_moment_map: dict[str, float] = c_res.get("member_moment_map", {})
+
+            def _get_ax(mn: str) -> float:
+                if mn in member_axial_map:
+                    return float(member_axial_map[mn])
+                if mn in brace_ax_map:
+                    return float(brace_ax_map[mn])
+                if mn in truss_web_ax_map:
+                    return float(truss_web_ax_map[mn])
+                return 0.0
+
+            scale_val = _compute_auto_scale_for_html(node_coords, disp_map)
+            combos_compact[cid] = {
+                "scale": round(scale_val, 1),
+                "disp": {
+                    str(n): [round(float(d[0]), 6), round(float(d[1]), 6), round(float(d[2]), 6)]
+                    for n, d in disp_map.items()
+                },
+                "rxn": {
+                    str(n): [round(float(r[0]), 3), round(float(r[1]), 3), round(float(r[2]), 3)]
+                    for n, r in rxn_map.items()
+                },
+                "m": [round(float(member_moment_map.get(mn, 0.0)), 3) for mn in member_names],
+                "ax": [round(_get_ax(mn), 3) for mn in member_names],
+                "kpi": {
+                    "m_max": round(float(c_res.get("m_max_knm", 0.0)), 2),
+                    "v_max": round(float(c_res.get("v_max_kn", 0.0)), 2),
+                    "ry_max": round(float(c_res.get("ry_max_kn", 0.0)), 2),
+                    "ry_min": round(float(c_res.get("ry_min_kn", 0.0)), 2),
+                    "rx_max": round(float(c_res.get("rx_max_kn", 0.0)), 2),
+                    "dv": round(float(c_res.get("roof_dv_mm", 0.0)), 2),
+                    "dx": round(float(c_res.get("eave_dx_mm", 0.0)), 2),
+                    "dz": round(float(c_res.get("eave_dz_mm", 0.0)), 2),
+                    "bt": round(float(c_res.get("brace_tension_max_kn", 0.0)), 2),
+                    "bc": round(float(c_res.get("brace_compression_max_kn", 0.0)), 2),
+                    "twt": round(float(c_res.get("truss_web_tension_max_kn", 0.0)), 2),
+                    "twc": round(float(c_res.get("truss_web_compression_max_kn", 0.0)), 2),
+                },
+            }
+
+        models_payload.append(
+            {
+                "id": m_id,
+                "label": m_label,
+                "truss_active": bool(res_3d.get("truss_girder_active", False)),
+                "nodes": nodes_compact,
+                "members": members_compact,
+                "supports": support_nodes,
+                "key_nodes": key_nodes,
+                "combos": combos_compact,
+            }
+        )
+
+    combo_meta = [
+        {
+            "id": cid,
+            "formula": COMBO_FORMULA_MAP.get(cid, ""),
+            "plain": COMBO_PLAIN_LABEL_MAP.get(cid, cid),
+            "is_uls": cid == governing_uls,
+            "is_selected": cid in selected_combos,
+        }
+        for cid in combo_order
+        if any(cid in m["combos"] for m in models_payload)
+    ]
+
+    return {
+        "default_model": default_model_id,
+        "default_combo": default_combo_id,
+        "default_mode": default_mode_key,
+        "cat_kr": dict(MEMBER_CATEGORY_KR),
+        "colorscales": {
+            "eng": PLOTLY_ENG_COLORSCALE,
+            "axial": PLOTLY_DIVERGING_AXIAL_COLORSCALE,
+            "reaction": PLOTLY_REACTION_COLORSCALE,
+        },
+        "combo_meta": combo_meta,
+        "models": models_payload,
+    }
+
+
 def build_3d_html_report_bytes(
     *,
     project_name: str,
@@ -3603,12 +3768,18 @@ def build_3d_html_report_bytes(
     plotly_fig: Any,
     plotly_cid: str,
     plotly_mode_label: str,
+    viewer_models: list[tuple[str, str, dict[str, Any]]] | None = None,
+    default_model_id: str | None = None,
+    plotly_view_mode: str = "displacement",
+    plotly_force_metric: str = "moment",
+    selected_combos: list[str] | None = None,
 ) -> bytes:
     """
     단독 실행 가능한 3D 구조해석 교차 검증 리포트 HTML(인쇄/PDF 대응)을 생성합니다.
     - 표지/헤더, 1-1 요약표, 1-2~1-5 단계별 상세표, 2. 다중 조합 3D 정적 PNG 그리드(Base64),
-      3. 인터랙티브 3D Plotly 뷰어, 하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
+      3. 모델·하중조합·표시모드 선택형 인터랙티브 3D 뷰어, 하단 인허가 안내 문구(ENGINE_NOTE)를 모두 포함합니다.
     """
+    del project_name, plotly_fig  # 표지 제목은 깔끔하게 고정하고, 3번 뷰어는 다중 모델 JSON으로 실시간 렌더링
     kst = timezone(timedelta(hours=9))
     generated_at = datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S (KST)")
 
@@ -3726,23 +3897,29 @@ def build_3d_html_report_bytes(
     else:
         combo_grid_html = '<p class="muted-note">선택된 하중 조합의 3D 정적 비교 이미지가 없습니다.</p>'
 
-    # 3. 인터랙티브 3D 컬러 컨투어 뷰어 (Plotly)
-    if plotly_fig is not None:
-        try:
-            plotly_div_html = plotly_fig.to_html(
-                full_html=False,
-                include_plotlyjs="cdn",
-                config={"responsive": True, "displaylogo": False},
-            )
-        except Exception as exc:
-            plotly_div_html = (
-                f'<div class="muted-note">Plotly 인터랙티브 뷰어 직렬화 중 오류가 발생했습니다: {html.escape(str(exc))}</div>'
-            )
+    # 3. 인터랙티브 3D 컬러 컨투어 뷰어 (다중 모델 · 하중 조합 · 표시 모드 선택)
+    eff_models = viewer_models if viewer_models else [("main", "현재 해석 모델", result_main)]
+    eff_default_model = (
+        default_model_id
+        if default_model_id and any(m[0] == default_model_id for m in eff_models)
+        else eff_models[-1][0]
+    )
+    if plotly_view_mode == "force":
+        default_mode_key = "axial" if plotly_force_metric == "axial" else "moment"
+    elif plotly_view_mode == "reactions":
+        default_mode_key = "reactions"
     else:
-        plotly_div_html = (
-            '<div class="muted-note">현재 실행 환경에서 Plotly 3D 뷰어가 비활성화되어 있어 인터랙티브 뷰어가 포함되지 않았습니다. '
-            '위 2번 섹션의 정적 3D 비교 이미지를 참고해 주세요.</div>'
-        )
+        default_mode_key = "displacement"
+
+    viewer_payload = _serialize_3d_viewer_payload(
+        viewer_models=eff_models,
+        default_model_id=eff_default_model,
+        default_combo_id=plotly_cid,
+        default_mode_key=default_mode_key,
+        governing_uls=governing_uls,
+        selected_combos=list(selected_combos or [c for c, _, _ in combo_png_items]),
+    )
+    viewer_payload_json = json.dumps(viewer_payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
     truss_status_str = (
         f"ON ({truss_pattern}, {truss_panels}패널, h={truss_h_m:.2f}m)"
@@ -3751,12 +3928,494 @@ def build_3d_html_report_bytes(
     )
     brace_status_str = f"ON (A={bracing_area_cm2:.2f} cm²)" if bracing_enabled else "OFF"
 
+    viewer_script_js = """
+(function() {
+  var dataEl = document.getElementById("report-3d-data");
+  var canvasEl = document.getElementById("report-plotly-canvas");
+  var modelSel = document.getElementById("viewer-model-select");
+  var comboSel = document.getElementById("viewer-combo-select");
+  var modeSel = document.getElementById("viewer-mode-select");
+  var metricsEl = document.getElementById("viewer-metrics-bar");
+  var statusEl = document.getElementById("viewer-status-msg");
+  if (!dataEl || !canvasEl || !modelSel || !comboSel || !modeSel) return;
+
+  var payload = JSON.parse(dataEl.textContent || "{}");
+  var modelsById = {};
+  (payload.models || []).forEach(function(m) {
+    modelsById[m.id] = m;
+    var opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label;
+    modelSel.appendChild(opt);
+  });
+
+  (payload.combo_meta || []).forEach(function(cm) {
+    var opt = document.createElement("option");
+    opt.value = cm.id;
+    var tag = cm.is_uls ? " [지배 ULS]" : (cm.is_selected ? " [비교선택]" : "");
+    opt.textContent = cm.id + " · " + cm.formula + tag;
+    comboSel.appendChild(opt);
+  });
+
+  if (payload.default_model && modelsById[payload.default_model]) {
+    modelSel.value = payload.default_model;
+  }
+  if (payload.default_combo) {
+    comboSel.value = payload.default_combo;
+  }
+  if (payload.default_mode) {
+    modeSel.value = payload.default_mode;
+  }
+
+  function origPt(nodes, n) {
+    var c = nodes[n] || [0, 0, 0];
+    return [c[0], c[2], c[1]];
+  }
+  function defPt(nodes, disp, n, scale) {
+    var c = nodes[n] || [0, 0, 0];
+    var d = disp[n] || [0, 0, 0];
+    return [c[0] + d[0] * scale, c[2] + d[2] * scale, c[1] + d[1] * scale];
+  }
+  function pushFlatTrace(traces, segs, name, color, width, dash, opacity) {
+    if (!segs.length) return;
+    var xs = [], ys = [], zs = [];
+    for (var i = 0; i < segs.length; i++) {
+      var p0 = segs[i][0], p1 = segs[i][1];
+      xs.push(p0[0], p1[0], null);
+      ys.push(p0[1], p1[1], null);
+      zs.push(p0[2], p1[2], null);
+    }
+    traces.push({
+      type: "scatter3d",
+      mode: "lines",
+      x: xs, y: ys, z: zs,
+      name: name,
+      line: { color: color, width: width, dash: dash || "solid" },
+      opacity: opacity != null ? opacity : 0.95,
+      hoverinfo: "skip"
+    });
+  }
+  function pushContourTrace(traces, items, name, width, colorscale, cmin, cmax) {
+    if (!items.length) return;
+    var xs = [], ys = [], zs = [], cs = [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      xs.push(it[0][0], it[1][0], null);
+      ys.push(it[0][1], it[1][1], null);
+      zs.push(it[0][2], it[1][2], null);
+      cs.push(it[2], it[3], it[3]);
+    }
+    traces.push({
+      type: "scatter3d",
+      mode: "lines",
+      x: xs, y: ys, z: zs,
+      name: name,
+      line: {
+        color: cs,
+        colorscale: colorscale,
+        cmin: cmin,
+        cmax: cmax,
+        width: width,
+        showscale: false
+      },
+      opacity: 0.96,
+      hoverinfo: "skip"
+    });
+  }
+  function pushColorbarAnchor(traces, refPt, titleText, colorscale, cmin, cmax, tickformat) {
+    traces.push({
+      type: "scatter3d",
+      mode: "markers",
+      x: [refPt[0], refPt[0]],
+      y: [refPt[1], refPt[1]],
+      z: [refPt[2], refPt[2]],
+      showlegend: false,
+      hoverinfo: "skip",
+      marker: {
+        size: 0.001,
+        opacity: 0.0,
+        color: [cmin, cmax],
+        colorscale: colorscale,
+        cmin: cmin,
+        cmax: cmax,
+        showscale: true,
+        colorbar: {
+          title: { text: titleText, side: "right", font: { size: 12, color: "#0f172a" } },
+          x: 1.02, y: 0.5, len: 0.78, thickness: 16,
+          outlinewidth: 1, outlinecolor: "#cbd5e1",
+          bgcolor: "rgba(255,255,255,0.92)",
+          tickfont: { size: 10.5, color: "#334155" },
+          tickformat: tickformat || ".2f"
+        }
+      }
+    });
+  }
+
+  function renderViewer(preserveCamera) {
+    if (typeof Plotly === "undefined") {
+      if (statusEl) {
+        statusEl.style.display = "block";
+        statusEl.textContent = "오프라인 상태이거나 Plotly 스크립트를 불러오지 못했습니다. 인터넷에 연결된 브라우저에서 열면 인터랙티브 3D 뷰어가 활성화됩니다.";
+      }
+      return;
+    }
+    if (statusEl) statusEl.style.display = "none";
+
+    var model = modelsById[modelSel.value] || (payload.models || [])[0];
+    if (!model) return;
+    var cid = comboSel.value;
+    var cData = model.combos[cid];
+    if (!cData) {
+      var keys = Object.keys(model.combos || {});
+      if (!keys.length) return;
+      cid = keys[0];
+      comboSel.value = cid;
+      cData = model.combos[cid];
+    }
+    var modeKey = modeSel.value || "displacement";
+    var nodes = model.nodes || {};
+    var members = model.members || [];
+    var supports = model.supports || [];
+    var keyNodes = model.key_nodes || [];
+    var disp = cData.disp || {};
+    var rxn = cData.rxn || {};
+    var mArr = cData.m || [];
+    var axArr = cData.ax || [];
+    var kpi = cData.kpi || {};
+    var scale = cData.scale || 1.0;
+    var catKr = payload.cat_kr || {};
+    var csEng = payload.colorscales.eng;
+    var csAxial = payload.colorscales.axial;
+    var csRxn = payload.colorscales.reaction;
+
+    // 실시간 KPI 요약 바 갱신
+    if (metricsEl) {
+      var upliftStyle = (kpi.ry_min < -0.01) ? ' style="color:#be123c;font-weight:700;"' : "";
+      var upliftTag = (kpi.ry_min < -0.01) ? " (양압)" : "";
+      var trussPart = model.truss_active
+        ? " &nbsp;·&nbsp; 트러스 사재 인장 <strong>" + kpi.twt.toFixed(2) + "</strong> / 압축 <strong>" + kpi.twc.toFixed(2) + " kN</strong>"
+        : "";
+      metricsEl.innerHTML =
+        "<strong>" + model.label + "</strong> &nbsp;|&nbsp; 조합 <strong>" + cid + "</strong> (확대 ×" + scale.toFixed(1) + ")" +
+        " &nbsp;·&nbsp; Mmax <strong>" + kpi.m_max.toFixed(2) + " kN·m</strong>" +
+        " &nbsp;·&nbsp; Vmax <strong>" + kpi.v_max.toFixed(2) + " kN</strong>" +
+        " &nbsp;·&nbsp; Ry_min <span" + upliftStyle + ">" + kpi.ry_min.toFixed(2) + " kN" + upliftTag + "</span>" +
+        " &nbsp;·&nbsp; δv <strong>" + kpi.dv.toFixed(2) + "</strong> / δx <strong>" + kpi.dx.toFixed(2) + "</strong> / δz <strong>" + kpi.dz.toFixed(2) + " mm</strong>" +
+        " &nbsp;·&nbsp; X-가새 인장 <strong>" + kpi.bt.toFixed(2) + "</strong> / 압축 <strong>" + kpi.bc.toFixed(2) + " kN</strong>" +
+        trussPart;
+    }
+
+    var traces = [];
+    var nodeKeys = Object.keys(nodes);
+    var refPt = nodeKeys.length ? origPt(nodes, nodeKeys[0]) : [0, 0, 0];
+
+    // 1) 원형 골조 (회색 점선)
+    var origFrame = [];
+    var frameCats = { column: 1, rafter: 1, tie_beam: 1, purlin: 1, side_girt: 1, truss_chord: 1, chord: 1 };
+    for (var i = 0; i < members.length; i++) {
+      if (frameCats[members[i][3]]) {
+        origFrame.push([origPt(nodes, members[i][1]), origPt(nodes, members[i][2])]);
+      }
+    }
+    pushFlatTrace(traces, origFrame, "원형 골조 (Undeflected)", "#94a3b8", 1.5, "dash", 0.45);
+
+    // 2) 절점 변위 및 부재 중앙 호버 데이터
+    var nodeDispMm = {};
+    var maxDispMm = 0.0;
+    for (var k = 0; k < nodeKeys.length; k++) {
+      var nn = nodeKeys[k];
+      var d = disp[nn] || [0, 0, 0];
+      var dm = Math.sqrt(d[0]*d[0] + d[1]*d[1] + d[2]*d[2]) * 1000.0;
+      nodeDispMm[nn] = dm;
+      if (dm > maxDispMm) maxDispMm = dm;
+    }
+    var dispCmax = Math.max(maxDispMm, 0.1);
+
+    var maxMoment = 0.0, maxAxialAbs = 0.0;
+    var midX = [], midY = [], midZ = [], midText = [], midDisp = [], midForce = [];
+    for (var j = 0; j < members.length; j++) {
+      var mn = members[j][0], ni = members[j][1], nj = members[j][2], cat = members[j][3];
+      var q0 = defPt(nodes, disp, ni, scale), q1 = defPt(nodes, disp, nj, scale);
+      var d0 = nodeDispMm[ni] || 0, d1 = nodeDispMm[nj] || 0;
+      var dAvg = 0.5 * (d0 + d1), dMax = Math.max(d0, d1);
+      var mVal = mArr[j] || 0.0, axVal = axArr[j] || 0.0;
+      if (mVal > maxMoment) maxMoment = mVal;
+      if (Math.abs(axVal) > maxAxialAbs) maxAxialAbs = Math.abs(axVal);
+      var axTag = axVal > 1e-4 ? "인장 +" : (axVal < -1e-4 ? "압축 -" : "0");
+      var catLbl = catKr[cat] || cat;
+      midX.push(0.5 * (q0[0] + q1[0]));
+      midY.push(0.5 * (q0[1] + q1[1]));
+      midZ.push(0.5 * (q0[2] + q1[2]));
+      midDisp.push(dAvg);
+      midForce.push(modeKey === "axial" ? axVal : mVal);
+      midText.push(
+        "<b>부재 " + mn + "</b> (" + catLbl + ")<br>" +
+        "절점: " + ni + " → " + nj + "<br>" +
+        "변위: 평균 " + dAvg.toFixed(2) + " mm (최대 " + dMax.toFixed(2) + " mm)<br>" +
+        "축력 N: " + (axVal >= 0 ? "+" : "") + axVal.toFixed(2) + " kN (" + axTag + ")<br>" +
+        "휨모멘트 |M|: " + mVal.toFixed(2) + " kN·m"
+      );
+    }
+
+    var modeTitle = "";
+    if (modeKey === "displacement") {
+      modeTitle = "변위 컨투어 (" + cid + ", ×" + scale.toFixed(1) + " · 최대 " + maxDispMm.toFixed(2) + " mm)";
+      var tCol = [], tMain = [], tSec = [];
+      for (var i2 = 0; i2 < members.length; i2++) {
+        var ni2 = members[i2][1], nj2 = members[i2][2], cat2 = members[i2][3];
+        var item = [defPt(nodes, disp, ni2, scale), defPt(nodes, disp, nj2, scale), nodeDispMm[ni2] || 0, nodeDispMm[nj2] || 0];
+        if (cat2 === "column") tCol.push(item);
+        else if (cat2 === "rafter" || cat2 === "truss_chord" || cat2 === "chord") tMain.push(item);
+        else tSec.push(item);
+      }
+      pushContourTrace(traces, tSec, "퍼린·트러스 사재·X-가새 (변위)", 2.8, csEng, 0.0, dispCmax);
+      pushContourTrace(traces, tMain, "래프터·트러스 현재 (변위)", 4.6, csEng, 0.0, dispCmax);
+      pushContourTrace(traces, tCol, "주 기둥 (변위)", 6.4, csEng, 0.0, dispCmax);
+      pushColorbarAnchor(traces, refPt, "변위 |δ| (mm)", csEng, 0.0, dispCmax, ".2f");
+      traces.push({
+        type: "scatter3d", mode: "markers",
+        x: midX, y: midY, z: midZ,
+        name: "부재 정보 (마우스 호버)",
+        marker: { size: 3.0, color: midDisp, colorscale: csEng, cmin: 0.0, cmax: dispCmax, opacity: 0.65 },
+        text: midText, hovertemplate: "%{text}<extra></extra>"
+      });
+      var nx = [], ny = [], nz = [], nc = [], ntxt = [];
+      for (var kn = 0; kn < keyNodes.length; kn++) {
+        var nName = keyNodes[kn];
+        var qp = defPt(nodes, disp, nName, scale);
+        var dv = disp[nName] || [0, 0, 0];
+        var dm2 = nodeDispMm[nName] || 0;
+        nx.push(qp[0]); ny.push(qp[1]); nz.push(qp[2]); nc.push(dm2);
+        ntxt.push(
+          "<b>절점 " + nName + "</b><br>합변위 |δ| = " + dm2.toFixed(2) + " mm<br>" +
+          "dx = " + (dv[0]*1000 >= 0 ? "+" : "") + (dv[0]*1000).toFixed(2) +
+          " mm · dy = " + (dv[1]*1000 >= 0 ? "+" : "") + (dv[1]*1000).toFixed(2) +
+          " mm · dz = " + (dv[2]*1000 >= 0 ? "+" : "") + (dv[2]*1000).toFixed(2) + " mm"
+        );
+      }
+      traces.push({
+        type: "scatter3d", mode: "markers",
+        x: nx, y: ny, z: nz,
+        name: "처마·마루 절점 변위",
+        marker: { size: 4.6, color: nc, colorscale: csEng, cmin: 0.0, cmax: dispCmax, line: { color: "#0f172a", width: 0.6 } },
+        text: ntxt, hovertemplate: "%{text}<extra></extra>"
+      });
+    } else if (modeKey === "moment" || modeKey === "axial") {
+      var isAxial = modeKey === "axial";
+      var cminF = isAxial ? -Math.max(maxAxialAbs, 0.1) : 0.0;
+      var cmaxF = isAxial ? Math.max(maxAxialAbs, 0.1) : Math.max(maxMoment, 0.1);
+      var cscaleF = isAxial ? csAxial : csEng;
+      var cbarTitle = isAxial ? "축력 N (kN · +인장 / -압축)" : "휨모멘트 |M| (kN·m)";
+      modeTitle = isAxial
+        ? "부재력 컨투어 · 축력 N (" + cid + ", ×" + scale.toFixed(1) + " · 최대 |N| " + maxAxialAbs.toFixed(2) + " kN)"
+        : "부재력 컨투어 · 휨모멘트 |M| (" + cid + ", ×" + scale.toFixed(1) + " · 최대 " + maxMoment.toFixed(2) + " kN·m)";
+      var fCol = [], fMain = [], fSec = [];
+      for (var i3 = 0; i3 < members.length; i3++) {
+        var ni3 = members[i3][1], nj3 = members[i3][2], cat3 = members[i3][3];
+        var v3 = isAxial ? (axArr[i3] || 0.0) : (mArr[i3] || 0.0);
+        var item3 = [defPt(nodes, disp, ni3, scale), defPt(nodes, disp, nj3, scale), v3, v3];
+        if (cat3 === "column") fCol.push(item3);
+        else if (cat3 === "rafter" || cat3 === "truss_chord" || cat3 === "chord") fMain.push(item3);
+        else fSec.push(item3);
+      }
+      pushContourTrace(traces, fSec, "퍼린·트러스 사재·X-가새", 3.0, cscaleF, cminF, cmaxF);
+      pushContourTrace(traces, fMain, "래프터·트러스 현재", 4.8, cscaleF, cminF, cmaxF);
+      pushContourTrace(traces, fCol, "주 기둥", 6.5, cscaleF, cminF, cmaxF);
+      pushColorbarAnchor(traces, refPt, cbarTitle, cscaleF, cminF, cmaxF, isAxial ? "+.2f" : ".2f");
+      traces.push({
+        type: "scatter3d", mode: "markers",
+        x: midX, y: midY, z: midZ,
+        name: "부재력 정보 (마우스 호버)",
+        marker: { size: 3.6, color: midForce, colorscale: cscaleF, cmin: cminF, cmax: cmaxF, opacity: 0.82 },
+        text: midText, hovertemplate: "%{text}<extra></extra>"
+      });
+    } else {
+      modeTitle = "반력 벡터 (" + cid + " · Ry " + kpi.ry_max.toFixed(2) + " / Ry_min " + kpi.ry_min.toFixed(2) + " / Rx " + kpi.rx_max.toFixed(2) + " kN)";
+      var dCol = [], dRaf = [], dTie = [], dTC = [], dTW = [], dBT = [], dBC = [];
+      for (var i4 = 0; i4 < members.length; i4++) {
+        var seg4 = [defPt(nodes, disp, members[i4][1], scale), defPt(nodes, disp, members[i4][2], scale)];
+        var cat4 = members[i4][3];
+        if (cat4.indexOf("brace_") === 0) {
+          if ((axArr[i4] || 0) >= 0) dBT.push(seg4); else dBC.push(seg4);
+        } else if (cat4 === "truss_chord" || cat4 === "chord") dTC.push(seg4);
+        else if (cat4 === "truss_web") dTW.push(seg4);
+        else if (cat4 === "column") dCol.push(seg4);
+        else if (cat4 === "rafter") dRaf.push(seg4);
+        else dTie.push(seg4);
+      }
+      pushFlatTrace(traces, dTie, "장변 타이빔 / 퍼린", "#64748b", 2.2, "solid", 0.75);
+      pushFlatTrace(traces, dTW, "트러스 사재", "#06b6d4", 1.7, "solid", 0.78);
+      pushFlatTrace(traces, dTC, "트러스 거더 상·하현재", "#0d9488", 2.8, "solid", 0.82);
+      pushFlatTrace(traces, dBT, "X-브레이싱 인장 (+)", "#16a34a", 2.1, "solid", 0.80);
+      pushFlatTrace(traces, dBC, "X-브레이싱 압축 (-)", "#ea580c", 2.1, "solid", 0.80);
+      pushFlatTrace(traces, dRaf, "지붕 래프터", "#2563eb", 3.5, "solid", 0.85);
+      pushFlatTrace(traces, dCol, "주 기둥", "#0f172a", 5.0, "solid", 0.88);
+      traces.push({
+        type: "scatter3d", mode: "markers",
+        x: midX, y: midY, z: midZ,
+        name: "부재 정보 (마우스 호버)",
+        marker: { size: 2.5, color: "#475569", opacity: 0.35 },
+        text: midText, hovertemplate: "%{text}<extra></extra>"
+      });
+
+      var zMin = Infinity, zMax = -Infinity;
+      for (var zIdx = 0; zIdx < nodeKeys.length; zIdx++) {
+        var hVal = nodes[nodeKeys[zIdx]][1];
+        if (hVal < zMin) zMin = hVal;
+        if (hVal > zMax) zMax = hVal;
+      }
+      var zHeight = Math.max((zMax > zMin ? zMax - zMin : 4.0), 1.0);
+      var maxRxnMag = 1.0, ryAbsMax = 1.0;
+      for (var s0 = 0; s0 < supports.length; s0++) {
+        var rv0 = rxn[supports[s0]] || [0, 0, 0];
+        var mag0 = Math.sqrt(rv0[0]*rv0[0] + rv0[1]*rv0[1] + rv0[2]*rv0[2]);
+        if (mag0 > maxRxnMag) maxRxnMag = mag0;
+        if (Math.abs(rv0[1]) > ryAbsMax) ryAbsMax = Math.abs(rv0[1]);
+      }
+      var arrowUnit = Math.max(zHeight * 0.44, 1.4) / Math.max(maxRxnMag, 1e-6);
+      var coneSize = Math.max(zHeight * 0.085, 0.28);
+      var segComp = [], segUp = [], segHor = [];
+      var cComp = [], cUp = [], cHor = [];
+      var ulX = [], ulY = [], ulZ = [], ulT = [];
+      for (var s1 = 0; s1 < supports.length; s1++) {
+        var sn = supports[s1];
+        var pt = origPt(nodes, sn);
+        var rv = rxn[sn] || [0, 0, 0];
+        var fx = rv[0], fy = rv[1], fz = rv[2];
+        if (Math.abs(fy) > 0.05) {
+          var vLen = fy * arrowUnit;
+          var segV = [[pt[0], pt[1], pt[2] - vLen], [pt[0], pt[1], pt[2]]];
+          if (fy < 0) {
+            segUp.push(segV);
+            cUp.push([pt[0], pt[1], pt[2], 0, 0, -1]);
+            ulX.push(pt[0]); ulY.push(pt[1]); ulZ.push(pt[2] - vLen + 0.32);
+            ulT.push("양압 " + fy.toFixed(2) + " kN");
+          } else {
+            segComp.push(segV);
+            cComp.push([pt[0], pt[1], pt[2], 0, 0, 1]);
+          }
+        }
+        var hMag = Math.hypot(fx, fz);
+        if (hMag > 0.05) {
+          var ex = pt[0] + fx * arrowUnit, ey = pt[1] + fz * arrowUnit;
+          segHor.push([[pt[0], pt[1], pt[2]], [ex, ey, pt[2]]]);
+          cHor.push([ex, ey, pt[2], fx / hMag, fz / hMag, 0]);
+        }
+      }
+      pushFlatTrace(traces, segComp, "수직 압축 반력 Ry (+)", "#0284c7", 6.0, "solid", 0.95);
+      pushFlatTrace(traces, segUp, "양압 인발 반력 Ry (-)", "#dc2626", 7.0, "solid", 0.95);
+      pushFlatTrace(traces, segHor, "수평 반력 Rx / Rz", "#7c3aed", 4.5, "solid", 0.95);
+      [
+        [cComp, "#0284c7", "Ry (+) 화살촉"],
+        [cUp, "#dc2626", "Ry (-) 양압 화살촉"],
+        [cHor, "#7c3aed", "Rx/Rz 화살촉"]
+      ].forEach(function(cfg) {
+        if (!cfg[0].length) return;
+        traces.push({
+          type: "cone",
+          x: cfg[0].map(function(p) { return p[0]; }),
+          y: cfg[0].map(function(p) { return p[1]; }),
+          z: cfg[0].map(function(p) { return p[2]; }),
+          u: cfg[0].map(function(p) { return p[3]; }),
+          v: cfg[0].map(function(p) { return p[4]; }),
+          w: cfg[0].map(function(p) { return p[5]; }),
+          sizemode: "absolute", sizeref: coneSize, anchor: "tip",
+          showscale: false,
+          colorscale: [[0, cfg[1]], [1, cfg[1]]],
+          name: cfg[2], showlegend: false, hoverinfo: "skip"
+        });
+      });
+      if (ulX.length) {
+        traces.push({
+          type: "scatter3d", mode: "text",
+          x: ulX, y: ulY, z: ulZ, text: ulT,
+          name: "양압 인발 경고 라벨",
+          textfont: { size: 10.5, color: "#b91c1c" },
+          hoverinfo: "skip"
+        });
+      }
+      var ryLim = Math.max(ryAbsMax, 0.5);
+      pushColorbarAnchor(traces, refPt, "수직 반력 Ry (kN · +압축 / -양압)", csRxn, -ryLim, ryLim, "+.1f");
+    }
+
+    // 4) 공통 지점 마커
+    var supX = [], supY = [], supZ = [], supRy = [], supTxt = [];
+    var supRyMax = 0.5;
+    for (var s2 = 0; s2 < supports.length; s2++) {
+      var sn2 = supports[s2];
+      var pt2 = origPt(nodes, sn2);
+      var rv2 = rxn[sn2] || [0, 0, 0];
+      supX.push(pt2[0]); supY.push(pt2[1]); supZ.push(pt2[2]); supRy.push(rv2[1]);
+      if (Math.abs(rv2[1]) > supRyMax) supRyMax = Math.abs(rv2[1]);
+      var uFlag = rv2[1] < -0.05 ? " ⚠ 양압(인발)" : "";
+      supTxt.push(
+        "<b>지점 " + sn2 + "</b>" + uFlag + "<br>" +
+        "Ry = " + (rv2[1] >= 0 ? "+" : "") + rv2[1].toFixed(2) + " kN<br>" +
+        "Rx = " + (rv2[0] >= 0 ? "+" : "") + rv2[0].toFixed(2) + " kN<br>" +
+        "Rz = " + (rv2[2] >= 0 ? "+" : "") + rv2[2].toFixed(2) + " kN"
+      );
+    }
+    var supMarker = (modeKey === "reactions")
+      ? { size: 7.0, color: supRy, colorscale: csRxn, cmin: -supRyMax, cmax: supRyMax, symbol: "diamond", line: { color: "#0f172a", width: 1.0 } }
+      : { size: 5.0, color: "#0f172a", symbol: "diamond" };
+    traces.push({
+      type: "scatter3d", mode: "markers",
+      x: supX, y: supY, z: supZ,
+      name: "지점 반력 (Supports)",
+      marker: supMarker,
+      text: supTxt,
+      hovertemplate: "%{text}<extra></extra>"
+    });
+
+    var prevCam = { eye: { x: 1.45, y: -1.55, z: 0.85 } };
+    if (preserveCamera && canvasEl._fullLayout && canvasEl._fullLayout.scene && canvasEl._fullLayout.scene.camera) {
+      prevCam = canvasEl._fullLayout.scene.camera;
+    }
+
+    var layout = {
+      title: {
+        text: "3D 인터랙티브 뷰어 · " + modeTitle,
+        font: { size: 14, color: "#0f172a" },
+        x: 0.01, xanchor: "left"
+      },
+      height: 610,
+      margin: { l: 0, r: 92, t: 44, b: 10 },
+      paper_bgcolor: "white",
+      legend: {
+        orientation: "h", yanchor: "bottom", y: -0.05, xanchor: "center", x: 0.46,
+        font: { size: 11 }, bgcolor: "rgba(255,255,255,0.85)"
+      },
+      scene: {
+        xaxis: { title: "Span X (m)", backgroundcolor: "#f8fafc", gridcolor: "#e2e8f0" },
+        yaxis: { title: "Bay Z (m)", backgroundcolor: "#f8fafc", gridcolor: "#e2e8f0" },
+        zaxis: { title: "Height Y (m)", backgroundcolor: "#f1f5f9", gridcolor: "#cbd5e1" },
+        aspectmode: "data",
+        camera: prevCam
+      }
+    };
+
+    Plotly.react(canvasEl, traces, layout, { responsive: true, displaylogo: false });
+  }
+
+  modelSel.addEventListener("change", function() { renderViewer(true); });
+  comboSel.addEventListener("change", function() { renderViewer(true); });
+  modeSel.addEventListener("change", function() { renderViewer(true); });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", function() { renderViewer(false); });
+  } else {
+    renderViewer(false);
+  }
+})();
+"""
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{html.escape(project_name)} — PyNiteFEA 3D 구조해석 리포트</title>
+  <title>3D 구조해석 교차 검증 리포트</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <style>
     @page {{
       size: A4 portrait;
@@ -3941,30 +4600,62 @@ def build_3d_html_report_bytes(
     .report-table td.muted {{
       color: #94a3b8;
     }}
-    .stage-table td.stage-label {{
-      font-weight: 700;
-      color: #0f172a;
-      white-space: nowrap;
+    .stage-table {{
+      table-layout: fixed;
+      width: 100%;
     }}
-    .stage-table tr.stage-final-row td {{
+    .stage-table th.metric-col, .stage-table th.metric-name {{
+      width: 21%;
+      background: #f8fafc;
+      color: #1e293b;
+      font-weight: 700;
+      white-space: normal;
+      word-break: keep-all;
+    }}
+    .stage-table th.stage-col {{
+      text-align: center;
+      white-space: normal;
+      word-break: keep-all;
+      line-height: 1.35;
+    }}
+    .stage-table th.stage-final-head {{
+      background: #e0f2fe !important;
+      color: #0369a1 !important;
+    }}
+    .stage-table td.stage-final-col {{
       background: #f0f9ff;
       font-weight: 600;
+    }}
+    .stage-table td.stage-text {{
+      white-space: normal;
+      word-break: keep-all;
+      line-height: 1.45;
+      color: #334155;
+    }}
+    .stage-table td.num {{
+      text-align: center;
     }}
     .stage-table td.delta-down {{
       background: #ecfdf5 !important;
       color: #047857 !important;
       font-weight: 700;
-      white-space: nowrap;
+      text-align: center;
+      white-space: normal;
+      word-break: keep-all;
     }}
     .stage-table td.delta-up {{
       background: #fff7ed !important;
       color: #c2410c !important;
       font-weight: 700;
-      white-space: nowrap;
+      text-align: center;
+      white-space: normal;
+      word-break: keep-all;
     }}
     .stage-table td.delta-neutral {{
       color: #475569;
-      white-space: nowrap;
+      text-align: center;
+      white-space: normal;
+      word-break: keep-all;
     }}
     .cross-table th.metric-col, .cross-table th.metric-name {{
       background: #f8fafc;
@@ -4092,6 +4783,48 @@ def build_3d_html_report_bytes(
       padding: 6px 9px;
       border-left: 3px solid #94a3b8;
     }}
+    .viewer-toolbar {{
+      display: grid;
+      grid-template-columns: 1.25fr 1.35fr 1.15fr;
+      gap: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }}
+    .viewer-ctrl {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .viewer-ctrl label {{
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+    }}
+    .viewer-ctrl select {{
+      appearance: auto;
+      width: 100%;
+      padding: 7px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+    }}
+    .viewer-metrics-bar {{
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 11.5px;
+      color: #334155;
+      margin-bottom: 10px;
+      line-height: 1.55;
+    }}
     .plotly-interactive-wrap {{
       border: 1px solid #e2e8f0;
       border-radius: 10px;
@@ -4128,6 +4861,9 @@ def build_3d_html_report_bytes(
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }}
       .combo-grid {{
+        grid-template-columns: 1fr;
+      }}
+      .viewer-toolbar {{
         grid-template-columns: 1fr;
       }}
     }}
@@ -4173,11 +4909,29 @@ def build_3d_html_report_bytes(
         margin-bottom: 10px;
         border-radius: 8px;
       }}
+      .table-wrap {{
+        overflow: visible !important;
+      }}
       .report-table {{
-        font-size: 9.2px;
+        width: 100%;
+        table-layout: fixed;
+        font-size: 8.8px;
       }}
       .report-table th, .report-table td {{
-        padding: 3.5px 4.5px;
+        padding: 3.5px 4px;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+      }}
+      .cross-table th.metric-col, .cross-table th.metric-name {{
+        width: 23%;
+        white-space: normal;
+      }}
+      .cross-table td.num {{
+        font-size: 8.3px;
+        padding: 3px 3px;
+      }}
+      .stage-table th.metric-col, .stage-table th.metric-name {{
+        width: 22%;
       }}
       .formula-note {{
         font-size: 9px;
@@ -4213,11 +4967,10 @@ def build_3d_html_report_bytes(
     <header class="cover-header avoid-break">
       <div class="cover-top">
         <div>
-          <div class="cover-eyebrow">3D Space Frame Structural Cross-Verification Report · PyNiteFEA 3D</div>
-          <h1 class="cover-title">{html.escape(project_name)} — 3D 구조해석 교차 검증 리포트</h1>
+          <div class="cover-eyebrow">3D Space Frame Structural Cross-Verification Report</div>
+          <h1 class="cover-title">3D 구조해석 교차 검증 리포트</h1>
           <p class="cover-sub">
             원본 모델: {html.escape(source_label)} &nbsp;|&nbsp;
-            해석 엔진: PyNiteFEA 3D ({html.escape(PYNITE_IMPORT_NAME)}) &nbsp;|&nbsp;
             생성 시각: {html.escape(generated_at)}
           </p>
         </div>
@@ -4265,16 +5018,37 @@ def build_3d_html_report_bytes(
     </section>
 
     <section class="card avoid-break">
-      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어 (Plotly · {html.escape(plotly_cid)})</h2>
-      <p class="sec-sub">표시 모드: {html.escape(plotly_mode_label)}</p>
+      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어</h2>
+      <p class="sec-sub">아래에서 보강 단계별 구조 모델, 하중 조합(LC1~LC6z), 표시 모드를 자유롭게 선택해 3D 거동을 확인할 수 있습니다.</p>
       <div class="notice-box">
         ※ HTML 파일에서는 마우스 회전·확대가 가능하며, PDF 인쇄 시에는 위 2번의 정적 3D 비교 이미지가 인쇄됩니다.
       </div>
+      <div class="viewer-toolbar no-print">
+        <div class="viewer-ctrl">
+          <label for="viewer-model-select">구조 모델 선택 (보강 단계)</label>
+          <select id="viewer-model-select"></select>
+        </div>
+        <div class="viewer-ctrl">
+          <label for="viewer-combo-select">하중 조합 선택 (LC1~LC6z)</label>
+          <select id="viewer-combo-select"></select>
+        </div>
+        <div class="viewer-ctrl">
+          <label for="viewer-mode-select">3D 표시 모드</label>
+          <select id="viewer-mode-select">
+            <option value="displacement">변위 컨투어 (Displacement)</option>
+            <option value="moment">부재력 컨투어 · 휨모멘트 |M|</option>
+            <option value="axial">부재력 컨투어 · 축력 N</option>
+            <option value="reactions">반력 벡터 (Support Reactions)</option>
+          </select>
+        </div>
+      </div>
+      <div id="viewer-metrics-bar" class="viewer-metrics-bar no-print"></div>
       <div class="plotly-interactive-wrap">
-        {plotly_div_html}
+        <div id="viewer-status-msg" class="muted-note" style="display:none;padding:12px;"></div>
+        <div id="report-plotly-canvas" style="width:100%;height:610px;"></div>
       </div>
       <div class="print-only-note">
-        [PDF 인쇄 안내] 인터랙티브 3D Plotly 뷰어({html.escape(plotly_cid)} · {html.escape(plotly_mode_label)})는 웹 브라우저에서 HTML 파일을 열면 마우스 회전·확대·호버 확인이 가능합니다. 인쇄본에서는 위 2번 섹션의 정적 3D 비교 이미지를 확인해 주세요.
+        [PDF 인쇄 안내] 인터랙티브 3D 컬러 컨투어 뷰어는 웹 브라우저에서 HTML 파일을 열면 구조 모델·하중 조합·표시 모드를 자유롭게 선택해 마우스 회전·확대·호버 확인이 가능합니다. 인쇄본에서는 위 2번 섹션의 정적 3D 비교 이미지를 확인해 주세요.
       </div>
     </section>
 
@@ -4283,6 +5057,8 @@ def build_3d_html_report_bytes(
       {html.escape(ENGINE_NOTE)}
     </footer>
   </div>
+  <script type="application/json" id="report-3d-data">{viewer_payload_json}</script>
+  <script>{viewer_script_js}</script>
 </body>
 </html>
 """
@@ -6906,11 +7682,49 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     plotly_fig: Any = None
     plotly_cid: str = primary_combo
     plotly_mode_label: str = "변위 컨투어 (Displacement)"
+    plotly_view_mode: str = "displacement"
+    plotly_force_metric: str = "moment"
+
+    # 1~4단계 및 현재 설정 모델 목록 (중복 계산 없이 stage_results_list 재사용)
+    _stage_toggle_to_id = {
+        (False, False, False): "stage1",
+        (True, False, False): "stage2",
+        (True, True, False): "stage3",
+        (True, True, True): "stage4",
+    }
+    _cur_toggle_key = (bool(include_eave_chord), bool(build_truss_girder), bool(bracing_enabled))
+    report_viewer_models: list[tuple[str, str, dict[str, Any]]] = [
+        ("stage1", "1단계 · 3D 기본 (보강 OFF)", stage_results_list[0][3]),
+        ("stage2", "2단계 · +처마 하현재 타이", stage_results_list[1][3]),
+        ("stage3", "3단계 · +트러스 거더 래티스", stage_results_list[2][3]),
+        ("stage4", "4단계 · +X-가새 (최종 모델)", stage_results_list[3][3]),
+    ]
+    if _cur_toggle_key in _stage_toggle_to_id:
+        default_viewer_model_id = _stage_toggle_to_id[_cur_toggle_key]
+    else:
+        report_viewer_models.append(("current", "현재 사이드바 설정 모델", result_main))
+        default_viewer_model_id = "current"
+    viewer_model_lookup = {m_id: (m_lbl, m_res) for m_id, m_lbl, m_res in report_viewer_models}
+    selected_plotly_model_id = default_viewer_model_id
 
     with tab_plotly:
         if PLOTLY_AVAILABLE:
             plotly_target_opts = selected_combos if selected_combos else [primary_combo]
-            p_ctrl1, p_ctrl2 = st.columns([1.6, 2.4])
+            p_ctrl0, p_ctrl1, p_ctrl2 = st.columns([1.4, 1.4, 2.2])
+            with p_ctrl0:
+                model_id_opts = [m_id for m_id, _, _ in report_viewer_models]
+                default_m_idx = (
+                    model_id_opts.index(default_viewer_model_id)
+                    if default_viewer_model_id in model_id_opts
+                    else len(model_id_opts) - 1
+                )
+                selected_plotly_model_id = st.selectbox(
+                    "구조 모델 선택 (보강 단계)",
+                    options=model_id_opts,
+                    index=default_m_idx,
+                    key="plotly_3d_model_selector",
+                    format_func=lambda mid: viewer_model_lookup[mid][0],
+                )
             with p_ctrl1:
                 plotly_cid = st.selectbox(
                     "인터랙티브 3D 뷰어 표시 조합",
@@ -6950,15 +7764,25 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 )
                 plotly_force_metric = "axial" if "축력" in force_sub_label else "moment"
 
-            p_res = result_main["combo_results"][plotly_cid]
-            p_scale = rendered_map[plotly_cid][1]
+            p_model_label, p_model_res = viewer_model_lookup[selected_plotly_model_id]
+            p_res = p_model_res["combo_results"][plotly_cid]
+            p_scale = (
+                rendered_map[plotly_cid][1]
+                if p_model_res is result_main and plotly_cid in rendered_map
+                else _compute_3d_scale_factor(
+                    p_model_res["node_coords"],
+                    p_res["disp_by_node"],
+                    manual_scale=manual_scale_val,
+                )
+            )
+            p_truss_active = bool(p_model_res.get("truss_girder_active", False))
             p_truss_cap = (
                 f" · 트러스 사재 인장 `{p_res['truss_web_tension_max_kn']:.2f} kN` / 압축 `{p_res['truss_web_compression_max_kn']:.2f} kN`"
-                if truss_girder_active
+                if p_truss_active
                 else ""
             )
             st.caption(
-                f"선택 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
+                f"선택 모델: **{p_model_label}** · 조합: **{plotly_cid}** · 확대 배율 **×{p_scale:.1f}** · "
                 f"Mmax `{p_res['m_max_knm']:.2f} kN·m` · Vmax `{p_res['v_max_kn']:.2f} kN` · "
                 f"Ry_min `{p_res['ry_min_kn']:.2f} kN` · δv `{p_res['roof_dv_mm']:.2f} mm` · δx `{p_res['eave_dx_mm']:.2f} mm` · "
                 f"가새 인장 `{p_res['brace_tension_max_kn']:.2f} kN` / 압축 `{p_res['brace_compression_max_kn']:.2f} kN`"
@@ -6966,7 +7790,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             )
             try:
                 plotly_fig = build_plotly_3d_figure(
-                    result_main,
+                    p_model_res,
                     plotly_cid,
                     p_scale,
                     view_mode=plotly_view_mode,
@@ -7160,6 +7984,11 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         plotly_fig=plotly_fig,
         plotly_cid=plotly_cid,
         plotly_mode_label=plotly_mode_label,
+        viewer_models=report_viewer_models,
+        default_model_id=selected_plotly_model_id,
+        plotly_view_mode=plotly_view_mode,
+        plotly_force_metric=plotly_force_metric,
+        selected_combos=selected_combos if selected_combos else [primary_combo],
     )
     rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
     with rep_btn_col:
