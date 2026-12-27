@@ -15,6 +15,7 @@ matplotlib>=3.8.0
 plotly>=5.20.0
 anastruct>=1.7.1
 pillow>=10.0.0
+ezdxf>=1.3.0
 
 실행 방법:
     streamlit run app.py
@@ -68,6 +69,16 @@ except ImportError as exc:
     go = None
     PLOTLY_AVAILABLE = False
     PLOTLY_IMPORT_ERROR = str(exc)
+
+EZDXF_IMPORT_ERROR: str | None = None
+try:
+    import ezdxf
+
+    EZDXF_AVAILABLE = True
+except ImportError as exc:
+    ezdxf = None
+    EZDXF_AVAILABLE = False
+    EZDXF_IMPORT_ERROR = str(exc)
 
 # ---------------------------------------------------------------------------
 # PyNite / Pynite 버전 호환 임포트 처리
@@ -7346,6 +7357,941 @@ if __name__ == "__main__":
 
 
 # ===========================================================================
+# A-000 기초 평면도 · 남측 입면도 DXF 자동 생성 및 PNG 미리보기 (ezdxf)
+# ===========================================================================
+A000_DRAWING_NOTE = (
+    "본 도면은 Pre-FEED 산출 데이터 기반으로 자동 생성된 개념설계 참고용 도면이며, "
+    "건축 인허가 및 실시도면으로 사용하려면 관리동 내부 구획·피난 동선·설비 배관 등에 대해 "
+    "건축사사무소 및 관계전문기술자의 추가 편집과 설계 검토·날인이 필요합니다."
+)
+
+
+def _a000_to_float(val: Any, default: float, min_val: float | None = None) -> float:
+    """임의 JSON 값을 안전하게 양수/실수로 변환합니다."""
+    if val is None or isinstance(val, bool):
+        return float(default)
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(num):
+        return float(default)
+    if min_val is not None and num < min_val:
+        return float(default)
+    return num
+
+
+def _a000_to_int(val: Any, default: int, min_val: int = 1) -> int:
+    """임의 JSON 값을 안전하게 정수로 변환합니다."""
+    if val is None or isinstance(val, bool):
+        return int(default)
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return int(default)
+    if num < min_val:
+        return int(default)
+    return num
+
+
+def _a000_lookup(containers: list[Any], keys: tuple[str, ...]) -> Any:
+    """여러 중첩 딕셔너리 후보에서 지정된 키를 순서대로 탐색합니다."""
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for key in keys:
+            if key in container and container[key] is not None and container[key] != "":
+                return container[key]
+    return None
+
+
+def extract_plan_drawing_meta(
+    data: dict[str, Any] | None,
+    params: dict[str, Any] | None,
+    pynite_3d_meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """
+    업로드된 JSON(`data`)과 현재 3D 해석 `params` / `pynite_3d_meta`에서
+    A-000 기초 평면도 · 남측 입면도 생성에 필요한 제원을 안전하게 추출합니다.
+    누락된 키는 모두 기본값(Fallback)으로 채워져 하위 호환성을 보장합니다.
+    """
+    raw = data if isinstance(data, dict) else {}
+    p = params if isinstance(params, dict) else {}
+    meta3d = pynite_3d_meta if isinstance(pynite_3d_meta, dict) else {}
+
+    geom = raw.get("geometry") if isinstance(raw.get("geometry"), dict) else {}
+    mgmt = raw.get("management") if isinstance(raw.get("management"), dict) else {}
+    env = raw.get("envelope") if isinstance(raw.get("envelope"), dict) else {}
+    layout = raw.get("layout") if isinstance(raw.get("layout"), dict) else {}
+    site = raw.get("site") if isinstance(raw.get("site"), dict) else {}
+
+    span_m = _a000_to_float(
+        p.get("span_m") if p.get("span_m") is not None else geom.get("span_m"),
+        default=8.0,
+        min_val=2.0,
+    )
+    frame_spans = _a000_to_int(
+        p.get("frame_spans")
+        if p.get("frame_spans") is not None
+        else _a000_lookup([geom, raw], ("frame_spans", "spans", "n_spans", "num_spans")),
+        default=2,
+        min_val=1,
+    )
+    section_bay_m = _a000_to_float(
+        p.get("section_bay_m")
+        if p.get("section_bay_m") is not None
+        else _a000_lookup([geom, raw], ("section_bay_m", "bay_m", "bay_spacing_m")),
+        default=4.5,
+        min_val=1.5,
+    )
+    n_bays_z = _a000_to_int(
+        meta3d.get("n_bays_z")
+        if meta3d.get("n_bays_z") is not None
+        else _a000_lookup([p, geom, raw], ("n_bays_z", "bays_z", "num_bays")),
+        default=3,
+        min_val=1,
+    )
+    eave_h_m = _a000_to_float(
+        p.get("eave_h_m")
+        if p.get("eave_h_m") is not None
+        else _a000_lookup([geom, raw], ("eave_h_m", "eave_height_m", "column_height_m")),
+        default=6.0,
+        min_val=2.0,
+    )
+    roof_h_m = _a000_to_float(
+        p.get("roof_h_m")
+        if p.get("roof_h_m") is not None
+        else _a000_lookup([geom, raw], ("roof_h_m", "roof_height_m", "ridge_rise_m")),
+        default=1.0,
+        min_val=0.3,
+    )
+
+    corridor_raw = _a000_lookup(
+        [geom, layout, mgmt, env, raw],
+        ("corridor_w_m", "corridor_width_m", "central_corridor_w_m", "center_corridor_m"),
+    )
+    corridor_w_m = _a000_to_float(
+        corridor_raw,
+        default=section_bay_m if section_bay_m > 0 else 4.5,
+        min_val=1.5,
+    )
+
+    # 재배동 장변 길이: JSON 명시 길이 우선, 없으면 베이 간격 × 장변 베이 수 사용
+    explicit_len_raw = _a000_lookup(
+        [geom, layout, site, raw],
+        ("length_m", "total_length_m", "greenhouse_length_m", "house_length_m"),
+    )
+    default_len_m = max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)
+    length_m = _a000_to_float(explicit_len_raw, default=default_len_m, min_val=max(corridor_w_m + 2.0, 6.0))
+
+    # 관리동 방향 (기본 east)
+    mgmt_side_raw = _a000_lookup(
+        [mgmt, env, layout, geom, raw],
+        ("side", "mgmt_bldg_side", "mgmt_side", "management_side", "position"),
+    )
+    side_str = str(mgmt_side_raw).strip().lower() if mgmt_side_raw is not None else "east"
+    if any(tok in side_str for tok in ("west", "left", "서", "좌")):
+        mgmt_side = "west"
+    else:
+        mgmt_side = "east"
+
+    # 관리동 폭 (기본 32.0m)
+    mgmt_width_raw = _a000_lookup(
+        [mgmt, env, layout, geom, raw],
+        ("width_m", "mgmt_bldg_width_m", "mgmt_width_m", "management_width_m"),
+    )
+    mgmt_width_m = _a000_to_float(mgmt_width_raw, default=32.0, min_val=4.0)
+
+    # 북측 100mm 우레탄 판넬 단열벽 여부
+    north_is_urethane = False
+    north_bool_raw = _a000_lookup(
+        [env, geom, raw],
+        ("north_is_urethane", "north_urethane", "north_urethane_100mm", "north_insulated_wall"),
+    )
+    if isinstance(north_bool_raw, bool):
+        north_is_urethane = north_bool_raw
+    elif north_bool_raw is not None:
+        nb_str = str(north_bool_raw).strip().lower()
+        if nb_str in ("true", "1", "yes", "y", "on"):
+            north_is_urethane = True
+        elif any(tok in nb_str for tok in ("urethane", "우레탄", "100mm", "sandwich", "샌드위치", "단열")):
+            north_is_urethane = True
+
+    if not north_is_urethane:
+        north_spec_raw = _a000_lookup(
+            [env, geom, raw],
+            ("north_wall", "north_wall_type", "north_wall_material", "north_cladding", "north_panel"),
+        )
+        if north_spec_raw is not None:
+            ns_str = str(north_spec_raw).strip().lower()
+            if any(tok in ns_str for tok in ("urethane", "우레탄", "100mm", "100t", "sandwich", "샌드위치", "판넬", "panel", "단열")):
+                north_is_urethane = True
+
+    # 설비 탱크 제원 (tanks / module_summary / utilities 등 다중 경로 탐색)
+    tank_containers: list[Any] = []
+    for key in ("tanks", "utilities", "equipment", "hvac", "water", "thermal", "summary", "module_summary"):
+        node = raw.get(key)
+        if isinstance(node, dict):
+            tank_containers.append(node)
+            sub_tanks = node.get("tanks")
+            if isinstance(sub_tanks, dict):
+                tank_containers.append(sub_tanks)
+    tank_containers.extend([mgmt, raw])
+
+    hot_buffer_dia_m = _a000_to_float(
+        _a000_lookup(
+            tank_containers,
+            ("hot_buffer_dia_m", "hot_tank_dia_m", "thermal_buffer_dia_m", "hot_water_dia_m"),
+        ),
+        default=13.2,
+        min_val=1.0,
+    )
+    cold_buffer_dia_m = _a000_to_float(
+        _a000_lookup(
+            tank_containers,
+            ("cold_buffer_dia_m", "cold_tank_dia_m", "chilled_buffer_dia_m", "cold_water_dia_m"),
+        ),
+        default=32.5,
+        min_val=1.0,
+    )
+    raw_tank_m3 = _a000_to_float(
+        _a000_lookup(
+            tank_containers,
+            ("raw_tank_m3", "raw_water_tank_m3", "raw_tank_volume_m3", "raw_water_m3"),
+        ),
+        default=739.5,
+        min_val=10.0,
+    )
+    raw_tank_count = _a000_to_int(
+        _a000_lookup(
+            tank_containers,
+            ("raw_tank_count", "raw_water_tank_count", "raw_tanks"),
+        ),
+        default=2,
+        min_val=1,
+    )
+    # 원수 탱크 직경(미지정 시 탱크 높이 5.0m 가정 등가 원통 직경 계산)
+    raw_tank_dia_m = _a000_to_float(
+        _a000_lookup(tank_containers, ("raw_tank_dia_m", "raw_water_tank_dia_m")),
+        default=math.sqrt(4.0 * raw_tank_m3 / (math.pi * 5.0)),
+        min_val=1.0,
+    )
+
+    prefix = extract_project_prefix(raw)
+    project_name = prefix if prefix else "그린하우스 A-000"
+
+    return {
+        "project_name": project_name,
+        "span_m": round(span_m, 3),
+        "frame_spans": int(frame_spans),
+        "section_bay_m": round(section_bay_m, 3),
+        "n_bays_z": int(n_bays_z),
+        "length_m": round(length_m, 3),
+        "eave_h_m": round(eave_h_m, 3),
+        "roof_h_m": round(roof_h_m, 3),
+        "corridor_w_m": round(corridor_w_m, 3),
+        "mgmt_side": mgmt_side,
+        "mgmt_width_m": round(mgmt_width_m, 3),
+        "north_is_urethane": bool(north_is_urethane),
+        "tanks": {
+            "hot_buffer_dia_m": round(hot_buffer_dia_m, 2),
+            "cold_buffer_dia_m": round(cold_buffer_dia_m, 2),
+            "raw_tank_m3": round(raw_tank_m3, 1),
+            "raw_tank_count": int(raw_tank_count),
+            "raw_tank_dia_m": round(raw_tank_dia_m, 2),
+        },
+        "roof_type": str(p.get("roof_type") or "Venlo"),
+    }
+
+
+def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
+    """
+    `ezdxf`를 이용해 건축 표준 mm 단위의 `A-000` 기초 평면도 · 남측 입면도 DXF(R2010)를
+    메모리에서 생성해 UTF-8 바이트로 반환합니다.
+
+    고정 6개 레이어:
+      - `A-GRID`: X/Y 중심선, 그리드 버블(X1~Xn, Y1~Ym)
+      - `A-DIM`: 상단 3단 치수선, 좌측 치수선, 입면 높이 치수선
+      - `A-WALL`: 재배동·관리동 외곽선, 중앙 복도(Corridor), 북측 단열벽(100mm 우레탄)
+      - `S-BRAC`: 스팬 내부 행잉거터(개념 점선), 좌/우 외곽 베이 X-가새(점선)
+      - `M-TANK`: 관리동 내 설비 탱크(온수/냉수/원수) 원형 배치 및 참고 실 구획
+      - `G-TEXT`: 우측 표제란(Title Block), 방위표(N↑), 좌측 하단 NOTE, 도면 제목
+    """
+    if not EZDXF_AVAILABLE or ezdxf is None:
+        raise RuntimeError(
+            f"ezdxf 라이브러리가 설치되어 있지 않아 A-000 DXF를 생성할 수 없습니다: {EZDXF_IMPORT_ERROR}"
+        )
+
+    scale = 1000.0  # m -> mm (건축 표준 단위)
+    span_m = float(plan_meta.get("span_m", 8.0))
+    frame_spans = max(1, int(plan_meta.get("frame_spans", 2)))
+    section_bay_m = float(plan_meta.get("section_bay_m", 4.5))
+    n_bays_z = max(1, int(plan_meta.get("n_bays_z", 3)))
+    eave_h_m = float(plan_meta.get("eave_h_m", 6.0))
+    roof_h_m = float(plan_meta.get("roof_h_m", 1.0))
+    corridor_w_m = float(plan_meta.get("corridor_w_m", section_bay_m))
+    length_m = float(plan_meta.get("length_m", max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)))
+    mgmt_side = "west" if str(plan_meta.get("mgmt_side", "east")).lower() == "west" else "east"
+    mgmt_width_m = float(plan_meta.get("mgmt_width_m", 32.0))
+    north_is_urethane = bool(plan_meta.get("north_is_urethane", False))
+    project_name = str(plan_meta.get("project_name") or "그린하우스 A-000")
+    tanks = plan_meta.get("tanks") if isinstance(plan_meta.get("tanks"), dict) else {}
+
+    hot_dia_m = float(tanks.get("hot_buffer_dia_m", 13.2))
+    cold_dia_m = float(tanks.get("cold_buffer_dia_m", 32.5))
+    raw_m3 = float(tanks.get("raw_tank_m3", 739.5))
+    raw_cnt = max(1, int(tanks.get("raw_tank_count", 2)))
+    raw_dia_m = float(tanks.get("raw_tank_dia_m", math.sqrt(4.0 * raw_m3 / (math.pi * 5.0))))
+
+    # mm 환산 좌표
+    span_mm = span_m * scale
+    gh_w = span_mm * frame_spans
+    mgmt_w = mgmt_width_m * scale
+    total_w = gh_w + mgmt_w
+    total_len = max(length_m * scale, corridor_w_m * scale * 2.2)
+    eave_h = eave_h_m * scale
+    roof_h = roof_h_m * scale
+    total_h = eave_h + roof_h
+
+    # 중앙 복도 폭이 전체 길이의 40%를 넘지 않도록 도면 기하 안전장치
+    corr_w = min(corridor_w_m * scale, total_len * 0.36)
+    zone_h = (total_len - corr_w) / 2.0
+    corr_y0 = zone_h
+    corr_y1 = zone_h + corr_w
+
+    if mgmt_side == "east":
+        gh_x0, gh_x1 = 0.0, gh_w
+        mgmt_x0, mgmt_x1 = gh_w, total_w
+    else:
+        mgmt_x0, mgmt_x1 = 0.0, mgmt_w
+        gh_x0, gh_x1 = mgmt_w, total_w
+
+    # 도면 크기 비례 텍스트/기호 기준 스케일
+    ref_dim = max(total_w, total_len, 24000.0)
+    txt_sm = max(320.0, ref_dim * 0.011)
+    txt_md = max(460.0, ref_dim * 0.015)
+    txt_lg = max(680.0, ref_dim * 0.022)
+    bubble_r = max(650.0, ref_dim * 0.021)
+    dim_step = max(1450.0, ref_dim * 0.042)
+    grid_ext = max(1100.0, ref_dim * 0.032)
+
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 4  # Millimeters
+    doc.header["$MEASUREMENT"] = 1  # Metric
+    msp = doc.modelspace()
+
+    # 사용 가능한 선종 확인
+    center_lt = "CENTER" if "CENTER" in doc.linetypes else "DASHED"
+    dashed_lt = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
+
+    # 고정 6개 레이어 정의 (ACI 색상 & 선종)
+    layer_specs = [
+        ("A-GRID", 8, center_lt),
+        ("A-DIM", 1, "CONTINUOUS"),
+        ("A-WALL", 7, "CONTINUOUS"),
+        ("S-BRAC", 5, dashed_lt),
+        ("M-TANK", 3, "CONTINUOUS"),
+        ("G-TEXT", 7, "CONTINUOUS"),
+    ]
+    for lname, color_aci, ltype in layer_specs:
+        if lname in doc.layers:
+            layer_obj = doc.layers.get(lname)
+            layer_obj.dxf.color = color_aci
+            layer_obj.dxf.linetype = ltype
+        else:
+            doc.layers.add(lname, color=color_aci, linetype=ltype)
+
+    # 내부 도면 헬퍼
+    def _add_rect(x0: float, y0: float, x1: float, y1: float, layer: str, close: bool = True) -> None:
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        msp.add_lwpolyline(pts, close=close, dxfattribs={"layer": layer})
+
+    def _add_text_centered(text: str, cx: float, cy: float, height: float, layer: str, rotation: float = 0.0) -> None:
+        ent = msp.add_text(
+            text,
+            dxfattribs={
+                "layer": layer,
+                "height": height,
+                "rotation": rotation,
+            },
+        )
+        ent.dxf.insert = (cx, cy)
+        ent.dxf.align_point = (cx, cy)
+        ent.dxf.halign = 1  # CENTER
+        ent.dxf.valign = 2  # MIDDLE
+
+    def _add_text_left(text: str, x: float, y: float, height: float, layer: str) -> None:
+        ent = msp.add_text(
+            text,
+            dxfattribs={
+                "layer": layer,
+                "height": height,
+            },
+        )
+        ent.dxf.insert = (x, y)
+
+    def _add_h_dim(x0: float, x1: float, y_ref: float, y_dim: float, label: str) -> None:
+        tick = max(180.0, txt_sm * 0.45)
+        msp.add_line((x0, y_ref), (x0, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x1, y_ref), (x1, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x0 - tick * 0.5, y_dim), (x1 + tick * 0.5, y_dim), dxfattribs={"layer": "A-DIM"})
+        # 건축 사선 틱 마크
+        msp.add_line((x0 - tick * 0.6, y_dim - tick * 0.6), (x0 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x1 - tick * 0.6, y_dim - tick * 0.6), (x1 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        _add_text_centered(label, (x0 + x1) * 0.5, y_dim + txt_sm * 0.72, txt_sm, "A-DIM")
+
+    def _add_v_dim(y0: float, y1: float, x_ref: float, x_dim: float, label: str, text_side: str = "left") -> None:
+        tick = max(180.0, txt_sm * 0.45)
+        ext_dir = -1.0 if x_dim < x_ref else 1.0
+        msp.add_line((x_ref, y0), (x_dim + ext_dir * tick * 0.6, y0), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x_ref, y1), (x_dim + ext_dir * tick * 0.6, y1), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x_dim, y0 - tick * 0.5), (x_dim, y1 + tick * 0.5), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x_dim - tick * 0.6, y0 - tick * 0.6), (x_dim + tick * 0.6, y0 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x_dim - tick * 0.6, y1 - tick * 0.6), (x_dim + tick * 0.6, y1 + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        offset = -txt_sm * 0.85 if text_side == "left" else txt_sm * 0.85
+        _add_text_centered(label, x_dim + offset, (y0 + y1) * 0.5, txt_sm, "A-DIM", rotation=90.0)
+
+    # -----------------------------------------------------------------------
+    # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
+    # -----------------------------------------------------------------------
+    x_grid_coords: list[float] = []
+    if mgmt_side == "west":
+        x_grid_coords.append(0.0)
+        for i in range(frame_spans + 1):
+            x_grid_coords.append(gh_x0 + i * span_mm)
+    else:
+        for i in range(frame_spans + 1):
+            x_grid_coords.append(gh_x0 + i * span_mm)
+        x_grid_coords.append(total_w)
+    # 중복 제거 및 정렬
+    x_grid_coords = sorted({round(v, 3) for v in x_grid_coords})
+
+    y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
+
+    top_bubble_y = total_len + dim_step * 3.65 + bubble_r
+    left_bubble_x = -dim_step * 2.55 - bubble_r
+
+    for idx, gx in enumerate(x_grid_coords, start=1):
+        msp.add_line(
+            (gx, -grid_ext),
+            (gx, top_bubble_y - bubble_r),
+            dxfattribs={"layer": "A-GRID"},
+        )
+        msp.add_circle((gx, top_bubble_y), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
+        _add_text_centered(f"X{idx}", gx, top_bubble_y, txt_sm * 0.95, "A-GRID")
+
+    for idx, gy in enumerate(y_grid_coords, start=1):
+        msp.add_line(
+            (left_bubble_x + bubble_r, gy),
+            (total_w + grid_ext, gy),
+            dxfattribs={"layer": "A-GRID"},
+        )
+        msp.add_circle((left_bubble_x, gy), radius=bubble_r, dxfattribs={"layer": "A-GRID"})
+        _add_text_centered(f"Y{idx}", left_bubble_x, gy, txt_sm * 0.95, "A-GRID")
+
+    # -----------------------------------------------------------------------
+    # 2. A-DIM: 상단 3단 치수선 & 좌측 치수선
+    # -----------------------------------------------------------------------
+    dim_y1 = total_len + dim_step * 0.95
+    dim_y2 = total_len + dim_step * 1.95
+    dim_y3 = total_len + dim_step * 2.95
+
+    # 상단 1단: 스팬 간격 + 관리동 폭
+    for i in range(len(x_grid_coords) - 1):
+        xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
+        seg_mm = xb - xa
+        _add_h_dim(xa, xb, total_len, dim_y1, f"{seg_mm:,.0f}")
+
+    # 상단 2단: 재배동 + 관리동
+    _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
+    _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y2, f"관리동 {mgmt_w:,.0f} ({mgmt_w / scale:.1f}m)")
+
+    # 상단 3단: 전체 폭
+    _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
+
+    # 좌측 1단: 하부 재배구역 / 중앙 복도 / 상부 재배구역
+    dim_x1 = -dim_step * 0.95
+    dim_x2 = -dim_step * 1.90
+    _add_v_dim(0.0, corr_y0, 0.0, dim_x1, f"하부 {zone_h:,.0f}")
+    _add_v_dim(corr_y0, corr_y1, 0.0, dim_x1, f"복도 {corr_w:,.0f}")
+    _add_v_dim(corr_y1, total_len, 0.0, dim_x1, f"상부 {zone_h:,.0f}")
+
+    # 좌측 2단: 전체 길이
+    _add_v_dim(0.0, total_len, 0.0, dim_x2, f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)")
+
+    # -----------------------------------------------------------------------
+    # 3. A-WALL: 재배동 외곽선, 관리동 외곽선, 중앙 복도, 북측 단열벽
+    # -----------------------------------------------------------------------
+    wall_t = max(180.0, ref_dim * 0.005)
+    # 재배동 외곽 (이중선)
+    _add_rect(gh_x0, 0.0, gh_x1, total_len, "A-WALL")
+    _add_rect(gh_x0 + wall_t, wall_t, gh_x1 - wall_t, total_len - wall_t, "A-WALL")
+
+    # 관리동 외곽 (이중선)
+    _add_rect(mgmt_x0, 0.0, mgmt_x1, total_len, "A-WALL")
+    _add_rect(mgmt_x0 + wall_t, wall_t, mgmt_x1 - wall_t, total_len - wall_t, "A-WALL")
+
+    # 중앙 복도 (Corridor)
+    msp.add_line((gh_x0, corr_y0), (gh_x1, corr_y0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((gh_x0, corr_y1), (gh_x1, corr_y1), dxfattribs={"layer": "A-WALL"})
+    _add_text_centered(
+        f"중앙 복도 (Corridor · W={corridor_w_m:.1f}m)",
+        (gh_x0 + gh_x1) * 0.5,
+        (corr_y0 + corr_y1) * 0.5,
+        txt_md * 0.92,
+        "G-TEXT",
+    )
+    _add_text_centered(
+        f"상부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
+        (gh_x0 + gh_x1) * 0.5,
+        (corr_y1 + total_len) * 0.5,
+        txt_md * 0.88,
+        "G-TEXT",
+    )
+    _add_text_centered(
+        f"하부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
+        (gh_x0 + gh_x1) * 0.5,
+        corr_y0 * 0.5,
+        txt_md * 0.88,
+        "G-TEXT",
+    )
+
+    # 재배동 기둥 마커 (스팬 경계 × Y 그리드)
+    col_half = max(140.0, wall_t * 0.75)
+    for i in range(frame_spans + 1):
+        cx = gh_x0 + i * span_mm
+        for cy in y_grid_coords:
+            _add_rect(cx - col_half, cy - col_half, cx + col_half, cy + col_half, "A-WALL")
+
+    # 북측 100mm 우레탄 판넬 단열벽 강조 (굵은 이중선 + 사선 해치)
+    if north_is_urethane:
+        ins_t = max(380.0, wall_t * 2.2)
+        _add_rect(0.0, total_len, total_w, total_len + ins_t, "A-WALL")
+        hatch_step = max(900.0, total_w / 36.0)
+        hx = 0.0
+        while hx + hatch_step <= total_w + 1e-3:
+            msp.add_line(
+                (hx, total_len),
+                (min(hx + hatch_step * 0.7, total_w), total_len + ins_t),
+                dxfattribs={"layer": "A-WALL"},
+            )
+            hx += hatch_step
+        _add_text_centered(
+            "북측 단열벽 (우레탄 판넬 100mm)",
+            total_w * 0.5,
+            total_len + ins_t + txt_sm * 0.55,
+            txt_sm * 0.88,
+            "G-TEXT",
+        )
+
+    # -----------------------------------------------------------------------
+    # 4. S-BRAC: 스팬 내부 행잉거터(점선) & 좌/우 외곽 베이 X-가새(점선)
+    # -----------------------------------------------------------------------
+    for s_idx in range(frame_spans):
+        sx0 = gh_x0 + s_idx * span_mm
+        # 스팬당 벤로 행잉거터/서브거터 개념 점선 2열
+        for frac in (0.33, 0.67):
+            gx = sx0 + span_mm * frac
+            msp.add_line((gx, wall_t), (gx, corr_y0), dxfattribs={"layer": "S-BRAC"})
+            msp.add_line((gx, corr_y1), (gx, total_len - wall_t), dxfattribs={"layer": "S-BRAC"})
+
+    # 좌/우 외곽 베이 X-가새 (하부·상부 재배구역 각 양끝 베이)
+    outer_span_indices = [0] if frame_spans == 1 else [0, frame_spans - 1]
+    br_bay_h = min(section_bay_m * scale, zone_h * 0.85)
+    for s_idx in outer_span_indices:
+        bx0 = gh_x0 + s_idx * span_mm
+        bx1 = bx0 + span_mm
+        # 남측 외곽 베이 X-가새
+        msp.add_line((bx0, 0.0), (bx1, br_bay_h), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((bx1, 0.0), (bx0, br_bay_h), dxfattribs={"layer": "S-BRAC"})
+        # 북측 외곽 베이 X-가새
+        msp.add_line((bx0, total_len - br_bay_h), (bx1, total_len), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((bx1, total_len - br_bay_h), (bx0, total_len), dxfattribs={"layer": "S-BRAC"})
+
+    # -----------------------------------------------------------------------
+    # 5. M-TANK: 관리동 내부 설비 탱크 원형 배치 & 참고 실 구획
+    # -----------------------------------------------------------------------
+    pad = max(450.0, min(mgmt_w, total_len) * 0.035)
+    in_x0 = mgmt_x0 + pad
+    in_x1 = mgmt_x1 - pad
+    in_y0 = pad
+    in_y1 = total_len - pad
+    in_w = max(in_x1 - in_x0, 1000.0)
+    in_h = max(in_y1 - in_y0, 1000.0)
+
+    # 관리동 종횡비에 따라 설비 탱크 구역과 참고 실 구획을 겹침 없이 분할
+    if in_w >= in_h * 1.15:
+        # 가로로 넓은 경우: 좌측 64% 탱크 구역 / 우측 36% 참고 실 구획
+        split_x = in_x0 + in_w * 0.64
+        tank_box = (in_x0, in_y0, split_x - pad * 0.4, in_y1)
+        room_box = (split_x + pad * 0.4, in_y0, in_x1, in_y1)
+    else:
+        # 세로로 길거나 정사각형: 상단 60% 탱크 구역 / 하단 40% 참고 실 구획
+        split_y = in_y0 + in_h * 0.40
+        room_box = (in_x0, in_y0, in_x1, split_y - pad * 0.4)
+        tank_box = (in_x0, split_y + pad * 0.4, in_x1, in_y1)
+
+    tx0, ty0, tx1, ty1 = tank_box
+    tw = max(tx1 - tx0, 800.0)
+    th = max(ty1 - ty0, 800.0)
+    _add_rect(tx0, ty0, tx1, ty1, "M-TANK")
+
+    # 탱크 구역 3개 슬롯: 냉수 축냉조 / 온수 축열조 / 원수 탱크 ×N
+    def _draw_tank(cx: float, cy: float, cell_w: float, cell_h: float, real_dia_m: float, title: str, sub: str) -> None:
+        real_r = (real_dia_m * scale) * 0.5
+        max_r = max(250.0, min(cell_w, cell_h) * 0.38)
+        scaled_down = real_r > max_r
+        r_draw = max_r if scaled_down else max(real_r, min(cell_w, cell_h) * 0.14)
+        msp.add_circle((cx, cy), radius=r_draw, dxfattribs={"layer": "M-TANK"})
+        msp.add_circle((cx, cy), radius=r_draw * 0.88, dxfattribs={"layer": "M-TANK"})
+        # 중심 십자선
+        cr = r_draw * 0.25
+        msp.add_line((cx - cr, cy), (cx + cr, cy), dxfattribs={"layer": "M-TANK"})
+        msp.add_line((cx, cy - cr), (cx, cy + cr), dxfattribs={"layer": "M-TANK"})
+
+        lbl_h = min(txt_sm * 0.82, max(200.0, cell_h * 0.085))
+        _add_text_centered(title, cx, cy + lbl_h * 0.8, lbl_h, "G-TEXT")
+        dim_line = f"실치수 Ø{real_dia_m:.1f}m (축소)" if scaled_down else f"Ø{real_dia_m:.1f}m"
+        _add_text_centered(dim_line, cx, cy - lbl_h * 0.55, lbl_h * 0.85, "G-TEXT")
+        if sub:
+            _add_text_centered(sub, cx, cy - lbl_h * 1.75, lbl_h * 0.8, "G-TEXT")
+
+    if tw >= th:
+        # 3열 가로 배치
+        col_w = tw / 3.0
+        _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "냉수 축냉조", "")
+        _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "온수 축열조", "")
+        # 원수 탱크 (수량에 따라 상하 분할)
+        sub_h = th / float(min(raw_cnt, 2))
+        for r_i in range(min(raw_cnt, 2)):
+            cy = ty0 + sub_h * (r_i + 0.5)
+            sub_txt = f"{raw_m3:.1f}m³ (×{raw_cnt})" if r_i == 0 else f"원수 #{r_i + 1}"
+            _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"원수 탱크 #{r_i + 1}", sub_txt)
+    else:
+        # 2행 배치 (상단: 냉수/온수, 하단: 원수 ×2)
+        half_h = th * 0.5
+        half_w = tw * 0.5
+        _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "냉수 축냉조", "")
+        _draw_tank(tx0 + half_w * 1.5, ty0 + half_h * 1.5, half_w, half_h, hot_dia_m, "온수 축열조", "")
+        sub_w = tw / float(min(raw_cnt, 2))
+        for r_i in range(min(raw_cnt, 2)):
+            cx = tx0 + sub_w * (r_i + 0.5)
+            _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 탱크 #{r_i + 1}", f"{raw_m3:.1f}m³")
+
+    # 관리동 참고 실 구획 (사무실 / 제어실 / 저온저장고 / 선별·포장 / 화장실)
+    rx0, ry0, rx1, ry1 = room_box
+    rw = max(rx1 - rx0, 800.0)
+    rh = max(ry1 - ry0, 800.0)
+    _add_rect(rx0, ry0, rx1, ry1, "M-TANK")
+
+    room_lbl_h = min(txt_sm * 0.78, max(200.0, min(rw, rh) * 0.08))
+    # 상단 3실(사무실, 제어실, 화장실) + 하단 2실(저온저장고, 선별/포장)
+    mid_ry = ry0 + rh * 0.52
+    msp.add_line((rx0, mid_ry), (rx1, mid_ry), dxfattribs={"layer": "M-TANK"})
+    # 상단 분할
+    top_x1 = rx0 + rw * 0.40
+    top_x2 = rx0 + rw * 0.76
+    msp.add_line((top_x1, mid_ry), (top_x1, ry1), dxfattribs={"layer": "M-TANK"})
+    msp.add_line((top_x2, mid_ry), (top_x2, ry1), dxfattribs={"layer": "M-TANK"})
+    _add_text_centered("사무실", (rx0 + top_x1) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h, "G-TEXT")
+    _add_text_centered("제어실", (top_x1 + top_x2) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h, "G-TEXT")
+    _add_text_centered("화장실", (top_x2 + rx1) * 0.5, (mid_ry + ry1) * 0.5, room_lbl_h * 0.9, "G-TEXT")
+    # 하단 분할
+    bot_x1 = rx0 + rw * 0.45
+    msp.add_line((bot_x1, ry0), (bot_x1, mid_ry), dxfattribs={"layer": "M-TANK"})
+    _add_text_centered("저온저장고", (rx0 + bot_x1) * 0.5, (ry0 + mid_ry) * 0.5, room_lbl_h, "G-TEXT")
+    _add_text_centered("선별/포장", (bot_x1 + rx1) * 0.5, (ry0 + mid_ry) * 0.5, room_lbl_h, "G-TEXT")
+    _add_text_centered(
+        "관리동 참고 구획 (실 배치 예시)",
+        (rx0 + rx1) * 0.5,
+        ry0 + room_lbl_h * 0.85,
+        room_lbl_h * 0.72,
+        "G-TEXT",
+    )
+
+    # 평면도 제목
+    plan_title_y = -grid_ext - txt_lg * 1.15
+    _add_text_centered(
+        "1층 평면도 (1F FLOOR PLAN)   UNIT: mm",
+        total_w * 0.5,
+        plan_title_y,
+        txt_lg * 0.9,
+        "G-TEXT",
+    )
+
+    # -----------------------------------------------------------------------
+    # 6. 남측 입면도 (South Elevation) — 평면도 하단 동일 X좌표 정렬
+    # -----------------------------------------------------------------------
+    elev_gap = max(5500.0, total_h * 1.15, ref_dim * 0.14)
+    elev_y0 = plan_title_y - elev_gap - total_h
+    sl_y = elev_y0 + eave_h
+    rl_y = elev_y0 + total_h
+
+    # 레벨 기준선 (GL ±0, SL +측고, RL +총고)
+    lv_left = left_bubble_x
+    lv_right = total_w + grid_ext * 1.2
+    msp.add_line((lv_left, elev_y0), (lv_right, elev_y0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((lv_left, sl_y), (lv_right, sl_y), dxfattribs={"layer": "A-GRID"})
+    msp.add_line((lv_left, rl_y), (lv_right, rl_y), dxfattribs={"layer": "A-GRID"})
+
+    _add_text_left("GL ±0", lv_left, elev_y0 + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
+    _add_text_left(f"SL +{eave_h_m:.2f}m", lv_left, sl_y + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
+    _add_text_left(f"RL +{eave_h_m + roof_h_m:.2f}m", lv_left, rl_y + txt_sm * 0.25, txt_sm * 0.9, "G-TEXT")
+
+    # 재배동 남측 입면 (기둥 + Venlo 톱니 지붕 프로파일 + 외곽 X-가새)
+    ridges_per_span = 3 if span_m >= 9.6 else 2
+    sub_w = span_mm / float(ridges_per_span)
+
+    for s_idx in range(frame_spans):
+        sx0 = gh_x0 + s_idx * span_mm
+        sx1 = sx0 + span_mm
+        # 기둥선
+        msp.add_line((sx0, elev_y0), (sx0, sl_y), dxfattribs={"layer": "A-WALL"})
+        # 처마 수평 거터선
+        msp.add_line((sx0, sl_y), (sx1, sl_y), dxfattribs={"layer": "A-WALL"})
+        # Venlo 톱니 지붕선
+        roof_pts: list[tuple[float, float]] = [(sx0, sl_y)]
+        for r_i in range(ridges_per_span):
+            rx_mid = sx0 + (r_i + 0.5) * sub_w
+            rx_end = sx0 + (r_i + 1.0) * sub_w
+            roof_pts.append((rx_mid, rl_y))
+            roof_pts.append((rx_end, sl_y))
+        msp.add_lwpolyline(roof_pts, close=False, dxfattribs={"layer": "A-WALL"})
+    # 마지막 기둥
+    msp.add_line((gh_x1, elev_y0), (gh_x1, sl_y), dxfattribs={"layer": "A-WALL"})
+
+    # 입면 외곽 스팬 X-가새 (개념 점선)
+    for s_idx in outer_span_indices:
+        bx0 = gh_x0 + s_idx * span_mm
+        bx1 = bx0 + span_mm
+        msp.add_line((bx0, elev_y0), (bx1, sl_y), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((bx1, elev_y0), (bx0, sl_y), dxfattribs={"layer": "S-BRAC"})
+
+    # 관리동 남측 입면 외곽 (파라펫 포함)
+    mgmt_roof_y = sl_y + min(roof_h * 0.65, 800.0)
+    _add_rect(mgmt_x0, elev_y0, mgmt_x1, mgmt_roof_y, "A-WALL")
+    msp.add_line((mgmt_x0, sl_y), (mgmt_x1, sl_y), dxfattribs={"layer": "A-WALL"})
+    # 관리동 출입 셔터/도어 심볼
+    door_w = min(4000.0, mgmt_w * 0.22)
+    door_h = min(4200.0, eave_h * 0.72)
+    door_cx = (mgmt_x0 + mgmt_x1) * 0.5
+    _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "A-WALL")
+    _add_text_centered("관리동 입면", door_cx, elev_y0 + door_h + (mgmt_roof_y - (elev_y0 + door_h)) * 0.5, txt_sm * 0.9, "G-TEXT")
+    _add_text_centered(
+        f"재배동 입면 ({frame_spans}연동 Venlo)",
+        (gh_x0 + gh_x1) * 0.5,
+        elev_y0 + eave_h * 0.5,
+        txt_sm * 0.92,
+        "G-TEXT",
+    )
+
+    # 입면 우측 높이 치수선 (측고 / 지붕고 / 총고)
+    edim_x1 = total_w + dim_step * 0.95
+    edim_x2 = total_w + dim_step * 1.95
+    _add_v_dim(elev_y0, sl_y, total_w, edim_x1, f"측고 {eave_h:,.0f}", text_side="right")
+    _add_v_dim(sl_y, rl_y, total_w, edim_x1, f"지붕 {roof_h:,.0f}", text_side="right")
+    _add_v_dim(elev_y0, rl_y, total_w, edim_x2, f"총고 {total_h:,.0f}", text_side="right")
+
+    # 남측 입면도 제목
+    elev_title_y = elev_y0 - txt_lg * 1.55
+    _add_text_centered(
+        "남측 입면도 (SOUTH ELEVATION)   UNIT: mm",
+        total_w * 0.5,
+        elev_title_y,
+        txt_lg * 0.9,
+        "G-TEXT",
+    )
+
+    # -----------------------------------------------------------------------
+    # 7. G-TEXT: 좌측 하단 NOTE, 우측 표제란(Title Block), 방위표(N↑)
+    # -----------------------------------------------------------------------
+    note_h = max(3600.0, txt_sm * 7.5)
+    note_y1 = elev_title_y - txt_lg * 1.1
+    note_y0 = note_y1 - note_h
+    note_x0 = left_bubble_x - bubble_r
+    note_x1 = total_w + dim_step * 2.5
+
+    # NOTE 테두리 박스 및 2~3줄 래핑 출력
+    _add_rect(note_x0, note_y0, note_x1, note_y1, "G-TEXT")
+    _add_text_left("[NOTE · 설계 참고 및 인허가 안내]", note_x0 + txt_sm * 0.8, note_y1 - txt_sm * 1.45, txt_sm * 0.95, "G-TEXT")
+    note_lines = [
+        "본 도면은 Pre-FEED 산출 데이터 기반으로 자동 생성된 개념설계 참고용 도면이며,",
+        "건축 인허가 및 실시도면으로 사용하려면 관리동 내부 구획·피난 동선·설비 배관 등에 대해",
+        "건축사사무소 및 관계전문기술자의 추가 편집과 설계 검토·날인이 필요합니다.",
+    ]
+    for l_idx, line_text in enumerate(note_lines):
+        ly = note_y1 - txt_sm * (2.95 + l_idx * 1.45)
+        _add_text_left(line_text, note_x0 + txt_sm * 0.8, ly, txt_sm * 0.82, "G-TEXT")
+
+    # 전체 도면 외곽 테두리 + 우측 표제란 (Title Block)
+    sheet_pad = max(1400.0, ref_dim * 0.03)
+    tb_w = max(11500.0, total_w * 0.28)
+    sheet_x0 = note_x0 - sheet_pad
+    sheet_y0 = note_y0 - sheet_pad
+    sheet_y1 = top_bubble_y + bubble_r + sheet_pad
+    tb_x0 = note_x1 + sheet_pad
+    tb_x1 = tb_x0 + tb_w
+    sheet_x1 = tb_x1 + sheet_pad
+
+    _add_rect(sheet_x0, sheet_y0, sheet_x1, sheet_y1, "G-TEXT")
+    _add_rect(tb_x0, sheet_y0 + sheet_pad, tb_x1, sheet_y1 - sheet_pad, "G-TEXT")
+
+    # 방위표 (N ↑) — 표제란 상단 구역
+    tb_top = sheet_y1 - sheet_pad
+    tb_bot = sheet_y0 + sheet_pad
+    tb_h = tb_top - tb_bot
+    north_box_h = min(tb_h * 0.20, max(5200.0, tb_w * 0.45))
+    north_y_div = tb_top - north_box_h
+    msp.add_line((tb_x0, north_y_div), (tb_x1, north_y_div), dxfattribs={"layer": "G-TEXT"})
+
+    ncx = (tb_x0 + tb_x1) * 0.5
+    ncy = north_y_div + north_box_h * 0.46
+    nr = min(tb_w * 0.16, north_box_h * 0.28)
+    msp.add_circle((ncx, ncy), radius=nr, dxfattribs={"layer": "G-TEXT"})
+    msp.add_line((ncx, ncy - nr * 0.85), (ncx, ncy + nr * 0.95), dxfattribs={"layer": "G-TEXT"})
+    msp.add_lwpolyline(
+        [(ncx, ncy + nr * 0.95), (ncx - nr * 0.35, ncy + nr * 0.25), (ncx + nr * 0.35, ncy + nr * 0.25)],
+        close=True,
+        dxfattribs={"layer": "G-TEXT"},
+    )
+    _add_text_centered("N", ncx, ncy + nr * 1.38, txt_md * 1.0, "G-TEXT")
+
+    # 표제란 항목 구성
+    kst_date = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d (KST)")
+    side_kr = "동측(East)" if mgmt_side == "east" else "서측(West)"
+    north_kr = "우레탄 판넬 100mm" if north_is_urethane else "표준 유리/피복"
+
+    tb_rows = [
+        ("PROJECT", project_name),
+        ("DRAWING TITLE", "1층 평면도 · 남측 입면도"),
+        ("DRAWING NO.", "A-000"),
+        ("DATE", kst_date),
+        ("UNIT / SCALE", "mm / CAD 1:1 (NTS)"),
+        ("GREENHOUSE", f"{span_m:.1f}m × {frame_spans}연동 · L={length_m:.1f}m"),
+        ("HEIGHT", f"측고 {eave_h_m:.2f}m / 총고 {eave_h_m + roof_h_m:.2f}m"),
+        ("MANAGEMENT", f"폭 {mgmt_width_m:.1f}m · {side_kr}"),
+        ("NORTH WALL", north_kr),
+        ("LAYERS", "A-GRID / A-DIM / A-WALL / S-BRAC / M-TANK / G-TEXT"),
+    ]
+    rem_h = max(north_y_div - tb_bot, 4000.0)
+    row_h = rem_h / float(len(tb_rows))
+    tb_txt_k = min(txt_sm * 0.72, row_h * 0.24)
+    tb_txt_v = min(txt_md * 0.78, row_h * 0.32)
+
+    for r_idx, (k_lbl, v_lbl) in enumerate(tb_rows):
+        ry_top = north_y_div - r_idx * row_h
+        ry_bot = ry_top - row_h
+        if r_idx > 0:
+            msp.add_line((tb_x0, ry_top), (tb_x1, ry_top), dxfattribs={"layer": "G-TEXT"})
+        _add_text_left(k_lbl, tb_x0 + txt_sm * 0.6, ry_top - row_h * 0.32, tb_txt_k, "G-TEXT")
+        val_h = tb_txt_v * 1.25 if k_lbl == "DRAWING NO." else tb_txt_v
+        if len(v_lbl) > 26:
+            val_h = min(val_h, tb_w / max(len(v_lbl) * 0.85, 1.0))
+        _add_text_left(v_lbl, tb_x0 + txt_sm * 0.6, ry_bot + row_h * 0.24, val_h, "G-TEXT")
+
+    # DXF 텍스트 스트림 -> UTF-8 bytes
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
+
+
+def _configure_matplotlib_korean_font() -> str:
+    """시스템에 설치된 한글 폰트를 안전하게 탐색해 Matplotlib 기본 폰트로 설정합니다."""
+    preferred = [
+        "NanumGothic",
+        "NanumBarunGothic",
+        "Malgun Gothic",
+        "AppleGothic",
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
+        "UnDotum",
+    ]
+    selected = "DejaVu Sans"
+    try:
+        from matplotlib import font_manager
+
+        available_names = {f.name for f in font_manager.fontManager.ttflist}
+        for cand in preferred:
+            if cand in available_names:
+                selected = cand
+                break
+        plt.rcParams["font.family"] = [selected, "DejaVu Sans"]
+        plt.rcParams["axes.unicode_minus"] = False
+    except Exception:
+        plt.rcParams["axes.unicode_minus"] = False
+    return selected
+
+
+def render_dxf_preview_png_bytes(
+    dxf_bytes: bytes,
+    dpi: int = 150,
+) -> tuple[bytes | None, str | None]:
+    """
+    생성된 DXF 바이트를 `ezdxf.addons.drawing` + `MatplotlibBackend`로 렌더링해
+    브라우저 표시용 PNG 바이트로 변환합니다.
+
+    오류를 삼키지 않고 `(png_bytes, None)` 또는 `(None, error_message)` 튜플을 반환해
+    미리보기 실패 시에도 DXF 원본 다운로드는 정상 동작하도록 분리합니다.
+    """
+    if not EZDXF_AVAILABLE or ezdxf is None:
+        return None, f"ezdxf 미설치: {EZDXF_IMPORT_ERROR}"
+
+    fig = None
+    try:
+        from ezdxf.addons.drawing import Frontend, RenderContext
+        from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+
+        _configure_matplotlib_korean_font()
+
+        dxf_text = dxf_bytes.decode("utf-8", errors="replace")
+        doc = ezdxf.read(io.StringIO(dxf_text))
+        msp = doc.modelspace()
+
+        fig = plt.figure(figsize=(14.0, 9.2), dpi=dpi, facecolor="white")
+        ax = fig.add_axes([0.01, 0.01, 0.98, 0.98], facecolor="white")
+
+        ctx = RenderContext(doc)
+        backend = MatplotlibBackend(ax)
+
+        # ezdxf 버전별 Configuration 호환 (흰 배경 + 검정 자동 반전)
+        try:
+            from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
+
+            cfg = Configuration.defaults().with_changes(
+                {
+                    "background_policy": BackgroundPolicy.WHITE,
+                    "color_policy": ColorPolicy.COLOR_SWAP_BW,
+                }
+            )
+            frontend = Frontend(ctx, backend, config=cfg)
+        except Exception:
+            frontend = Frontend(ctx, backend)
+
+        frontend.draw_layout(msp, finalize=True)
+        ax.set_aspect("equal", adjustable="box")
+        ax.autoscale()
+        ax.axis("off")
+
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.15)
+        return buf.getvalue(), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        if fig is not None:
+            try:
+                plt.close(fig)
+            except Exception:
+                pass
+
+
+@st.cache_data(show_spinner=False)
+def _cached_render_dxf_preview_png(dxf_bytes: bytes, dpi: int = 150) -> tuple[bytes | None, str | None]:
+    """동일 DXF 바이트에 대한 PNG 미리보기 재렌더링을 방지하는 캐시 래퍼."""
+    return render_dxf_preview_png_bytes(dxf_bytes, dpi=dpi)
+
+
+# ===========================================================================
 # Streamlit 앱 본문
 # ===========================================================================
 def run_pynite_3d_app(embedded: bool = False) -> None:
@@ -8689,6 +9635,82 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             '</div>',
             unsafe_allow_html=True,
         )
+
+    # ---------------------------------------------------------------------------
+    # A-000 기초 평면도 · 남측 입면도 (ezdxf 자동 생성 & 브라우저 PNG 미리보기)
+    # ---------------------------------------------------------------------------
+    st.markdown(
+        '<div style="margin-top:0.9rem;margin-bottom:0.35rem;font-size:0.95rem;font-weight:700;color:#0f172a;">'
+        'A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    if not EZDXF_AVAILABLE:
+        st.warning(
+            "A-000 DXF 자동 생성 및 도면 미리보기 기능을 사용하려면 `ezdxf` 패키지가 필요합니다.\n\n"
+            f"- 임포트 오류: `{EZDXF_IMPORT_ERROR}`\n"
+            "- 해결 방법: `requirements.txt`에 `ezdxf>=1.3.0`을 추가하거나 `pip install ezdxf>=1.3.0`으로 설치해 주세요."
+        )
+    else:
+        plan_meta = extract_plan_drawing_meta(
+            data=data,
+            params=params,
+            pynite_3d_meta=pynite_3d_meta,
+        )
+        a000_dxf_file_name = (
+            f"{project_prefix}_A-000_plan.dxf" if project_prefix else "A-000_plan.dxf"
+        )
+        a000_dxf_bytes: bytes | None = None
+        a000_dxf_err: str | None = None
+        try:
+            a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
+        except Exception as exc:
+            a000_dxf_err = f"{type(exc).__name__}: {exc}"
+
+        if a000_dxf_err is not None or a000_dxf_bytes is None:
+            st.error(f"A-000 DXF 생성 중 오류가 발생했습니다: `{a000_dxf_err}`")
+        else:
+            dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
+            with dxf_btn_col:
+                st.download_button(
+                    label="A-000 기초 평면도 · 남측 입면도 (.dxf)",
+                    data=a000_dxf_bytes,
+                    file_name=a000_dxf_file_name,
+                    mime="application/dxf",
+                    use_container_width=True,
+                    help="재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 남측 입면도가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
+                )
+            with dxf_guide_col:
+                st.markdown(
+                    '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
+                    '브라우저에서 바로 확인 가능 · 건축사사무소 후편집(관리동 내부 실 배치 등) 시에만 <code>.dxf</code> 파일 전달'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+
+            with st.expander("A-000 도면 미리보기 (PNG · CAD 불필요)", expanded=False):
+                preview_png_bytes, preview_err = _cached_render_dxf_preview_png(a000_dxf_bytes, dpi=150)
+                if preview_png_bytes is not None:
+                    side_label_kr = "동측" if plan_meta["mgmt_side"] == "east" else "서측"
+                    north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta["north_is_urethane"] else "표준 외피"
+                    tanks_info = plan_meta["tanks"]
+                    st.image(
+                        preview_png_bytes,
+                        caption=(
+                            f"A-000 1층 평면도 · 남측 입면도 ({plan_meta['project_name']}) | "
+                            f"재배동 {plan_meta['span_m']:.1f}m×{plan_meta['frame_spans']}연동 (L={plan_meta['length_m']:.1f}m) · "
+                            f"관리동 {plan_meta['mgmt_width_m']:.1f}m({side_label_kr}) · "
+                            f"중앙 복도 {plan_meta['corridor_w_m']:.1f}m · {north_label_kr} · "
+                            f"온수 Ø{tanks_info['hot_buffer_dia_m']:.1f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.1f}m / "
+                            f"원수 {tanks_info['raw_tank_m3']:.1f}m³×{tanks_info['raw_tank_count']}"
+                        ),
+                        use_container_width=True,
+                    )
+                else:
+                    st.warning(
+                        "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다.\n\n"
+                        f"- 상세 오류: `{preview_err}`"
+                    )
 
     # ---------------------------------------------------------------------------
     # 하단 엔진 및 건축 인허가 안내 문구 (engine_note 동일)
