@@ -2895,12 +2895,12 @@ def build_plotly_3d_figure(
                 mode="markers",
                 name="부재 정보 (마우스 호버)",
                 marker=dict(
-                    size=3.0,
+                    size=1.5,
                     color=mid_val_disp,
                     colorscale=PLOTLY_ENG_COLORSCALE,
                     cmin=0.0,
                     cmax=disp_cmax,
-                    opacity=0.65,
+                    opacity=0.25,
                 ),
                 text=mid_text,
                 hovertemplate="%{text}<extra></extra>",
@@ -2930,7 +2930,7 @@ def build_plotly_3d_figure(
                 mode="markers",
                 name="처마·마루 절점 변위",
                 marker=dict(
-                    size=4.6,
+                    size=2.5,
                     color=node_c,
                     colorscale=PLOTLY_ENG_COLORSCALE,
                     cmin=0.0,
@@ -2985,12 +2985,12 @@ def build_plotly_3d_figure(
                 mode="markers",
                 name="부재력 정보 (마우스 호버)",
                 marker=dict(
-                    size=3.6,
+                    size=1.8,
                     color=mid_val_force,
                     colorscale=cscale_f,
                     cmin=cmin_f,
                     cmax=cmax_f,
-                    opacity=0.82,
+                    opacity=0.35,
                 ),
                 text=mid_text,
                 hovertemplate="%{text}<extra></extra>",
@@ -3160,7 +3160,7 @@ def build_plotly_3d_figure(
         ry_abs_max = max((abs(v) for v in sup_ry_vals), default=1.0)
         ry_lim = max(ry_abs_max, 0.5)
         sup_marker = dict(
-            size=7.0,
+            size=4.0,
             color=sup_ry_vals,
             colorscale=PLOTLY_REACTION_COLORSCALE,
             cmin=-ry_lim,
@@ -3169,7 +3169,7 @@ def build_plotly_3d_figure(
             line=dict(color="#0f172a", width=1.0),
         )
     else:
-        sup_marker = dict(size=5.0, color="#0f172a", symbol="diamond")
+        sup_marker = dict(size=3.0, color="#0f172a", symbol="diamond")
 
     fig.add_trace(
         go.Scatter3d(
@@ -4541,7 +4541,7 @@ def build_3d_html_report_bytes(
         type: "scatter3d", mode: "markers",
         x: midX, y: midY, z: midZ,
         name: "부재 정보 (마우스 호버)",
-        marker: { size: 3.0, color: midDisp, colorscale: csEng, cmin: 0.0, cmax: dispCmax, opacity: 0.65 },
+        marker: { size: 1.5, color: midDisp, colorscale: csEng, cmin: 0.0, cmax: dispCmax, opacity: 0.25 },
         text: midText, hovertemplate: "%{text}<extra></extra>"
       });
       var nx = [], ny = [], nz = [], nc = [], ntxt = [];
@@ -4562,7 +4562,7 @@ def build_3d_html_report_bytes(
         type: "scatter3d", mode: "markers",
         x: nx, y: ny, z: nz,
         name: "처마·마루 절점 변위",
-        marker: { size: 4.6, color: nc, colorscale: csEng, cmin: 0.0, cmax: dispCmax, line: { color: "#0f172a", width: 0.6 } },
+        marker: { size: 2.5, color: nc, colorscale: csEng, cmin: 0.0, cmax: dispCmax, line: { color: "#0f172a", width: 0.6 } },
         text: ntxt, hovertemplate: "%{text}<extra></extra>"
       });
     } else if (modeKey === "moment" || modeKey === "axial") {
@@ -4591,7 +4591,7 @@ def build_3d_html_report_bytes(
         type: "scatter3d", mode: "markers",
         x: midX, y: midY, z: midZ,
         name: "부재력 정보 (마우스 호버)",
-        marker: { size: 3.6, color: midForce, colorscale: cscaleF, cmin: cminF, cmax: cmaxF, opacity: 0.82 },
+        marker: { size: 1.8, color: midForce, colorscale: cscaleF, cmin: cminF, cmax: cmaxF, opacity: 0.35 },
         text: midText, hovertemplate: "%{text}<extra></extra>"
       });
     } else {
@@ -4721,8 +4721,8 @@ def build_3d_html_report_bytes(
       );
     }
     var supMarker = (modeKey === "reactions")
-      ? { size: 7.0, color: supRy, colorscale: csRxn, cmin: -supRyMax, cmax: supRyMax, symbol: "diamond", line: { color: "#0f172a", width: 1.0 } }
-      : { size: 5.0, color: "#0f172a", symbol: "diamond" };
+      ? { size: 4.0, color: supRy, colorscale: csRxn, cmin: -supRyMax, cmax: supRyMax, symbol: "diamond", line: { color: "#0f172a", width: 1.0 } }
+      : { size: 3.0, color: "#0f172a", symbol: "diamond" };
     traces.push({
       type: "scatter3d", mode: "markers",
       x: supX, y: supY, z: supZ,
