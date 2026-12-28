@@ -8489,50 +8489,7 @@ def extract_plan_drawing_meta(
     }
 
 
-def apply_a000_tank_overrides(
-    base_plan_meta: dict[str, Any],
-    tank_location_override: str = "auto",
-    tank_yard_side_override: str | None = None,
-) -> dict[str, Any]:
-    """
-    A-000 도면 UI의 탱크 배치 위치(`auto`/`outdoor`/`indoor`) 및 옥외 야드 방향(`adjacent`/`north`)
-    오버라이드 선택을 `plan_meta` 사본에 반영해 반환합니다.
-    """
-    meta = dict(base_plan_meta)
-
-    def _to_float(val: Any, default: float = 0.0) -> float:
-        try:
-            f = float(val)
-            return f if math.isfinite(f) else default
-        except (TypeError, ValueError):
-            return default
-
-    crop_area_m2 = _to_float(meta.get("crop_area_m2", 0.0), 0.0)
-    loc_mode = str(tank_location_override or "auto").strip().lower()
-    if loc_mode == "outdoor":
-        eff_loc = "outdoor"
-    elif loc_mode == "indoor":
-        eff_loc = "indoor"
-    else:
-        eff_loc = _normalize_tank_location(meta.get("tank_location", "indoor"), crop_area_m2=crop_area_m2)
-
-    if tank_yard_side_override is not None and str(tank_yard_side_override).strip():
-        eff_side = _normalize_tank_yard_side(tank_yard_side_override)
-    else:
-        eff_side = _normalize_tank_yard_side(meta.get("tank_yard_side", "adjacent"))
-
-    if eff_loc == "outdoor":
-        base_yw = _to_float(meta.get("yard_width_m", 0.0), 0.0)
-        eff_yw = base_yw if base_yw > 0.0 else 20.0
-    else:
-        eff_yw = 0.0
-
-    meta["tank_location"] = eff_loc
-    meta["tank_yard_side"] = eff_side
-    meta["yard_width_m"] = eff_yw
-    return meta
-
-
+@st.cache_data(show_spinner=False, max_entries=16)
 def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     """
     `ezdxf`를 이용해 건축 표준 mm 단위의 `A-000` 기초 평면도 · 남측 입면도 DXF(R2010)를
@@ -10140,6 +10097,7 @@ def _extract_dxf_text_records(
     return records
 
 
+@st.cache_data(show_spinner=False, max_entries=16)
 def render_dxf_preview_png_bytes(
     dxf_bytes: bytes,
     dpi: int = 150,
@@ -10326,9 +10284,8 @@ def render_dxf_preview_png_bytes(
                 pass
 
 
-@st.cache_data(show_spinner=False)
 def _cached_render_dxf_preview_png(dxf_bytes: bytes, dpi: int = 150) -> tuple[bytes | None, str | None]:
-    """동일 DXF 바이트에 대한 PNG 미리보기 재렌더링을 방지하는 캐시 래퍼."""
+    """동일 DXF 바이트에 대한 PNG 미리보기 캐시 호환 래퍼 (`render_dxf_preview_png_bytes`에 직접 캐시 적용)."""
     return render_dxf_preview_png_bytes(dxf_bytes, dpi=dpi)
 
 
@@ -11609,7 +11566,6 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             width="stretch",
         )
 
-    base_plan_meta: dict[str, Any] | None = None
     plan_meta: dict[str, Any] | None = None
     a000_dxf_bytes: bytes | None = None
     a000_dxf_err: str | None = None
@@ -11617,38 +11573,17 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     a000_preview_err: str | None = None
     if EZDXF_AVAILABLE:
         try:
-            base_plan_meta = extract_plan_drawing_meta(
+            plan_meta = extract_plan_drawing_meta(
                 data=data,
                 params=params,
                 pynite_3d_meta=pynite_3d_meta,
-            )
-            a000_src_sig = (
-                source_label,
-                project_prefix,
-                str(base_plan_meta.get("tank_location", "indoor")),
-                str(base_plan_meta.get("tank_yard_side", "adjacent")),
-            )
-            default_yard_side = _normalize_tank_yard_side(base_plan_meta.get("tank_yard_side", "adjacent"))
-            if st.session_state.get("_a000_override_src_sig") != a000_src_sig:
-                st.session_state["_a000_override_src_sig"] = a000_src_sig
-                st.session_state["a000_override_tank_location"] = "auto"
-                st.session_state["a000_override_tank_yard_side"] = default_yard_side
-            if st.session_state.get("a000_override_tank_location") not in ("auto", "outdoor", "indoor"):
-                st.session_state["a000_override_tank_location"] = "auto"
-            if st.session_state.get("a000_override_tank_yard_side") not in ("adjacent", "north"):
-                st.session_state["a000_override_tank_yard_side"] = default_yard_side
-
-            plan_meta = apply_a000_tank_overrides(
-                base_plan_meta=base_plan_meta,
-                tank_location_override=str(st.session_state.get("a000_override_tank_location", "auto")),
-                tank_yard_side_override=str(st.session_state.get("a000_override_tank_yard_side", default_yard_side)),
             )
             a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
         except Exception:
             a000_dxf_err = traceback.format_exc()
         if a000_dxf_bytes is not None:
             try:
-                a000_preview_png_bytes, a000_preview_err = _cached_render_dxf_preview_png(
+                a000_preview_png_bytes, a000_preview_err = render_dxf_preview_png_bytes(
                     a000_dxf_bytes,
                     dpi=150,
                 )
@@ -11779,36 +11714,6 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         a000_dxf_file_name = (
             f"{project_prefix}_A-000_plan.dxf" if project_prefix else "A-000_plan.dxf"
         )
-
-        if base_plan_meta is not None:
-            base_loc_val = str(base_plan_meta.get("tank_location", "indoor"))
-            base_loc_kr = "옥외 유틸리티 야드" if base_loc_val == "outdoor" else "관리동 내부"
-            eff_loc_now = str(plan_meta.get("tank_location", base_loc_val)) if plan_meta is not None else base_loc_val
-            ov_col1, ov_col2 = st.columns(2)
-            with ov_col1:
-                st.selectbox(
-                    "탱크 배치 위치 (tank_location)",
-                    options=["auto", "outdoor", "indoor"],
-                    format_func=lambda v: {
-                        "auto": f"자동/JSON 연동 ({base_loc_kr})",
-                        "outdoor": "옥외 유틸리티 야드",
-                        "indoor": "관리동 내부",
-                    }.get(v, v),
-                    key="a000_override_tank_location",
-                    help="기본값은 업로드된 JSON 설정을 따릅니다. 변경 시 DXF 도면, PNG 미리보기, HTML 리포트 4번 섹션에 즉시 반영됩니다.",
-                )
-            with ov_col2:
-                st.selectbox(
-                    "옥외 야드 배치 방향 (tank_yard_side)",
-                    options=["adjacent", "north"],
-                    format_func=lambda v: {
-                        "adjacent": "관리동 인접",
-                        "north": "북측 배면",
-                    }.get(v, v),
-                    key="a000_override_tank_yard_side",
-                    disabled=(eff_loc_now == "indoor"),
-                    help="옥외 유틸리티 야드 선택 시 활성화됩니다. 관리동 인접 또는 북측 배면 중 선택할 수 있습니다.",
-                )
 
         if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
             st.error("A-000 DXF 생성 중 오류가 발생했습니다.")
