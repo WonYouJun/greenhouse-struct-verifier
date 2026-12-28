@@ -9494,17 +9494,17 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
 
 def _find_korean_ttf_font() -> tuple[str | None, str | None]:
     """
-    시스템에 설치된 한글 TTF/OTF 폰트 `(font_family_name, font_file_path)`를 탐색합니다.
-    Linux/Streamlit Cloud 환경에서 한글 폰트가 없으면 `(None, None)`을 반환합니다.
+    시스템에 설치된 한글 TTF/OTF/TTC 폰트 `(font_family_name, font_file_path)`를 탐색합니다.
+    Linux/Streamlit Cloud 환경에서 폰트가 전혀 없어도 예외를 발생시키지 않고 `(None, None)`을 반환합니다.
     """
     preferred_names = (
         "NanumGothic",
         "NanumBarunGothic",
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
         "Malgun Gothic",
         "AppleGothic",
         "Apple SD Gothic Neo",
-        "Noto Sans CJK KR",
-        "Noto Sans KR",
         "UnDotum",
         "Batang",
         "Gulim",
@@ -9512,6 +9512,8 @@ def _find_korean_ttf_font() -> tuple[str | None, str | None]:
     preferred_paths = (
         "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
         "/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKkr-Regular.otf",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
@@ -9519,27 +9521,67 @@ def _find_korean_ttf_font() -> tuple[str | None, str | None]:
         "/System/Library/Fonts/AppleSDGothicNeo.ttc",
         "C:/Windows/Fonts/malgun.ttf",
     )
+
+    def _register_and_verify(font_manager_mod: Any, fpath: str) -> tuple[str | None, str | None]:
+        if not fpath or not os.path.isfile(fpath):
+            return None, None
+        try:
+            if hasattr(font_manager_mod.fontManager, "addfont"):
+                font_manager_mod.fontManager.addfont(fpath)
+            prop = font_manager_mod.FontProperties(fname=fpath)
+            name = prop.get_name()
+            if name:
+                return str(name), fpath
+        except Exception:
+            return None, None
+        return None, None
+
     try:
         from matplotlib import font_manager
 
-        # 1) Matplotlib 폰트 캐시에서 우선 탐색
+        # 1) Matplotlib 폰트 캐시에서 우선 탐색 (실제 파일 존재 여부까지 검증)
         by_name: dict[str, str] = {}
-        for f_entry in font_manager.fontManager.ttflist:
-            if f_entry.name not in by_name:
-                by_name[f_entry.name] = f_entry.fname
+        for f_entry in getattr(font_manager.fontManager, "ttflist", []) or []:
+            ename = getattr(f_entry, "name", None)
+            efname = getattr(f_entry, "fname", None)
+            if ename and efname and ename not in by_name and os.path.isfile(str(efname)):
+                by_name[str(ename)] = str(efname)
         for cand in preferred_names:
             if cand in by_name:
-                return cand, by_name[cand]
+                try:
+                    font_manager.FontProperties(fname=by_name[cand])
+                    return cand, by_name[cand]
+                except Exception:
+                    continue
 
         # 2) OS 표준 경로에 파일이 존재하면 직접 등록
         for fpath in preferred_paths:
-            if os.path.isfile(fpath):
-                try:
-                    font_manager.fontManager.addfont(fpath)
-                    prop = font_manager.FontProperties(fname=fpath)
-                    return prop.get_name(), fpath
-                except Exception:
-                    continue
+            found_name, found_path = _register_and_verify(font_manager, fpath)
+            if found_name is not None:
+                return found_name, found_path
+
+        # 3) Linux /usr/share/fonts 하위 디렉토리 폴백 탐색 (fonts-nanum / fonts-noto-cjk)
+        linux_font_root = "/usr/share/fonts"
+        if os.path.isdir(linux_font_root):
+            cand_files: list[tuple[int, str]] = []
+            for root_dir, _dirs, files in os.walk(linux_font_root):
+                for fname in files:
+                    low = fname.lower()
+                    if not low.endswith((".ttf", ".otf", ".ttc")):
+                        continue
+                    if "nanumgothic" in low and "bold" not in low:
+                        cand_files.append((0, os.path.join(root_dir, fname)))
+                    elif "nanum" in low:
+                        cand_files.append((1, os.path.join(root_dir, fname)))
+                    elif "notosanskr" in low or "notosanscjk" in low:
+                        cand_files.append((2, os.path.join(root_dir, fname)))
+                    elif "undotum" in low:
+                        cand_files.append((3, os.path.join(root_dir, fname)))
+            cand_files.sort(key=lambda item: (item[0], item[1]))
+            for _prio, fpath in cand_files:
+                found_name, found_path = _register_and_verify(font_manager, fpath)
+                if found_name is not None:
+                    return found_name, found_path
     except Exception:
         pass
     return None, None
@@ -9549,15 +9591,64 @@ def _configure_matplotlib_korean_font() -> tuple[str, str | None, bool]:
     """
     한글 폰트를 탐색해 Matplotlib 기본 폰트로 설정하고
     `(selected_family, font_path, has_korean_font)`를 반환합니다.
+    시스템에 폰트가 전혀 없어도 예외를 발생시키지 않고 DejaVu Sans 폴백으로 안전하게 동작합니다.
     """
-    kr_name, kr_path = _find_korean_ttf_font()
+    try:
+        kr_name, kr_path = _find_korean_ttf_font()
+    except Exception:
+        kr_name, kr_path = None, None
+
     if kr_name is not None:
-        plt.rcParams["font.family"] = [kr_name, "DejaVu Sans"]
-        plt.rcParams["axes.unicode_minus"] = False
+        try:
+            plt.rcParams["font.family"] = [kr_name, "DejaVu Sans", "sans-serif"]
+            plt.rcParams["axes.unicode_minus"] = False
+        except Exception:
+            pass
         return kr_name, kr_path, True
-    plt.rcParams["font.family"] = ["DejaVu Sans"]
-    plt.rcParams["axes.unicode_minus"] = False
+
+    try:
+        plt.rcParams["font.family"] = ["DejaVu Sans", "sans-serif"]
+        plt.rcParams["axes.unicode_minus"] = False
+    except Exception:
+        pass
     return "DejaVu Sans", None, False
+
+
+def _ensure_ezdxf_fallback_font(kr_path: str | None = None) -> str | None:
+    """
+    Linux/Streamlit Cloud 환경에서 시스템 폰트가 없을 때 ezdxf가
+    'no fonts available, not even fallback fonts' 경고를 내거나 폰트 조회에 실패하는 것을 완화합니다.
+    사용 가능한 TTF 폰트 경로(한글 폰트 또는 Matplotlib 내장 DejaVuSans.ttf)를 반환합니다.
+    """
+    fallback_path: str | None = None
+    try:
+        from matplotlib import font_manager
+
+        if kr_path and os.path.isfile(kr_path):
+            fallback_path = kr_path
+        else:
+            dejavu_path = font_manager.findfont("DejaVu Sans", fallback_to_default=True)
+            if dejavu_path and os.path.isfile(dejavu_path):
+                fallback_path = dejavu_path
+    except Exception:
+        fallback_path = kr_path if (kr_path and os.path.isfile(kr_path)) else None
+
+    if fallback_path:
+        try:
+            from ezdxf.fonts import fonts as ezdxf_fonts  # type: ignore
+
+            fm = getattr(ezdxf_fonts, "font_manager", None)
+            if fm is not None:
+                font_dirs = getattr(fm, "font_directories", None)
+                fdir = os.path.dirname(fallback_path)
+                if isinstance(font_dirs, list) and fdir and fdir not in font_dirs:
+                    font_dirs.append(fdir)
+                if hasattr(fm, "add_font_file"):
+                    fm.add_font_file(fallback_path)
+        except Exception:
+            pass
+
+    return fallback_path
 
 
 def _korean_to_ascii_preview_text(text: str) -> str:
@@ -9978,11 +10069,25 @@ def render_dxf_preview_png_bytes(
         from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
         kr_family, kr_path, has_korean_font = _configure_matplotlib_korean_font()
-        kr_font_prop = (
-            font_manager.FontProperties(fname=kr_path)
-            if kr_path is not None
-            else (font_manager.FontProperties(family=kr_family) if has_korean_font else None)
-        )
+        kr_font_prop = None
+        if has_korean_font:
+            try:
+                kr_font_prop = (
+                    font_manager.FontProperties(fname=kr_path)
+                    if kr_path is not None
+                    else font_manager.FontProperties(family=kr_family)
+                )
+            except Exception:
+                kr_font_prop = None
+                has_korean_font = False
+
+        fallback_font_path = _ensure_ezdxf_fallback_font(kr_path if has_korean_font else None)
+        fallback_font_prop = None
+        if kr_font_prop is None and fallback_font_path is not None:
+            try:
+                fallback_font_prop = font_manager.FontProperties(fname=fallback_font_path)
+            except Exception:
+                fallback_font_prop = None
 
         # 원본 dxf_bytes는 변경하지 않고 메모리 사본만 파싱
         dxf_text = dxf_bytes.decode("utf-8", errors="replace")
@@ -10080,6 +10185,7 @@ def render_dxf_preview_png_bytes(
         pts_per_unit = in_per_unit * 72.0
 
         # 5) 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링 (CAD Text Mask/Wipeout 적용)
+        active_font_prop = kr_font_prop if kr_font_prop is not None else fallback_font_prop
         for rec in text_records:
             # DXF cap-height -> Matplotlib fontsize(pt) 환산 및 가독성 클램프
             fs_pt = max(4.2, min(rec["height"] * pts_per_unit * 0.92, 18.0))
@@ -10100,8 +10206,8 @@ def render_dxf_preview_png_bytes(
                 "zorder": 20,
                 "clip_on": False,
             }
-            if kr_font_prop is not None:
-                text_kwargs["fontproperties"] = kr_font_prop
+            if active_font_prop is not None:
+                text_kwargs["fontproperties"] = active_font_prop
             else:
                 text_kwargs["fontfamily"] = "DejaVu Sans"
 
@@ -10112,8 +10218,8 @@ def render_dxf_preview_png_bytes(
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.18)
         return buf.getvalue(), None
-    except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"
+    except Exception:
+        return None, traceback.format_exc()
     finally:
         if fig is not None:
             try:
@@ -10171,10 +10277,10 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         header_slot = st.empty()
         b1, b2, b3, _sp = st.columns([1.3, 1.35, 1.25, 2.6])
         with b1:
-            if st.button("JSON 파일 업로드", type="primary", use_container_width=True):
+            if st.button("JSON 파일 업로드", type="primary", width="stretch"):
                 st.session_state["show_uploader_3d"] = not st.session_state["show_uploader_3d"]
         with b2:
-            if st.button("샘플 모델 불러오기", use_container_width=True):
+            if st.button("샘플 모델 불러오기", width="stretch"):
                 st.session_state["use_sample_3d"] = True
                 st.session_state["show_uploader_3d"] = False
         with b3:
@@ -10183,7 +10289,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 data=sample_json_bytes,
                 file_name="sample_struct_analysis.json",
                 mime="application/json",
-                use_container_width=True,
+                width="stretch",
             )
 
         uploaded_file = None
@@ -10678,7 +10784,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
 
     st.dataframe(
         style_stage_comparison_dataframe(stage_df),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -10756,7 +10862,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             st.caption(one_liner)
             st.dataframe(
                 style_cross_dataframe(st_transposed_df, error_threshold),
-                use_container_width=True,
+                width="stretch",
                 hide_index=False,
                 height=min(620, 42 + 35 * len(st_transposed_df)),
             )
@@ -10789,7 +10895,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     ):
         st.dataframe(
             style_cross_dataframe(transposed_cross_df, error_threshold),
-            use_container_width=True,
+            width="stretch",
             hide_index=False,
             height=min(620, 42 + 35 * len(transposed_cross_df)),
         )
@@ -10950,7 +11056,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     )
     st.dataframe(
         style_3d_dataframe(transposed_3d_df),
-        use_container_width=True,
+        width="stretch",
         hide_index=False,
         height=min(560, 42 + 35 * len(transposed_3d_df)),
     )
@@ -11030,7 +11136,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         if st.button(
             "보강·주의 필요 조합 자동 선택",
             key="btn_apply_recommended_combos_3d",
-            use_container_width=True,
+            width="stretch",
             help="3D 해석 결과에서 양압(Ry_min < 0), 최대 휨모멘트(Mmax), 최대 횡변위(δx/δz)가 발생하는 핵심 조합으로 되돌립니다.",
         ):
             st.session_state["multi_3d_selected_combos"] = list(recommended_combos)
@@ -11247,7 +11353,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                     force_metric=plotly_force_metric,
                 )
                 if plotly_fig is not None:
-                    st.plotly_chart(plotly_fig, use_container_width=True)
+                    st.plotly_chart(plotly_fig, width="stretch")
             except Exception:
                 st.error("Plotly 3D 뷰어 렌더링 중 오류가 발생했습니다.")
                 st.code(traceback.format_exc(), language="text")
@@ -11294,7 +11400,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                                 st.error(f"{cid} Matplotlib 3D PNG 생성 중 오류가 발생했습니다.")
                                 st.code(err_tb, language="text")
                             elif png_b is not None:
-                                st.image(png_b, use_container_width=True)
+                                st.image(png_b, width="stretch")
                             else:
                                 st.warning(f"{cid} 3D 이미지를 생성하지 못했습니다.")
 
@@ -11367,7 +11473,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             data=csv_bytes,
             file_name="struct_verification.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
         )
     with d2:
         st.download_button(
@@ -11376,7 +11482,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name="pynite_3d_diagrams.png",
             mime="image/png",
             disabled=diagram_png_bytes is None,
-            use_container_width=True,
+            width="stretch",
         )
     with d3:
         st.download_button(
@@ -11385,7 +11491,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name="pynite_3d_diagrams_multi.png",
             mime="image/png",
             disabled=combined_3d_png_bytes is None,
-            use_container_width=True,
+            width="stretch",
         )
     with d4:
         st.download_button(
@@ -11394,7 +11500,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name=zip_file_name,
             mime="application/zip",
             disabled=zip_3d_png_bytes is None,
-            use_container_width=True,
+            width="stretch",
         )
     with d5:
         st.download_button(
@@ -11402,7 +11508,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             data=bundle_json_bytes,
             file_name="struct_verification_bundle.json",
             mime="application/json",
-            use_container_width=True,
+            width="stretch",
         )
 
     plan_meta: dict[str, Any] | None = None
@@ -11418,13 +11524,17 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 pynite_3d_meta=pynite_3d_meta,
             )
             a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
-        except Exception as exc:
-            a000_dxf_err = f"{type(exc).__name__}: {exc}"
+        except Exception:
+            a000_dxf_err = traceback.format_exc()
         if a000_dxf_bytes is not None:
-            a000_preview_png_bytes, a000_preview_err = _cached_render_dxf_preview_png(
-                a000_dxf_bytes,
-                dpi=150,
-            )
+            try:
+                a000_preview_png_bytes, a000_preview_err = _cached_render_dxf_preview_png(
+                    a000_dxf_bytes,
+                    dpi=150,
+                )
+            except Exception:
+                a000_preview_png_bytes = None
+                a000_preview_err = traceback.format_exc()
 
     report_png_items = (
         combo_png_items
@@ -11471,7 +11581,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             data=html_report_bytes,
             file_name=report_file_name,
             mime="text/html; charset=utf-8",
-            use_container_width=True,
+            width="stretch",
             help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어, A-000 부지 배치 평면도·남측 입면도가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
         )
     with rep_guide_col:
@@ -11494,7 +11604,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             data=freecad_script_bytes,
             file_name="generate_freecad_model.py",
             mime="text/x-python",
-            use_container_width=True,
+            width="stretch",
             help="현재 3D 온실 모델 치수·단면·트러스·X-브레이싱을 실제 3D 사각관 솔리드(STEP/DXF)로 생성하는 FreeCAD 독립 실행 스크립트입니다.",
         )
     with fc_guide_col:
@@ -11519,7 +11629,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             data=fem_script_bytes,
             file_name="generate_truss_joint_fem.py",
             mime="text/x-python",
-            use_container_width=True,
+            width="stretch",
             help=f"선택 조합({primary_combo})의 기둥 축력·전단력 및 트러스 상·하현재 최대 축력을 자동 반영한 FreeCAD FEM/CalculiX 국부 응력 해석 스크립트입니다.",
         )
     with fem_guide_col:
@@ -11551,7 +11661,9 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         )
 
         if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
-            st.error(f"A-000 DXF 생성 중 오류가 발생했습니다: `{a000_dxf_err}`")
+            st.error("A-000 DXF 생성 중 오류가 발생했습니다.")
+            if a000_dxf_err:
+                st.code(a000_dxf_err, language="text")
         else:
             dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
             with dxf_btn_col:
@@ -11560,7 +11672,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                     data=a000_dxf_bytes,
                     file_name=a000_dxf_file_name,
                     mime="application/dxf",
-                    use_container_width=True,
+                    width="stretch",
                     help="재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 남측 입면도가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
                 )
             with dxf_guide_col:
@@ -11571,36 +11683,49 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                     unsafe_allow_html=True,
                 )
 
-            with st.expander("A-000 도면 미리보기 (PNG · CAD 불필요)", expanded=False):
+            with st.expander(
+                "A-000 도면 미리보기 (PNG · CAD 불필요)",
+                expanded=(a000_preview_png_bytes is None and a000_preview_err is not None),
+            ):
                 if a000_preview_png_bytes is not None:
                     side_label_kr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
                     north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta.get("north_is_urethane") else "표준 외피"
-                    tanks_info = plan_meta["tanks"]
+                    tanks_info = plan_meta.get("tanks") if isinstance(plan_meta.get("tanks"), dict) else {}
+                    hot_d = float(tanks_info.get("hot_buffer_dia_m", 7.7))
+                    cold_d = float(tanks_info.get("cold_buffer_dia_m", 10.6))
+                    comb_d = float(tanks_info.get("combined_buffer_dia_m", max(hot_d, cold_d)))
+                    raw_m3_cap = float(tanks_info.get("raw_tank_m3", 92.0))
+                    raw_cnt_cap = int(tanks_info.get("raw_tank_count", 2))
                     tank_cfg_val = str(plan_meta.get("buffer_tank_config", "split"))
                     tank_loc_val = str(plan_meta.get("tank_location", "indoor"))
                     yard_side_val = str(plan_meta.get("tank_yard_side", "adjacent"))
                     yard_w_val = float(plan_meta.get("yard_width_m", 0.0))
                     if tank_cfg_val == "combined":
-                        buf_cap_str = f"냉·온수 겸용 Ø{tanks_info.get('combined_buffer_dia_m', max(tanks_info['hot_buffer_dia_m'], tanks_info['cold_buffer_dia_m'])):.2f}m"
+                        buf_cap_str = f"냉·온수 겸용 Ø{comb_d:.2f}m"
                     else:
-                        buf_cap_str = f"온수 Ø{tanks_info['hot_buffer_dia_m']:.2f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.2f}m"
+                        buf_cap_str = f"온수 Ø{hot_d:.2f}m / 냉수 Ø{cold_d:.2f}m"
                     loc_cap_str = (
                         f"옥외 야드({'북측 배면' if yard_side_val == 'north' else '관리동 인접'} {yard_w_val:.0f}m)"
                         if tank_loc_val == "outdoor" and yard_w_val > 0.0
                         else "관리동 내부"
                     )
+                    span_cap = float(plan_meta.get("span_m", 8.0))
+                    spans_cap = int(plan_meta.get("frame_spans", 2))
+                    len_cap = float(plan_meta.get("length_m", 13.5))
+                    mgmt_w_cap = float(plan_meta.get("mgmt_width_m", 32.0))
+                    corr_w_cap = float(plan_meta.get("corridor_w_m", 4.5))
                     st.image(
                         a000_preview_png_bytes,
                         caption=(
-                            f"A-000 1층 평면도 · 남측 입면도 ({plan_meta['project_name']}) | "
-                            f"재배동 {plan_meta['span_m']:.1f}m×{plan_meta['frame_spans']}연동={plan_meta['span_m']*plan_meta['frame_spans']:.1f}m "
-                            f"(L={plan_meta['length_m']:.1f}m) · "
-                            f"관리동 {plan_meta['mgmt_width_m']:.1f}m({side_label_kr}) · "
-                            f"중앙 복도 {plan_meta['corridor_w_m']:.1f}m · {north_label_kr} · "
+                            f"A-000 1층 평면도 · 남측 입면도 ({plan_meta.get('project_name', '그린하우스 A-000')}) | "
+                            f"재배동 {span_cap:.1f}m×{spans_cap}연동={span_cap * spans_cap:.1f}m "
+                            f"(L={len_cap:.1f}m) · "
+                            f"관리동 {mgmt_w_cap:.1f}m({side_label_kr}) · "
+                            f"중앙 복도 {corr_w_cap:.1f}m · {north_label_kr} · "
                             f"{loc_cap_str} · {buf_cap_str} / "
-                            f"원수 {tanks_info['raw_tank_m3']:.1f}m³×{tanks_info['raw_tank_count']}기"
+                            f"원수 {raw_m3_cap:.1f}m³×{raw_cnt_cap}기"
                         ),
-                        use_container_width=True,
+                        width="stretch",
                     )
                     if _find_korean_ttf_font()[0] is None:
                         st.caption(
@@ -11609,9 +11734,10 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                         )
                 else:
                     st.warning(
-                        "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다.\n\n"
-                        f"- 상세 오류: `{a000_preview_err}`"
+                        "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다."
                     )
+                    if a000_preview_err:
+                        st.code(a000_preview_err, language="text")
 
     # ---------------------------------------------------------------------------
     # 하단 엔진 및 건축 인허가 안내 문구 (engine_note 동일)
@@ -11694,7 +11820,7 @@ def require_admin_login() -> None:
                 submitted = st.form_submit_button(
                     "로그인",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             if submitted:
@@ -11715,7 +11841,7 @@ def render_sidebar_logout() -> None:
     """로그인 완료 후 좌측 사이드바 상단에 관리자 로그아웃 버튼을 표시합니다."""
     with st.sidebar:
         st.caption("관리자 인증됨")
-        if st.button("로그아웃", key="btn_admin_logout", use_container_width=True):
+        if st.button("로그아웃", key="btn_admin_logout", width="stretch"):
             st.session_state["authenticated"] = False
             st.session_state.pop("admin_login_password_input", None)
             st.rerun()
