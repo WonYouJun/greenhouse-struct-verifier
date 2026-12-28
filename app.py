@@ -8489,6 +8489,50 @@ def extract_plan_drawing_meta(
     }
 
 
+def apply_a000_tank_overrides(
+    base_plan_meta: dict[str, Any],
+    tank_location_override: str = "auto",
+    tank_yard_side_override: str | None = None,
+) -> dict[str, Any]:
+    """
+    A-000 도면 UI의 탱크 배치 위치(`auto`/`outdoor`/`indoor`) 및 옥외 야드 방향(`adjacent`/`north`)
+    오버라이드 선택을 `plan_meta` 사본에 반영해 반환합니다.
+    """
+    meta = dict(base_plan_meta)
+
+    def _to_float(val: Any, default: float = 0.0) -> float:
+        try:
+            f = float(val)
+            return f if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            return default
+
+    crop_area_m2 = _to_float(meta.get("crop_area_m2", 0.0), 0.0)
+    loc_mode = str(tank_location_override or "auto").strip().lower()
+    if loc_mode == "outdoor":
+        eff_loc = "outdoor"
+    elif loc_mode == "indoor":
+        eff_loc = "indoor"
+    else:
+        eff_loc = _normalize_tank_location(meta.get("tank_location", "indoor"), crop_area_m2=crop_area_m2)
+
+    if tank_yard_side_override is not None and str(tank_yard_side_override).strip():
+        eff_side = _normalize_tank_yard_side(tank_yard_side_override)
+    else:
+        eff_side = _normalize_tank_yard_side(meta.get("tank_yard_side", "adjacent"))
+
+    if eff_loc == "outdoor":
+        base_yw = _to_float(meta.get("yard_width_m", 0.0), 0.0)
+        eff_yw = base_yw if base_yw > 0.0 else 20.0
+    else:
+        eff_yw = 0.0
+
+    meta["tank_location"] = eff_loc
+    meta["tank_yard_side"] = eff_side
+    meta["yard_width_m"] = eff_yw
+    return meta
+
+
 def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     """
     `ezdxf`를 이용해 건축 표준 mm 단위의 `A-000` 기초 평면도 · 남측 입면도 DXF(R2010)를
@@ -8780,6 +8824,13 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         offset = -th_val * offset_mult if text_side == "left" else th_val * offset_mult
         _add_text_centered(label, x_dim + offset, (y0 + y1) * 0.5, th_val, "A-DIM", rotation=90.0)
 
+    def _clamp_box_text_h(text: str, box_w: float, base_h: float) -> float:
+        max_h = (max(box_w, 200.0) * 0.75) / max(len(text.strip()) * 1.15, 2.0)
+        return max(min(120.0, max_h), min(base_h, max_h))
+
+    def _fmt_m_short(val_m: float) -> str:
+        return f"{val_m:.0f}m" if abs(val_m - round(val_m)) < 0.05 else f"{val_m:.1f}m"
+
     # -----------------------------------------------------------------------
     # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
     # -----------------------------------------------------------------------
@@ -8887,17 +8938,27 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         # 상단 2단: 전체 폭 (= 재배동 폭)
         _add_h_dim(0.0, total_w, total_len, dim_y2, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
     else:
-        # 상단 2단: 재배동 + 관리동 (+ 옥외 야드)
-        _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
-        _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y2, f"관리동 {mgmt_w:,.0f} ({mgmt_w / scale:.1f}m)")
+        # 상단 2단: 재배동 + 관리동 (+ 옥외 야드) — 인접 치수 문구 겹침 방지
+        gh_dim_lbl = f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)"
+        _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, gh_dim_lbl, text_h=_clamp_box_text_h(gh_dim_lbl, gh_w, txt_sm))
+        mgmt_dim_lbl = f"관리동 {_fmt_m_short(mgmt_w / scale)}"
+        _add_h_dim(
+            mgmt_x0,
+            mgmt_x1,
+            total_len,
+            dim_y2,
+            mgmt_dim_lbl,
+            text_h=_clamp_box_text_h(mgmt_dim_lbl, mgmt_w, txt_sm * 0.86),
+        )
         if yard_box is not None and yard_extends_x:
+            yard_dim_lbl = f"야드 {_fmt_m_short(yard_w / scale)}"
             _add_h_dim(
                 yard_box[0],
                 yard_box[2],
                 total_len,
                 dim_y2,
-                f"옥외 야드 {yard_w:,.0f} ({yard_w / scale:.1f}m)",
-                text_h=txt_sm * 0.84,
+                yard_dim_lbl,
+                text_h=_clamp_box_text_h(yard_dim_lbl, yard_w, txt_sm * 0.84),
             )
         # 상단 3단: 전체 폭
         _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
@@ -8993,25 +9054,28 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     # 중앙 복도 (Corridor) — 재배동(gh_y0~gh_y1) 내부 기준
     msp.add_line((gh_x0, corr_y0), (gh_x1, corr_y0), dxfattribs={"layer": "A-WALL"})
     msp.add_line((gh_x0, corr_y1), (gh_x1, corr_y1), dxfattribs={"layer": "A-WALL"})
+    corr_lbl = f"중앙 복도 (Corridor · W={corridor_w_m:.1f}m)"
     _add_text_centered(
-        f"중앙 복도 (Corridor · W={corridor_w_m:.1f}m)",
+        corr_lbl,
         (gh_x0 + gh_x1) * 0.5,
         (corr_y0 + corr_y1) * 0.5,
-        txt_md * 0.92,
+        _clamp_box_text_h(corr_lbl, gh_w, txt_md * 0.92),
         "G-TEXT",
     )
+    top_zone_lbl = f"상부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)"
     _add_text_centered(
-        f"상부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
+        top_zone_lbl,
         (gh_x0 + gh_x1) * 0.5,
         (corr_y1 + gh_y1) * 0.5,
-        txt_md * 0.88,
+        _clamp_box_text_h(top_zone_lbl, gh_w, txt_md * 0.88),
         "G-TEXT",
     )
+    bot_zone_lbl = f"하부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)"
     _add_text_centered(
-        f"하부 재배구역 ({frame_spans}연동 × {span_m:.1f}m)",
+        bot_zone_lbl,
         (gh_x0 + gh_x1) * 0.5,
         (gh_y0 + corr_y0) * 0.5,
-        txt_md * 0.88,
+        _clamp_box_text_h(bot_zone_lbl, gh_w, txt_md * 0.88),
         "G-TEXT",
     )
 
@@ -9093,8 +9157,12 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         _add_rect(yx0, yy0, yx1, yy1, "M-TANK")
         _add_rect(yx0 + ypad * 0.5, yy0 + ypad * 0.5, yx1 - ypad * 0.5, yy1 - ypad * 0.5, "M-TANK")
 
-        yard_lbl_h = min(txt_sm * 0.78, max(240.0, min(yw_box, yh_box) * 0.06))
-        yard_hdr_str = f"옥외 유틸리티 야드 (W={yard_width_m:.0f}m)"
+        yard_hdr_str = f"옥외 유틸리티 야드 (W={_fmt_m_short(yard_width_m)})"
+        yard_lbl_h = _clamp_box_text_h(
+            yard_hdr_str,
+            yw_box,
+            min(txt_sm * 0.78, max(240.0, min(yw_box, yh_box) * 0.06)),
+        )
         _add_text_centered(
             yard_hdr_str,
             (yx0 + yx1) * 0.5,
@@ -9127,8 +9195,22 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     th = max(ty1 - ty0, 800.0)
     _add_rect(tx0, ty0, tx1, ty1, "M-TANK")
 
-    # 탱크 구역: split(냉수축냉조 + 온수축열조 + 원수) vs combined(냉·온수 겸용조 + 원수)
+    # 탱크 구역: 원 내부에는 짧은 기호(T1/T2/W1/W2)만 표기하고, 명칭·규격은 우측 표제란 범례로 분리
     per_raw_m3 = raw_m3 / float(max(raw_cnt, 1))
+    raw_draw_cnt = min(raw_cnt, 2)
+    if buffer_tank_config == "combined":
+        tank_legend_lines: list[str] = [
+            f"T1: 냉·온수 겸용조 Ø{combined_dia_m:.1f}m",
+        ]
+    else:
+        tank_legend_lines = [
+            f"T1: 냉수축냉조 Ø{cold_dia_m:.1f}m",
+            f"T2: 온수축열조 Ø{hot_dia_m:.1f}m",
+        ]
+    if raw_draw_cnt >= 2:
+        tank_legend_lines.append(f"W1/W2: 원수 #1/#2 {per_raw_m3:.0f}m³")
+    else:
+        tank_legend_lines.append(f"W1: 원수 #1 {per_raw_m3:.0f}m³")
 
     def _draw_tank(
         cx: float,
@@ -9136,8 +9218,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         cell_w: float,
         cell_h: float,
         real_dia_m: float,
-        title: str,
-        spec_line: str,
+        code: str,
     ) -> None:
         real_r = (real_dia_m * scale) * 0.5
         max_r = max(250.0, min(cell_w, cell_h) * 0.38)
@@ -9150,67 +9231,63 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_line((cx - cr, cy), (cx + cr, cy), dxfattribs={"layer": "M-TANK"})
         msp.add_line((cx, cy - cr), (cx, cy + cr), dxfattribs={"layer": "M-TANK"})
 
-        # 원/셀 내부에 넘치지 않도록 min(cell_w, cell_h) * 0.055 및 반지름 비례 클램프
-        lbl_h = min(
-            txt_sm * 0.65,
-            max(180.0, min(cell_w, cell_h) * 0.055),
-            max(180.0, r_draw * 0.24),
+        # 원 내부에는 짧은 기호(T1, T2, W1, W2)만 중앙 표기
+        lbl_h = _clamp_box_text_h(
+            code,
+            r_draw * 1.65,
+            min(txt_sm * 0.85, max(160.0, r_draw * 0.52)),
         )
-        _add_text_centered(title, cx, cy + lbl_h * 0.65, lbl_h, "G-TEXT")
-        _add_text_centered(spec_line, cx, cy - lbl_h * 0.70, lbl_h * 0.88, "G-TEXT")
+        _add_text_centered(code, cx, cy, lbl_h, "G-TEXT")
 
-    if buffer_tank_config == "combined":
-        if tw >= th:
-            # 2열 가로 배치: 좌측 겸용조 / 우측 원수 ×N
-            col_w = tw * 0.5
-            _draw_tank(
-                tx0 + col_w * 0.5,
-                ty0 + th * 0.5,
-                col_w,
-                th,
-                combined_dia_m,
-                "냉·온수 겸용조",
-                f"Ø{combined_dia_m:.1f}m",
-            )
-            sub_h = th / float(min(raw_cnt, 2))
-            for r_i in range(min(raw_cnt, 2)):
-                cy = ty0 + sub_h * (r_i + 0.5)
-                _draw_tank(tx0 + col_w * 1.5, cy, col_w, sub_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+    if (tw / max(th, 1.0)) < 0.6:
+        # 세로로 긴 좁은 옥외 야드(tw/th < 0.6): 탱크 겹침 방지를 위해 1열 세로 적층 배치
+        if buffer_tank_config == "combined":
+            v_tanks: list[tuple[str, float]] = [("T1", combined_dia_m)]
         else:
-            # 2행 세로 배치: 상단 겸용조 / 하단 원수 ×N
+            v_tanks = [("T1", cold_dia_m), ("T2", hot_dia_m)]
+        for r_i in range(raw_draw_cnt):
+            v_tanks.append((f"W{r_i + 1}", raw_dia_m))
+        slot_h = th / float(max(len(v_tanks), 1))
+        cx_center = tx0 + tw * 0.5
+        for idx_t, (t_code, t_dia_m) in enumerate(v_tanks):
+            cy_slot = ty1 - slot_h * (idx_t + 0.5)
+            _draw_tank(cx_center, cy_slot, tw, slot_h, t_dia_m, t_code)
+    elif buffer_tank_config == "combined":
+        if tw >= th:
+            # 2열 가로 배치: 좌측 겸용조(T1) / 우측 원수(W1~W2)
+            col_w = tw * 0.5
+            _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, combined_dia_m, "T1")
+            sub_h = th / float(raw_draw_cnt)
+            for r_i in range(raw_draw_cnt):
+                cy = ty1 - sub_h * (r_i + 0.5)
+                _draw_tank(tx0 + col_w * 1.5, cy, col_w, sub_h, raw_dia_m, f"W{r_i + 1}")
+        else:
+            # 2행 세로 배치: 상단 겸용조(T1) / 하단 원수(W1~W2)
             half_h = th * 0.5
-            _draw_tank(
-                tx0 + tw * 0.5,
-                ty0 + half_h * 1.5,
-                tw,
-                half_h,
-                combined_dia_m,
-                "냉·온수 겸용조",
-                f"Ø{combined_dia_m:.1f}m",
-            )
-            sub_w = tw / float(min(raw_cnt, 2))
-            for r_i in range(min(raw_cnt, 2)):
+            _draw_tank(tx0 + tw * 0.5, ty0 + half_h * 1.5, tw, half_h, combined_dia_m, "T1")
+            sub_w = tw / float(raw_draw_cnt)
+            for r_i in range(raw_draw_cnt):
                 cx = tx0 + sub_w * (r_i + 0.5)
-                _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+                _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"W{r_i + 1}")
     elif tw >= th:
-        # 3열 가로 배치 (분리형: 냉수 / 온수 / 원수)
+        # 3열 가로 배치 (분리형: T1 냉수 / T2 온수 / W1~W2 원수)
         col_w = tw / 3.0
-        _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
-        _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "온수축열조", f"Ø{hot_dia_m:.1f}m")
-        sub_h = th / float(min(raw_cnt, 2))
-        for r_i in range(min(raw_cnt, 2)):
-            cy = ty0 + sub_h * (r_i + 0.5)
-            _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+        _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "T1")
+        _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "T2")
+        sub_h = th / float(raw_draw_cnt)
+        for r_i in range(raw_draw_cnt):
+            cy = ty1 - sub_h * (r_i + 0.5)
+            _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"W{r_i + 1}")
     else:
-        # 2행 배치 (분리형: 상단 냉수/온수, 하단 원수 ×2)
+        # 2행 배치 (분리형: 상단 T1/T2, 하단 W1~W2)
         half_h = th * 0.5
         half_w = tw * 0.5
-        _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
-        _draw_tank(tx0 + half_w * 1.5, ty0 + half_h * 1.5, half_w, half_h, hot_dia_m, "온수축열조", f"Ø{hot_dia_m:.1f}m")
-        sub_w = tw / float(min(raw_cnt, 2))
-        for r_i in range(min(raw_cnt, 2)):
+        _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "T1")
+        _draw_tank(tx0 + half_w * 1.5, ty0 + half_h * 1.5, half_w, half_h, hot_dia_m, "T2")
+        sub_w = tw / float(raw_draw_cnt)
+        for r_i in range(raw_draw_cnt):
             cx = tx0 + sub_w * (r_i + 0.5)
-            _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+            _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"W{r_i + 1}")
 
     # 관리동 참고 실 구획 (사무실 / 제어실 / 저온저장고 / 선별·포장 / 화장실)
     rx0, ry0, rx1, ry1 = room_box
@@ -9219,10 +9296,9 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     _add_rect(rx0, ry0, rx1, ry1, "M-TANK")
 
     def _fit_room_text_h(label: str, cell_w: float, cell_h: float) -> float:
-        char_units = max(len(label.strip()), 2) * 1.25
-        by_w = (cell_w * 0.74) / char_units
+        by_w = (max(cell_w, 200.0) * 0.75) / max(len(label.strip()) * 1.15, 2.0)
         by_h = cell_h * 0.20
-        return max(180.0, min(txt_sm * 0.68, by_w, by_h))
+        return max(min(140.0, by_w), min(txt_sm * 0.68, by_w, by_h))
 
     # 상단 3실(사무실, 제어실, 화장실) + 하단 2실(저온저장고, 선별/포장)
     mid_ry = ry0 + rh * 0.52
@@ -9243,9 +9319,10 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     bot_cy = ry0 + bot_rh * 0.56
     _add_text_centered("저온저장고", (rx0 + bot_x1) * 0.5, bot_cy, _fit_room_text_h("저온저장고", bot_x1 - rx0, bot_rh), "G-TEXT")
     _add_text_centered("선별/포장", (bot_x1 + rx1) * 0.5, bot_cy, _fit_room_text_h("선별/포장", rx1 - bot_x1, bot_rh), "G-TEXT")
-    foot_h = _fit_room_text_h("관리동 참고 구획 (실 배치 예시)", rw, rh * 0.35)
+    foot_lbl = "관리동 참고 구획 (실 배치 예시)"
+    foot_h = _fit_room_text_h(foot_lbl, rw, rh * 0.35)
     _add_text_centered(
-        "관리동 참고 구획 (실 배치 예시)",
+        foot_lbl,
         (rx0 + rx1) * 0.5,
         ry0 + foot_h * 1.15,
         min(foot_h, txt_sm * 0.52),
@@ -9457,34 +9534,54 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     else:
         tank_loc_tb = "관리동 내부"
 
-    tb_rows = [
-        ("PROJECT", project_name),
-        ("DRAWING TITLE", "1층 평면도 · 남측 입면도"),
-        ("DRAWING NO.", "A-000"),
-        ("DATE", kst_date),
-        ("UNIT / SCALE", "mm / CAD 1:1 (NTS)"),
-        ("GREENHOUSE", f"{span_m:.1f}m × {frame_spans}연동 · L={length_m:.1f}m"),
-        ("HEIGHT", f"측고 {eave_h_m:.2f}m / 총고 {eave_h_m + roof_h_m:.2f}m"),
-        ("MANAGEMENT", f"폭 {mgmt_width_m:.1f}m · {side_kr}"),
-        ("TANK / YARD", f"{tank_cfg_tb} · {tank_loc_tb}"),
-        ("NORTH WALL", north_kr),
-        ("LAYERS", "A-GRID / A-DIM / A-WALL / S-BRAC / M-TANK / G-TEXT"),
+    tb_rows: list[tuple[str, str | list[str], float]] = [
+        ("PROJECT", project_name, 1.0),
+        ("DRAWING TITLE", "1층 평면도 · 남측 입면도", 1.0),
+        ("DRAWING NO.", "A-000", 1.0),
+        ("DATE", kst_date, 1.0),
+        ("UNIT / SCALE", "mm / CAD 1:1 (NTS)", 1.0),
+        ("GREENHOUSE", f"{span_m:.1f}m × {frame_spans}연동 · L={length_m:.1f}m", 1.0),
+        ("HEIGHT", f"측고 {eave_h_m:.2f}m / 총고 {eave_h_m + roof_h_m:.2f}m", 1.0),
+        ("MANAGEMENT", f"폭 {mgmt_width_m:.1f}m · {side_kr}", 1.0),
+        ("TANK / YARD", f"{tank_cfg_tb} · {tank_loc_tb}", 1.0),
+        ("TANK LEGEND", tank_legend_lines, 1.75 if len(tank_legend_lines) >= 3 else 1.40),
+        ("NORTH WALL", north_kr, 1.0),
+        ("LAYERS", ["A-GRID / A-DIM / A-WALL", "S-BRAC / M-TANK / G-TEXT"], 1.35),
     ]
     rem_h = max(north_y_div - tb_bot, 4000.0)
-    row_h = rem_h / float(len(tb_rows))
-    tb_txt_k = min(txt_sm * 0.72, row_h * 0.24)
-    tb_txt_v = min(txt_md * 0.78, row_h * 0.32)
+    total_w_units = sum(w for _, _, w in tb_rows)
+    unit_h = rem_h / max(total_w_units, 1.0)
+    tb_txt_k = min(txt_sm * 0.70, unit_h * 0.24)
+    tb_txt_v = min(txt_md * 0.76, unit_h * 0.31)
+    tb_inner_w = max(tb_w - txt_sm * 1.2, 800.0)
 
-    for r_idx, (k_lbl, v_lbl) in enumerate(tb_rows):
-        ry_top = north_y_div - r_idx * row_h
+    cur_top = north_y_div
+    for r_idx, (k_lbl, v_val, w_unit) in enumerate(tb_rows):
+        row_h = rem_h * (w_unit / max(total_w_units, 1.0))
+        ry_top = cur_top
         ry_bot = ry_top - row_h
+        cur_top = ry_bot
         if r_idx > 0:
             msp.add_line((tb_x0, ry_top), (tb_x1, ry_top), dxfattribs={"layer": "G-TEXT"})
-        _add_text_left(k_lbl, tb_x0 + txt_sm * 0.6, ry_top - row_h * 0.32, tb_txt_k, "G-TEXT")
-        val_h = tb_txt_v * 1.25 if k_lbl == "DRAWING NO." else tb_txt_v
-        if len(v_lbl) > 26:
-            val_h = min(val_h, tb_w / max(len(v_lbl) * 0.85, 1.0))
-        _add_text_left(v_lbl, tb_x0 + txt_sm * 0.6, ry_bot + row_h * 0.24, val_h, "G-TEXT")
+        key_drop = min(row_h * 0.30, unit_h * 0.30)
+        _add_text_left(k_lbl, tb_x0 + txt_sm * 0.6, ry_top - key_drop, tb_txt_k, "G-TEXT")
+        if isinstance(v_val, list):
+            lines_list = [str(x) for x in v_val if str(x).strip()]
+            n_lines = max(len(lines_list), 1)
+            band_top = ry_top - key_drop - tb_txt_k * 0.45
+            band_bot = ry_bot + max(row_h * 0.10, tb_txt_k * 0.35)
+            band_h = max(band_top - band_bot, tb_txt_k * 1.2)
+            step_h = band_h / float(n_lines)
+            base_lh = min(tb_txt_v * 0.84, step_h * 0.64)
+            for li, line_txt in enumerate(lines_list):
+                lh = min(base_lh, (tb_inner_w * 0.90) / max(len(line_txt) * 0.92, 2.0))
+                ly = band_top - step_h * (li + 0.78)
+                _add_text_left(line_txt, tb_x0 + txt_sm * 0.6, ly, lh, "G-TEXT")
+        else:
+            v_str = str(v_val)
+            val_h = tb_txt_v * 1.25 if k_lbl == "DRAWING NO." else tb_txt_v
+            val_h = min(val_h, (tb_inner_w * 0.90) / max(len(v_str) * 0.90, 2.0))
+            _add_text_left(v_str, tb_x0 + txt_sm * 0.6, ry_bot + row_h * 0.24, val_h, "G-TEXT")
 
     # DXF 텍스트 스트림 -> UTF-8 bytes
     stream = io.StringIO()
@@ -9694,6 +9791,7 @@ def _korean_to_ascii_preview_text(text: str) -> str:
         ("옥외 유틸리티 야드", "OUTDOOR UTILITY YARD"),
         ("옥외 탱크 야드", "OUTDOOR TANK YARD"),
         ("옥외 야드", "OUTDOOR YARD"),
+        ("야드 ", "YARD "),
         ("관리동 내부", "INDOOR MGMT"),
         ("겸용(단일)", "COMBINED"),
         ("분리(냉·온수)", "SPLIT"),
@@ -11511,6 +11609,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             width="stretch",
         )
 
+    base_plan_meta: dict[str, Any] | None = None
     plan_meta: dict[str, Any] | None = None
     a000_dxf_bytes: bytes | None = None
     a000_dxf_err: str | None = None
@@ -11518,10 +11617,31 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     a000_preview_err: str | None = None
     if EZDXF_AVAILABLE:
         try:
-            plan_meta = extract_plan_drawing_meta(
+            base_plan_meta = extract_plan_drawing_meta(
                 data=data,
                 params=params,
                 pynite_3d_meta=pynite_3d_meta,
+            )
+            a000_src_sig = (
+                source_label,
+                project_prefix,
+                str(base_plan_meta.get("tank_location", "indoor")),
+                str(base_plan_meta.get("tank_yard_side", "adjacent")),
+            )
+            default_yard_side = _normalize_tank_yard_side(base_plan_meta.get("tank_yard_side", "adjacent"))
+            if st.session_state.get("_a000_override_src_sig") != a000_src_sig:
+                st.session_state["_a000_override_src_sig"] = a000_src_sig
+                st.session_state["a000_override_tank_location"] = "auto"
+                st.session_state["a000_override_tank_yard_side"] = default_yard_side
+            if st.session_state.get("a000_override_tank_location") not in ("auto", "outdoor", "indoor"):
+                st.session_state["a000_override_tank_location"] = "auto"
+            if st.session_state.get("a000_override_tank_yard_side") not in ("adjacent", "north"):
+                st.session_state["a000_override_tank_yard_side"] = default_yard_side
+
+            plan_meta = apply_a000_tank_overrides(
+                base_plan_meta=base_plan_meta,
+                tank_location_override=str(st.session_state.get("a000_override_tank_location", "auto")),
+                tank_yard_side_override=str(st.session_state.get("a000_override_tank_yard_side", default_yard_side)),
             )
             a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
         except Exception:
@@ -11659,6 +11779,36 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         a000_dxf_file_name = (
             f"{project_prefix}_A-000_plan.dxf" if project_prefix else "A-000_plan.dxf"
         )
+
+        if base_plan_meta is not None:
+            base_loc_val = str(base_plan_meta.get("tank_location", "indoor"))
+            base_loc_kr = "옥외 유틸리티 야드" if base_loc_val == "outdoor" else "관리동 내부"
+            eff_loc_now = str(plan_meta.get("tank_location", base_loc_val)) if plan_meta is not None else base_loc_val
+            ov_col1, ov_col2 = st.columns(2)
+            with ov_col1:
+                st.selectbox(
+                    "탱크 배치 위치 (tank_location)",
+                    options=["auto", "outdoor", "indoor"],
+                    format_func=lambda v: {
+                        "auto": f"자동/JSON 연동 ({base_loc_kr})",
+                        "outdoor": "옥외 유틸리티 야드",
+                        "indoor": "관리동 내부",
+                    }.get(v, v),
+                    key="a000_override_tank_location",
+                    help="기본값은 업로드된 JSON 설정을 따릅니다. 변경 시 DXF 도면, PNG 미리보기, HTML 리포트 4번 섹션에 즉시 반영됩니다.",
+                )
+            with ov_col2:
+                st.selectbox(
+                    "옥외 야드 배치 방향 (tank_yard_side)",
+                    options=["adjacent", "north"],
+                    format_func=lambda v: {
+                        "adjacent": "관리동 인접",
+                        "north": "북측 배면",
+                    }.get(v, v),
+                    key="a000_override_tank_yard_side",
+                    disabled=(eff_loc_now == "indoor"),
+                    help="옥외 유틸리티 야드 선택 시 활성화됩니다. 관리동 인접 또는 북측 배면 중 선택할 수 있습니다.",
+                )
 
         if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
             st.error("A-000 DXF 생성 중 오류가 발생했습니다.")
