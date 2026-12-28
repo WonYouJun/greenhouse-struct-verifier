@@ -4790,6 +4790,11 @@ def build_3d_html_report_bytes(
         a000_mgmt_side_code = _normalize_mgmt_side(meta_a000.get("mgmt_side", "east"))
         a000_mgmt_side_kr = MGMT_SIDE_LABELS_KR.get(a000_mgmt_side_code, "동측(East)")
         a000_corridor_w_m = float(meta_a000.get("corridor_w_m", 0.0))
+        a000_tank_cfg = _normalize_buffer_tank_config(meta_a000.get("buffer_tank_config", "split"))
+        a000_crop_area = float(meta_a000.get("crop_area_m2", a000_gh_w_m * a000_len_m))
+        a000_tank_loc = _normalize_tank_location(meta_a000.get("tank_location", "auto"), a000_crop_area)
+        a000_yard_side = _normalize_tank_yard_side(meta_a000.get("tank_yard_side", "adjacent"))
+        a000_yard_w_m = float(meta_a000.get("yard_width_m", 20.0 if a000_tank_loc == "outdoor" else 0.0))
 
         a000_scale_str = (
             f"{a000_span_m:.1f}m × {a000_frame_spans}연동 = {a000_gh_w_m:.1f}m "
@@ -4801,6 +4806,12 @@ def build_3d_html_report_bytes(
             else f"{a000_mgmt_side_kr} ({a000_mgmt_side_code})"
         )
         corridor_part = f" · 중앙 복도 {a000_corridor_w_m:.1f}m" if a000_corridor_w_m > 0.0 else ""
+        tank_cfg_kr = "겸용(단일)" if a000_tank_cfg == "combined" else "분리(냉·온수)"
+        if a000_tank_loc == "outdoor" and a000_yard_w_m > 0.0:
+            yard_dir_kr = "북측 배면" if a000_yard_side == "north" else "관리동 인접"
+            tank_summary_str = f"축열조 {tank_cfg_kr} · 옥외 야드({yard_dir_kr} {a000_yard_w_m:.0f}m)"
+        else:
+            tank_summary_str = f"축열조 {tank_cfg_kr} · 관리동 내부"
 
         a000_section_html = (
             '<section class="card avoid-break page-break-before-print a000-drawing-section">'
@@ -4813,6 +4824,7 @@ def build_3d_html_report_bytes(
             "도면번호: <strong>A-000</strong> · "
             f"재배동 규모: <strong>{html.escape(a000_scale_str)}</strong> · "
             f"관리동 위치: <strong>{html.escape(mgmt_detail_str)}</strong>{html.escape(corridor_part)} · "
+            f"설비 탱크: <strong>{html.escape(tank_summary_str)}</strong> · "
             "단위: <strong>UNIT: mm</strong>"
             "</p>"
             '<figure class="a000-drawing-figure">'
@@ -4822,7 +4834,8 @@ def build_3d_html_report_bytes(
             "</div>"
             '<figcaption class="a000-caption">'
             f"<strong>[A-000] {html.escape(a000_proj)}</strong> | "
-            f"재배동 {html.escape(a000_scale_str)} · 관리동 {html.escape(mgmt_detail_str)} · UNIT: mm<br/>"
+            f"재배동 {html.escape(a000_scale_str)} · 관리동 {html.escape(mgmt_detail_str)} · "
+            f"{html.escape(tank_summary_str)} · UNIT: mm<br/>"
             "※ 본 A-000 도면은 Pre-FEED 및 3D 구조해석 입력 치수를 바탕으로 자동 생성된 "
             "<strong>기본 배치 검토 참고용 도면</strong>입니다. "
             "건축 인허가·실시설계 및 시공 단계에서는 건축사사무소의 최종 검토 및 상세 도면(관리동 내부 구획·기초 상세 등)을 기준으로 확정하시기 바랍니다."
@@ -7557,6 +7570,33 @@ def _normalize_mgmt_side(raw_val: Any) -> str:
     return "east"
 
 
+def _normalize_buffer_tank_config(raw_val: Any) -> str:
+    """축열/축냉 버퍼탱크 구성을 `split`(기본) 또는 `combined`로 정규화합니다."""
+    s = str(raw_val or "").strip().lower()
+    if s in ("combined", "single", "merged", "겸용", "단일"):
+        return "combined"
+    return "split"
+
+
+def _normalize_tank_location(raw_val: Any, crop_area_m2: float) -> str:
+    """설비 탱크 배치 위치를 `outdoor` 또는 `indoor`로 정규화합니다 (`auto`: 20,000 m² 미만 옥외)."""
+    s = str(raw_val or "").strip().lower()
+    if s in ("indoor", "inside", "mgmt", "내부", "관리동"):
+        return "indoor"
+    if s in ("outdoor", "outside", "yard", "옥외", "외부"):
+        return "outdoor"
+    # auto: 2.0 ha (20,000 m²) 미만은 옥외 유틸리티 야드 기본값
+    return "outdoor" if float(crop_area_m2) < 20000.0 else "indoor"
+
+
+def _normalize_tank_yard_side(raw_val: Any) -> str:
+    """옥외 유틸리티 야드 배치 방향을 `adjacent`(기본) 또는 `north`로 정규화합니다."""
+    s = str(raw_val or "").strip().lower()
+    if s in ("north", "rear", "북측", "배면"):
+        return "north"
+    return "adjacent"
+
+
 def is_prefeed_json(data: Any) -> bool:
     """
     업로드된 JSON이 `anastruct_pynite_v1` 구조해석 스키마(`nodes`, `elements`, `supports`)가
@@ -7993,20 +8033,36 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
         default=bay_m,
         min_val=1.5,
     )
+    crop_area_m2 = _a000_to_float(
+        _a000_lookup([raw, inputs, m6, m1], ("crop_area_m2", "arch_area_total_m2")),
+        default=span_m * site_span_count * l_site_m,
+        min_val=100.0,
+    )
+    buffer_tank_config = _normalize_buffer_tank_config(
+        _a000_lookup([raw, inputs, m5], ("buffer_tank_config", "tank_config"))
+    )
+    tank_location = _normalize_tank_location(
+        _a000_lookup([raw, inputs, m5], ("tank_location",)),
+        crop_area_m2=crop_area_m2,
+    )
+    tank_yard_side = _normalize_tank_yard_side(
+        _a000_lookup([raw, inputs, m5], ("tank_yard_side",))
+    )
     hot_dia_m = _a000_to_float(
         _a000_lookup([m5, raw], ("heat_buffer_diam_m", "hot_buffer_dia_m")),
-        default=13.2,
+        default=7.7,
         min_val=1.0,
     )
     cold_dia_m = _a000_to_float(
         _a000_lookup([m5, raw], ("cold_buffer_diam_m", "cold_buffer_dia_m")),
-        default=32.5,
+        default=10.6,
         min_val=1.0,
     )
+    combined_dia_m = max(hot_dia_m, cold_dia_m)
     raw_tank_m3 = _a000_to_float(
         _a000_lookup([m2, m7, raw], ("mep_raw_tank_total_m3", "raw_tank_total_m3", "raw_tank_m3")),
-        default=739.5,
-        min_val=10.0,
+        default=92.0,
+        min_val=1.0,
     )
     raw_tank_count = _a000_to_int(
         _a000_lookup([m2, raw], ("mep_raw_tank_count", "raw_tank_count")),
@@ -8015,7 +8071,8 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
     )
 
     site_name = str(
-        _a000_lookup([proj_meta, inputs, raw], ("site_name", "project_name")) or "Pre-FEED 온실 프로젝트"
+        _a000_lookup([proj_meta, inputs, raw], ("site_name", "geo_site_name", "project_name"))
+        or "Pre-FEED 온실 프로젝트"
     ).strip()
 
     existing_results = raw.get("results_by_combo")
@@ -8066,10 +8123,14 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
 
     converted: dict[str, Any] = {
         "python_solver_schema": "anastruct_pynite_v1",
-        "engine_version": str(proj_meta.get("engine_version") or "prefeed-v91"),
+        "engine_version": str(proj_meta.get("engine_version") or "prefeed-v93"),
         "project_name": site_name,
         "project_meta": proj_meta,
         "envelope": env,
+        "crop_area_m2": round(crop_area_m2, 2),
+        "buffer_tank_config": buffer_tank_config,
+        "tank_location": tank_location,
+        "tank_yard_side": tank_yard_side,
         "management": {
             "side": mgmt_side,
             "width_m": round(mgmt_width_m, 3),
@@ -8077,6 +8138,7 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
         "tanks": {
             "hot_buffer_dia_m": round(hot_dia_m, 2),
             "cold_buffer_dia_m": round(cold_dia_m, 2),
+            "combined_buffer_dia_m": round(combined_dia_m, 2),
             "raw_tank_m3": round(raw_tank_m3, 1),
             "raw_tank_count": int(raw_tank_count),
         },
@@ -8141,6 +8203,9 @@ def convert_prefeed_json_to_struct_json(prefeed_data: dict[str, Any]) -> dict[st
             "mgmt_side": mgmt_side,
             "mgmt_width_m": round(mgmt_width_m, 2),
             "corridor_w_m": round(corridor_w_m, 2),
+            "buffer_tank_config": buffer_tank_config,
+            "tank_location": tank_location,
+            "tank_yard_side": tank_yard_side,
             "combos_1d_count": len(results_by_combo),
             "governing_uls_1d": governing_uls_id,
         },
@@ -8154,10 +8219,11 @@ def extract_plan_drawing_meta(
     pynite_3d_meta: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """
-    업로드된 JSON(`data`, Pre-FEED V91 또는 struct_analysis)과 현재 3D 해석 `params` / `pynite_3d_meta`에서
+    업로드된 JSON(`data`, Pre-FEED v91/v93 또는 struct_analysis)과 현재 3D 해석 `params` / `pynite_3d_meta`에서
     A-000 기초 평면도 · 남측 입면도 생성에 필요한 제원을 안전하게 추출합니다.
-    Pre-FEED 원본 부지 치수(`W_site`, `L_site`, `arch_span_count`, `module_2_water`, `module_5_energy_buffer`,
-    `envelope.north_wall` 등)가 있으면 전체 부지 치수로 우선 반영하며, 누락 키는 기본값으로 Fallback 합니다.
+    Pre-FEED 원본 부지 치수(`arch_span_count`, `W_site`, `L_site`, `crop_area_m2`, `module_2_water`,
+    `module_5_energy_buffer`, `buffer_tank_config`, `tank_location`, `tank_yard_side`, `envelope.north_wall` 등)가
+    있으면 전체 부지 치수로 최우선 반영하며, 누락 키는 기본값으로 Fallback 합니다.
     """
     raw = data if isinstance(data, dict) else {}
     p = params if isinstance(params, dict) else {}
@@ -8206,13 +8272,13 @@ def extract_plan_drawing_meta(
     )
 
     # 전체 부지 연동 수 (Pre-FEED module_1_structure.arch_span_count / W_site 우선, 없으면 3D 모델 frame_spans)
-    explicit_site_spans = _a000_lookup(
+    site_spans_raw = _a000_lookup(
         [m1, geom, inputs, raw],
         ("arch_span_count", "site_spans", "total_spans"),
     )
     w_site_raw = _a000_lookup([inputs, m6, geom, site, raw], ("W_site", "w_site"))
-    if explicit_site_spans is not None:
-        frame_spans = _a000_to_int(explicit_site_spans, default=2, min_val=1)
+    if site_spans_raw is not None:
+        frame_spans = _a000_to_int(site_spans_raw, default=2, min_val=1)
     elif w_site_raw is not None:
         w_site_val = _a000_to_float(w_site_raw, default=span_m * 2.0, min_val=span_m)
         frame_spans = max(1, int(round(w_site_val / max(span_m, 1e-6))))
@@ -8220,14 +8286,19 @@ def extract_plan_drawing_meta(
         frame_spans = _a000_to_int(
             p.get("frame_spans")
             if p.get("frame_spans") is not None
-            else _a000_lookup([geom, raw], ("frame_spans", "spans", "n_spans", "num_spans")),
+            else (
+                meta3d.get("frame_spans")
+                if meta3d.get("frame_spans") is not None
+                else _a000_lookup([geom, raw], ("frame_spans", "spans", "n_spans", "num_spans"))
+            ),
             default=2,
             min_val=1,
         )
 
+    site_sections_raw = _a000_lookup([m1, geom], ("arch_section_count", "site_sections"))
     n_bays_z = _a000_to_int(
-        _a000_lookup([m1, geom], ("arch_section_count", "site_sections"))
-        if _a000_lookup([m1, geom], ("arch_section_count", "site_sections")) is not None
+        site_sections_raw
+        if site_sections_raw is not None
         else (
             meta3d.get("n_bays_z")
             if meta3d.get("n_bays_z") is not None
@@ -8252,8 +8323,14 @@ def extract_plan_drawing_meta(
         [inputs, m6, geom, layout, site, raw],
         ("L_site", "l_site", "length_m", "total_length_m", "greenhouse_length_m", "house_length_m"),
     )
-    default_len_m = max(section_bay_m * max(n_bays_z, 3), corridor_w_m * 3.0)
-    length_m = _a000_to_float(explicit_len_raw, default=default_len_m, min_val=max(corridor_w_m + 2.0, 6.0))
+    default_len_m = max(section_bay_m * max(n_bays_z, 3), 13.5)
+    length_m = _a000_to_float(explicit_len_raw, default=default_len_m, min_val=6.0)
+
+    crop_area_m2 = _a000_to_float(
+        _a000_lookup([raw, inputs, m6, m1], ("crop_area_m2", "arch_area_total_m2")),
+        default=span_m * frame_spans * length_m,
+        min_val=100.0,
+    )
 
     # 관리동 방향 (4방위: east / west / north / south · 기본 east)
     mgmt_side_raw = _a000_lookup(
@@ -8298,6 +8375,28 @@ def extract_plan_drawing_meta(
             north_is_urethane = True
             break
 
+    # 탱크 구성 · 위치 · 야드 방향 정규화
+    raw_tanks_dict = raw.get("tanks") if isinstance(raw.get("tanks"), dict) else {}
+    buffer_tank_config = _normalize_buffer_tank_config(
+        _a000_lookup([raw, inputs, m5, raw_tanks_dict], ("buffer_tank_config", "tank_config"))
+    )
+    tank_location = _normalize_tank_location(
+        _a000_lookup([raw, inputs, m5, raw_tanks_dict], ("tank_location",)),
+        crop_area_m2=crop_area_m2,
+    )
+    tank_yard_side = _normalize_tank_yard_side(
+        _a000_lookup([raw, inputs, m5, raw_tanks_dict], ("tank_yard_side",))
+    )
+    yard_width_m = (
+        _a000_to_float(
+            _a000_lookup([raw, inputs, m5, layout], ("yard_width_m", "tank_yard_width_m")),
+            default=20.0,
+            min_val=6.0,
+        )
+        if tank_location == "outdoor"
+        else 0.0
+    )
+
     # 설비 탱크 제원 (Pre-FEED module_5_energy_buffer / module_2_water / module_7_water_balance 우선)
     tank_containers: list[Any] = [m5, m2, m7]
     for key in ("tanks", "utilities", "equipment", "hvac", "water", "thermal", "summary", "module_summary"):
@@ -8316,7 +8415,7 @@ def extract_plan_drawing_meta(
             tank_containers,
             ("heat_buffer_diam_m", "hot_buffer_dia_m", "hot_tank_dia_m", "thermal_buffer_dia_m", "hot_water_dia_m"),
         ),
-        default=13.2,
+        default=7.7,
         min_val=1.0,
     )
     cold_buffer_dia_m = _a000_to_float(
@@ -8324,16 +8423,18 @@ def extract_plan_drawing_meta(
             tank_containers,
             ("cold_buffer_diam_m", "cold_buffer_dia_m", "cold_tank_dia_m", "chilled_buffer_dia_m", "cold_water_dia_m"),
         ),
-        default=32.5,
+        default=10.6,
         min_val=1.0,
     )
+    combined_buffer_dia_m = max(hot_buffer_dia_m, cold_buffer_dia_m)
+
     raw_tank_m3 = _a000_to_float(
         _a000_lookup(
             tank_containers,
             ("mep_raw_tank_total_m3", "raw_tank_total_m3", "raw_tank_m3", "raw_water_tank_m3", "raw_tank_volume_m3"),
         ),
-        default=739.5,
-        min_val=10.0,
+        default=92.0,
+        min_val=1.0,
     )
     raw_tank_count = _a000_to_int(
         _a000_lookup(
@@ -8351,7 +8452,7 @@ def extract_plan_drawing_meta(
         min_val=1.0,
     )
 
-    site_title_raw = _a000_lookup([proj_meta, inputs, raw], ("site_name", "project_name"))
+    site_title_raw = _a000_lookup([proj_meta, inputs, raw], ("site_name", "geo_site_name", "project_name"))
     if site_title_raw is not None and str(site_title_raw).strip():
         project_name = str(site_title_raw).strip()
     else:
@@ -8365,15 +8466,21 @@ def extract_plan_drawing_meta(
         "section_bay_m": round(section_bay_m, 3),
         "n_bays_z": int(n_bays_z),
         "length_m": round(length_m, 3),
+        "crop_area_m2": round(crop_area_m2, 2),
         "eave_h_m": round(eave_h_m, 3),
         "roof_h_m": round(roof_h_m, 3),
         "corridor_w_m": round(corridor_w_m, 3),
         "mgmt_side": mgmt_side,
         "mgmt_width_m": round(mgmt_width_m, 3),
         "north_is_urethane": bool(north_is_urethane),
+        "buffer_tank_config": buffer_tank_config,
+        "tank_location": tank_location,
+        "tank_yard_side": tank_yard_side,
+        "yard_width_m": round(yard_width_m, 3),
         "tanks": {
             "hot_buffer_dia_m": round(hot_buffer_dia_m, 2),
             "cold_buffer_dia_m": round(cold_buffer_dia_m, 2),
+            "combined_buffer_dia_m": round(combined_buffer_dia_m, 2),
             "raw_tank_m3": round(raw_tank_m3, 1),
             "raw_tank_count": int(raw_tank_count),
             "raw_tank_dia_m": round(raw_tank_dia_m, 2),
@@ -8416,44 +8523,108 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     project_name = str(plan_meta.get("project_name") or "그린하우스 A-000")
     tanks = plan_meta.get("tanks") if isinstance(plan_meta.get("tanks"), dict) else {}
 
-    hot_dia_m = float(tanks.get("hot_buffer_dia_m", 13.2))
-    cold_dia_m = float(tanks.get("cold_buffer_dia_m", 32.5))
-    raw_m3 = float(tanks.get("raw_tank_m3", 739.5))
+    hot_dia_m = float(tanks.get("hot_buffer_dia_m", 7.7))
+    cold_dia_m = float(tanks.get("cold_buffer_dia_m", 10.6))
+    combined_dia_m = float(tanks.get("combined_buffer_dia_m", max(hot_dia_m, cold_dia_m)))
+    raw_m3 = float(tanks.get("raw_tank_m3", 92.0))
     raw_cnt = max(1, int(tanks.get("raw_tank_count", 2)))
-    raw_dia_m = float(tanks.get("raw_tank_dia_m", math.sqrt(4.0 * raw_m3 / (math.pi * 5.0))))
+    raw_dia_m = float(tanks.get("raw_tank_dia_m", math.sqrt(4.0 * (raw_m3 / float(raw_cnt)) / (math.pi * 5.0))))
 
-    # mm 환산 좌표 (east/west 좌우 배치 vs north/south 상하 배치 분기)
+    crop_area_m2 = float(plan_meta.get("crop_area_m2", span_m * frame_spans * length_m))
+    buffer_tank_config = _normalize_buffer_tank_config(plan_meta.get("buffer_tank_config", "split"))
+    tank_location = _normalize_tank_location(plan_meta.get("tank_location", "auto"), crop_area_m2=crop_area_m2)
+    tank_yard_side = _normalize_tank_yard_side(plan_meta.get("tank_yard_side", "adjacent"))
+    yard_width_m = float(
+        plan_meta.get("yard_width_m", 20.0 if tank_location == "outdoor" else 0.0)
+    )
+    has_outdoor_yard = tank_location == "outdoor" and yard_width_m > 0.0
+
+    # mm 환산 좌표 (east/west 좌우 배치 vs north/south 상하 배치 + 옥외 유틸리티 야드 분기)
     span_mm = span_m * scale
     gh_w = span_mm * frame_spans
     gh_len = max(length_m * scale, corridor_w_m * scale * 2.2)
     mgmt_w = mgmt_width_m * scale
     mgmt_d = mgmt_w  # north/south 배치 시 관리동 깊이(폭)로 사용
+    yard_w = yard_width_m * scale if has_outdoor_yard else 0.0
     eave_h = eave_h_m * scale
     roof_h = roof_h_m * scale
     total_h = eave_h + roof_h
 
+    yard_box: tuple[float, float, float, float] | None = None
+    yard_extends_x = False
+    yard_extends_y = False
+
     if is_vertical_layout:
         total_w = gh_w
-        total_len = gh_len + mgmt_d
         gh_x0, gh_x1 = 0.0, gh_w
         mgmt_x0, mgmt_x1 = 0.0, gh_w
-        if mgmt_side == "north":
-            gh_y0, gh_y1 = 0.0, gh_len
-            mgmt_y0, mgmt_y1 = gh_len, total_len
-        else:  # south
-            mgmt_y0, mgmt_y1 = 0.0, mgmt_d
-            gh_y0, gh_y1 = mgmt_d, total_len
+        if has_outdoor_yard:
+            yard_extends_y = True
+            total_len = gh_len + mgmt_d + yard_w
+            if mgmt_side == "north":
+                # 남→북: 재배동 / 관리동 / 옥외 야드 (adjacent 및 north 동일)
+                gh_y0, gh_y1 = 0.0, gh_len
+                mgmt_y0, mgmt_y1 = gh_len, gh_len + mgmt_d
+                yard_box = (0.0, gh_len + mgmt_d, gh_w, total_len)
+            elif tank_yard_side == "north":
+                # 남→북: 관리동 / 재배동 / 북측 배면 옥외 야드
+                mgmt_y0, mgmt_y1 = 0.0, mgmt_d
+                gh_y0, gh_y1 = mgmt_d, mgmt_d + gh_len
+                yard_box = (0.0, mgmt_d + gh_len, gh_w, total_len)
+            else:
+                # 남→북: 관리동 인접 옥외 야드(남측 전면) / 관리동 / 재배동
+                yard_box = (0.0, 0.0, gh_w, yard_w)
+                mgmt_y0, mgmt_y1 = yard_w, yard_w + mgmt_d
+                gh_y0, gh_y1 = yard_w + mgmt_d, total_len
+        else:
+            total_len = gh_len + mgmt_d
+            if mgmt_side == "north":
+                gh_y0, gh_y1 = 0.0, gh_len
+                mgmt_y0, mgmt_y1 = gh_len, total_len
+            else:  # south
+                mgmt_y0, mgmt_y1 = 0.0, mgmt_d
+                gh_y0, gh_y1 = mgmt_d, total_len
     else:
-        total_w = gh_w + mgmt_w
-        total_len = gh_len
-        gh_y0, gh_y1 = 0.0, gh_len
-        mgmt_y0, mgmt_y1 = 0.0, gh_len
-        if mgmt_side == "east":
-            gh_x0, gh_x1 = 0.0, gh_w
-            mgmt_x0, mgmt_x1 = gh_w, total_w
-        else:  # west
-            mgmt_x0, mgmt_x1 = 0.0, mgmt_w
-            gh_x0, gh_x1 = mgmt_w, total_w
+        if has_outdoor_yard and tank_yard_side == "north":
+            # 좌우 재배동+관리동 상단(북측 배면)에 옥외 야드 배치
+            yard_extends_y = True
+            total_w = gh_w + mgmt_w
+            total_len = gh_len + yard_w
+            gh_y0, gh_y1 = 0.0, gh_len
+            mgmt_y0, mgmt_y1 = 0.0, gh_len
+            if mgmt_side == "east":
+                gh_x0, gh_x1 = 0.0, gh_w
+                mgmt_x0, mgmt_x1 = gh_w, total_w
+            else:  # west
+                mgmt_x0, mgmt_x1 = 0.0, mgmt_w
+                gh_x0, gh_x1 = mgmt_w, total_w
+            yard_box = (0.0, gh_len, total_w, total_len)
+        elif has_outdoor_yard:
+            # 관리동 인접 외측에 옥외 야드 배치 (east: 동측 외곽 / west: 서측 외곽)
+            yard_extends_x = True
+            total_w = gh_w + mgmt_w + yard_w
+            total_len = gh_len
+            gh_y0, gh_y1 = 0.0, gh_len
+            mgmt_y0, mgmt_y1 = 0.0, gh_len
+            if mgmt_side == "east":
+                gh_x0, gh_x1 = 0.0, gh_w
+                mgmt_x0, mgmt_x1 = gh_w, gh_w + mgmt_w
+                yard_box = (gh_w + mgmt_w, 0.0, total_w, gh_len)
+            else:  # west
+                yard_box = (0.0, 0.0, yard_w, gh_len)
+                mgmt_x0, mgmt_x1 = yard_w, yard_w + mgmt_w
+                gh_x0, gh_x1 = yard_w + mgmt_w, total_w
+        else:
+            total_w = gh_w + mgmt_w
+            total_len = gh_len
+            gh_y0, gh_y1 = 0.0, gh_len
+            mgmt_y0, mgmt_y1 = 0.0, gh_len
+            if mgmt_side == "east":
+                gh_x0, gh_x1 = 0.0, gh_w
+                mgmt_x0, mgmt_x1 = gh_w, total_w
+            else:  # west
+                mgmt_x0, mgmt_x1 = 0.0, mgmt_w
+                gh_x0, gh_x1 = mgmt_w, total_w
 
     # 중앙 복도 폭이 재배동 길이의 36%를 넘지 않도록 도면 기하 안전장치 (재배동 gh_y0~gh_y1 기준)
     corr_w = min(corridor_w_m * scale, gh_len * 0.36)
@@ -8462,30 +8633,26 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     corr_y1 = corr_y0 + corr_w
 
     # X/Y 그리드 좌표를 먼저 계산해 다연동(예: 26연동×8m=208m)에서도 겹침 없는 스케일 산정
-    x_grid_coords: list[float] = []
-    if is_vertical_layout:
-        for i in range(frame_spans + 1):
-            x_grid_coords.append(gh_x0 + i * span_mm)
-    elif mgmt_side == "west":
-        x_grid_coords.append(0.0)
-        for i in range(frame_spans + 1):
-            x_grid_coords.append(gh_x0 + i * span_mm)
-    else:
-        for i in range(frame_spans + 1):
-            x_grid_coords.append(gh_x0 + i * span_mm)
-        x_grid_coords.append(total_w)
-    x_grid_coords = sorted({round(v, 3) for v in x_grid_coords})
+    x_grid_raw: list[float] = [0.0, total_w, mgmt_x0, mgmt_x1]
+    for i in range(frame_spans + 1):
+        x_grid_raw.append(gh_x0 + i * span_mm)
+    if yard_box is not None and yard_extends_x:
+        x_grid_raw.extend([yard_box[0], yard_box[2]])
+    x_grid_coords = sorted({round(v, 3) for v in x_grid_raw})
 
-    if mgmt_side == "north":
-        y_grid_coords = [0.0, corr_y0, corr_y1, gh_len, total_len]
-        corr_y_pair_idx = (1, 2)
-    elif mgmt_side == "south":
-        y_grid_coords = [0.0, mgmt_d, corr_y0, corr_y1, total_len]
-        corr_y_pair_idx = (2, 3)
-    else:
-        y_grid_coords = [0.0, corr_y0, corr_y1, total_len]
-        corr_y_pair_idx = (1, 2)
+    y_grid_raw: list[float] = [0.0, total_len, gh_y0, corr_y0, corr_y1, gh_y1, mgmt_y0, mgmt_y1]
+    if yard_box is not None and yard_extends_y:
+        y_grid_raw.extend([yard_box[1], yard_box[3]])
+    y_grid_coords = sorted({round(v, 3) for v in y_grid_raw})
     gh_y_grid_coords = [gh_y0, corr_y0, corr_y1, gh_y1]
+
+    def _find_nearest_idx(coords: list[float], target: float) -> int:
+        return min(range(len(coords)), key=lambda idx: abs(coords[idx] - target))
+
+    corr_y_pair_idx = (
+        _find_nearest_idx(y_grid_coords, corr_y0),
+        _find_nearest_idx(y_grid_coords, corr_y1),
+    )
 
     min_x_gap = (
         min(x_grid_coords[i + 1] - x_grid_coords[i] for i in range(len(x_grid_coords) - 1))
@@ -8616,6 +8783,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     # -----------------------------------------------------------------------
     # 1. A-GRID: X/Y 그리드선 및 그리드 버블 (X1~Xn, Y1~Ym)
     # -----------------------------------------------------------------------
+    has_3_left_dims = is_vertical_layout or yard_extends_y
     top_bubble_y = (
         total_len + dim_step * 2.75 + bubble_r
         if is_vertical_layout
@@ -8623,7 +8791,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     )
     left_bubble_x = (
         -dim_step * 3.95 - bubble_r
-        if is_vertical_layout
+        if has_3_left_dims
         else -dim_step * 2.85 - bubble_r
     )
 
@@ -8706,6 +8874,8 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         )
         if not is_vertical_layout:
             _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y1, f"{mgmt_w:,.0f}", text_h=txt_sm * 0.86)
+            if yard_box is not None and yard_extends_x:
+                _add_h_dim(yard_box[0], yard_box[2], total_len, dim_y1, f"{yard_w:,.0f}", text_h=txt_sm * 0.86)
     else:
         for i in range(len(x_grid_coords) - 1):
             xa, xb = x_grid_coords[i], x_grid_coords[i + 1]
@@ -8717,13 +8887,22 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         # 상단 2단: 전체 폭 (= 재배동 폭)
         _add_h_dim(0.0, total_w, total_len, dim_y2, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
     else:
-        # 상단 2단: 재배동 + 관리동
+        # 상단 2단: 재배동 + 관리동 (+ 옥외 야드)
         _add_h_dim(gh_x0, gh_x1, total_len, dim_y2, f"재배동 {gh_w:,.0f} ({gh_w / scale:.1f}m)")
         _add_h_dim(mgmt_x0, mgmt_x1, total_len, dim_y2, f"관리동 {mgmt_w:,.0f} ({mgmt_w / scale:.1f}m)")
+        if yard_box is not None and yard_extends_x:
+            _add_h_dim(
+                yard_box[0],
+                yard_box[2],
+                total_len,
+                dim_y2,
+                f"옥외 야드 {yard_w:,.0f} ({yard_w / scale:.1f}m)",
+                text_h=txt_sm * 0.84,
+            )
         # 상단 3단: 전체 폭
         _add_h_dim(0.0, total_w, total_len, dim_y3, f"전체 폭 {total_w:,.0f} ({total_w / scale:.1f}m)")
 
-    # 좌측 1단: 재배동 내 하부/상부 재배구역(좌측) · 중앙 복도(우측 분리) (+ north/south 시 관리동 깊이)
+    # 좌측 1단: 재배동 내 하부/상부 재배구역(좌측) · 중앙 복도(우측 분리) (+ north/south 관리동 깊이 / 옥외 야드 깊이)
     dim_x1 = -dim_step * 0.98
     dim_x2 = -dim_step * 2.12
     dim_x3 = -dim_step * 3.22
@@ -8743,7 +8922,11 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
 
     if is_vertical_layout:
         _add_v_dim(mgmt_y0, mgmt_y1, 0.0, dim_x1, f"관리동 {mgmt_d:,.0f}", text_side="left", offset_mult=1.18)
-        # 좌측 2단: 재배동 길이 / 관리동 깊이
+    if yard_box is not None and yard_extends_y:
+        _add_v_dim(yard_box[1], yard_box[3], 0.0, dim_x1, f"옥외 야드 {yard_w:,.0f}", text_side="left", offset_mult=1.18)
+
+    if has_3_left_dims:
+        # 좌측 2단: 재배동 길이 (+ 관리동 깊이 / 옥외 야드 깊이)
         _add_v_dim(
             gh_y0,
             gh_y1,
@@ -8753,15 +8936,26 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             text_side="left",
             offset_mult=1.18,
         )
-        _add_v_dim(
-            mgmt_y0,
-            mgmt_y1,
-            0.0,
-            dim_x2,
-            f"관리동 {mgmt_d:,.0f} ({mgmt_d / scale:.1f}m)",
-            text_side="left",
-            offset_mult=1.18,
-        )
+        if is_vertical_layout:
+            _add_v_dim(
+                mgmt_y0,
+                mgmt_y1,
+                0.0,
+                dim_x2,
+                f"관리동 {mgmt_d:,.0f} ({mgmt_d / scale:.1f}m)",
+                text_side="left",
+                offset_mult=1.18,
+            )
+        if yard_box is not None and yard_extends_y:
+            _add_v_dim(
+                yard_box[1],
+                yard_box[3],
+                0.0,
+                dim_x2,
+                f"옥외 야드 {yard_w:,.0f} ({yard_w / scale:.1f}m)",
+                text_side="left",
+                offset_mult=1.18,
+            )
         # 좌측 3단: 전체 길이
         _add_v_dim(
             0.0,
@@ -8828,23 +9022,27 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         for cy in gh_y_grid_coords:
             _add_rect(cx - col_half, cy - col_half, cx + col_half, cy + col_half, "A-WALL")
 
-    # 북측 100mm 우레탄 판넬 단열벽 강조 (최상단 북측 외벽 y = total_len 기준 굵은 이중선 + 사선 해치)
+    # 북측 100mm 우레탄 판넬 단열벽 강조 (건물 최상단 북측 외벽 기준 굵은 이중선 + 사선 해치)
     if north_is_urethane:
+        bldg_n_x0 = min(gh_x0, mgmt_x0)
+        bldg_n_x1 = max(gh_x1, mgmt_x1)
+        bldg_n_y = max(gh_y1, mgmt_y1)
+        bldg_n_w = max(bldg_n_x1 - bldg_n_x0, 1000.0)
         ins_t = max(380.0, wall_t * 2.2)
-        _add_rect(0.0, total_len, total_w, total_len + ins_t, "A-WALL")
-        hatch_step = max(900.0, total_w / 36.0)
-        hx = 0.0
-        while hx + hatch_step <= total_w + 1e-3:
+        _add_rect(bldg_n_x0, bldg_n_y, bldg_n_x1, bldg_n_y + ins_t, "A-WALL")
+        hatch_step = max(900.0, bldg_n_w / 36.0)
+        hx = bldg_n_x0
+        while hx + hatch_step <= bldg_n_x1 + 1e-3:
             msp.add_line(
-                (hx, total_len),
-                (min(hx + hatch_step * 0.7, total_w), total_len + ins_t),
+                (hx, bldg_n_y),
+                (min(hx + hatch_step * 0.7, bldg_n_x1), bldg_n_y + ins_t),
                 dxfattribs={"layer": "A-WALL"},
             )
             hx += hatch_step
         _add_text_centered(
             "북측 단열벽 (우레탄 판넬 100mm)",
-            total_w * 0.5,
-            total_len + ins_t + txt_sm * 0.55,
+            (bldg_n_x0 + bldg_n_x1) * 0.5,
+            bldg_n_y + ins_t + txt_sm * 0.55,
             txt_sm * 0.88,
             "G-TEXT",
         )
@@ -8874,7 +9072,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         msp.add_line((bx1, gh_y1 - br_bay_h), (bx0, gh_y1), dxfattribs={"layer": "S-BRAC"})
 
     # -----------------------------------------------------------------------
-    # 5. M-TANK: 관리동 내부 설비 탱크 원형 배치 & 참고 실 구획
+    # 5. M-TANK: 설비 탱크 원형 배치 (관리동 내부 또는 옥외 유틸리티 야드) & 관리동 참고 실 구획
     # -----------------------------------------------------------------------
     mgmt_box_w = max(mgmt_x1 - mgmt_x0, 1000.0)
     mgmt_box_h = max(mgmt_y1 - mgmt_y0, 1000.0)
@@ -8886,24 +9084,50 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     in_w = max(in_x1 - in_x0, 1000.0)
     in_h = max(in_y1 - in_y0, 1000.0)
 
-    # 관리동 종횡비에 따라 설비 탱크 구역과 참고 실 구획을 겹침 없이 분할
-    if in_w >= in_h * 1.15:
-        # 가로로 넓은 경우: 좌측 64% 탱크 구역 / 우측 36% 참고 실 구획
-        split_x = in_x0 + in_w * 0.64
-        tank_box = (in_x0, in_y0, split_x - pad * 0.4, in_y1)
-        room_box = (split_x + pad * 0.4, in_y0, in_x1, in_y1)
+    if has_outdoor_yard and yard_box is not None:
+        # 옥외 유틸리티 야드: 탱크는 옥외 야드에 배치하고, 관리동 내부 전체는 실 구획으로 활용
+        yx0, yy0, yx1, yy1 = yard_box
+        yw_box = max(yx1 - yx0, 1000.0)
+        yh_box = max(yy1 - yy0, 1000.0)
+        ypad = max(450.0, min(yw_box, yh_box) * 0.04)
+        _add_rect(yx0, yy0, yx1, yy1, "M-TANK")
+        _add_rect(yx0 + ypad * 0.5, yy0 + ypad * 0.5, yx1 - ypad * 0.5, yy1 - ypad * 0.5, "M-TANK")
+
+        yard_lbl_h = min(txt_sm * 0.78, max(240.0, min(yw_box, yh_box) * 0.06))
+        yard_hdr_str = f"옥외 유틸리티 야드 (W={yard_width_m:.0f}m)"
+        _add_text_centered(
+            yard_hdr_str,
+            (yx0 + yx1) * 0.5,
+            yy1 - ypad * 0.5 - yard_lbl_h * 1.05,
+            yard_lbl_h,
+            "G-TEXT",
+        )
+        tank_box = (
+            yx0 + ypad,
+            yy0 + ypad,
+            yx1 - ypad,
+            max(yy0 + ypad + 800.0, yy1 - ypad - yard_lbl_h * 2.1),
+        )
+        room_box = (in_x0, in_y0, in_x1, in_y1)
     else:
-        # 세로로 길거나 정사각형: 상단 60% 탱크 구역 / 하단 40% 참고 실 구획
-        split_y = in_y0 + in_h * 0.40
-        room_box = (in_x0, in_y0, in_x1, split_y - pad * 0.4)
-        tank_box = (in_x0, split_y + pad * 0.4, in_x1, in_y1)
+        # 관리동 내부 배치: 관리동 종횡비에 따라 설비 탱크 구역과 참고 실 구획을 겹침 없이 분할
+        if in_w >= in_h * 1.15:
+            # 가로로 넓은 경우: 좌측 64% 탱크 구역 / 우측 36% 참고 실 구획
+            split_x = in_x0 + in_w * 0.64
+            tank_box = (in_x0, in_y0, split_x - pad * 0.4, in_y1)
+            room_box = (split_x + pad * 0.4, in_y0, in_x1, in_y1)
+        else:
+            # 세로로 길거나 정사각형: 상단 60% 탱크 구역 / 하단 40% 참고 실 구획
+            split_y = in_y0 + in_h * 0.40
+            room_box = (in_x0, in_y0, in_x1, split_y - pad * 0.4)
+            tank_box = (in_x0, split_y + pad * 0.4, in_x1, in_y1)
 
     tx0, ty0, tx1, ty1 = tank_box
     tw = max(tx1 - tx0, 800.0)
     th = max(ty1 - ty0, 800.0)
     _add_rect(tx0, ty0, tx1, ty1, "M-TANK")
 
-    # 탱크 구역 3개 슬롯: 냉수축냉조 / 온수축열조 / 원수 #N (원·셀 안쪽 깔끔 정렬)
+    # 탱크 구역: split(냉수축냉조 + 온수축열조 + 원수) vs combined(냉·온수 겸용조 + 원수)
     per_raw_m3 = raw_m3 / float(max(raw_cnt, 1))
 
     def _draw_tank(
@@ -8935,8 +9159,41 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         _add_text_centered(title, cx, cy + lbl_h * 0.65, lbl_h, "G-TEXT")
         _add_text_centered(spec_line, cx, cy - lbl_h * 0.70, lbl_h * 0.88, "G-TEXT")
 
-    if tw >= th:
-        # 3열 가로 배치
+    if buffer_tank_config == "combined":
+        if tw >= th:
+            # 2열 가로 배치: 좌측 겸용조 / 우측 원수 ×N
+            col_w = tw * 0.5
+            _draw_tank(
+                tx0 + col_w * 0.5,
+                ty0 + th * 0.5,
+                col_w,
+                th,
+                combined_dia_m,
+                "냉·온수 겸용조",
+                f"Ø{combined_dia_m:.1f}m",
+            )
+            sub_h = th / float(min(raw_cnt, 2))
+            for r_i in range(min(raw_cnt, 2)):
+                cy = ty0 + sub_h * (r_i + 0.5)
+                _draw_tank(tx0 + col_w * 1.5, cy, col_w, sub_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+        else:
+            # 2행 세로 배치: 상단 겸용조 / 하단 원수 ×N
+            half_h = th * 0.5
+            _draw_tank(
+                tx0 + tw * 0.5,
+                ty0 + half_h * 1.5,
+                tw,
+                half_h,
+                combined_dia_m,
+                "냉·온수 겸용조",
+                f"Ø{combined_dia_m:.1f}m",
+            )
+            sub_w = tw / float(min(raw_cnt, 2))
+            for r_i in range(min(raw_cnt, 2)):
+                cx = tx0 + sub_w * (r_i + 0.5)
+                _draw_tank(cx, ty0 + half_h * 0.5, sub_w, half_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
+    elif tw >= th:
+        # 3열 가로 배치 (분리형: 냉수 / 온수 / 원수)
         col_w = tw / 3.0
         _draw_tank(tx0 + col_w * 0.5, ty0 + th * 0.5, col_w, th, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
         _draw_tank(tx0 + col_w * 1.5, ty0 + th * 0.5, col_w, th, hot_dia_m, "온수축열조", f"Ø{hot_dia_m:.1f}m")
@@ -8945,7 +9202,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             cy = ty0 + sub_h * (r_i + 0.5)
             _draw_tank(tx0 + col_w * 2.5, cy, col_w, sub_h, raw_dia_m, f"원수 #{r_i + 1}", f"{per_raw_m3:.0f}m³")
     else:
-        # 2행 배치 (상단: 냉수/온수, 하단: 원수 ×2)
+        # 2행 배치 (분리형: 상단 냉수/온수, 하단 원수 ×2)
         half_h = th * 0.5
         half_w = tw * 0.5
         _draw_tank(tx0 + half_w * 0.5, ty0 + half_h * 1.5, half_w, half_h, cold_dia_m, "냉수축냉조", f"Ø{cold_dia_m:.1f}m")
@@ -9072,6 +9329,25 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
             elev_txt_h,
             "G-TEXT",
         )
+        # 옥외 유틸리티 야드가 동/서측 외곽에 인접한 경우 남측 입면에도 원통 탱크 실루엣 병기
+        if yard_box is not None and yard_extends_x:
+            yx0_e, _, yx1_e, _ = yard_box
+            yw_e = max(yx1_e - yx0_e, 1000.0)
+            tank_elev_h = min(5000.0, eave_h * 0.85)
+            n_sil = 2 if buffer_tank_config == "combined" else 3
+            slot_w = yw_e / float(n_sil)
+            for t_i in range(n_sil):
+                sx_c = yx0_e + slot_w * (t_i + 0.5)
+                tw_sil = slot_w * 0.62
+                th_sil = tank_elev_h * (0.95 if t_i == 0 else 0.78)
+                _add_rect(sx_c - tw_sil * 0.5, elev_y0, sx_c + tw_sil * 0.5, elev_y0 + th_sil, "M-TANK")
+            _add_text_centered(
+                "옥외 탱크 야드",
+                (yx0_e + yx1_e) * 0.5,
+                elev_y0 + tank_elev_h + elev_txt_h * 0.95,
+                elev_txt_h * 0.86,
+                "G-TEXT",
+            )
     elif mgmt_side == "south":
         # 남측 관리동 전면 윤곽(파라펫 + 중앙 출입 셔터)을 재배동 벤로 지붕과 동일 X폭으로 병기
         _add_rect(mgmt_x0, elev_y0, mgmt_x1, mgmt_roof_y, "M-TANK")
@@ -9079,8 +9355,13 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         door_h = min(4200.0, eave_h * 0.68)
         door_cx = total_w * 0.5
         _add_rect(door_cx - door_w * 0.5, elev_y0, door_cx + door_w * 0.5, elev_y0 + door_h, "M-TANK")
+        south_lbl = (
+            f"전면: 옥외 야드·관리동 입면 / 배면: 재배동 ({frame_spans}연동 Venlo)"
+            if (has_outdoor_yard and tank_yard_side == "adjacent")
+            else f"전면: 관리동 입면 / 배면: 재배동 ({frame_spans}연동 Venlo)"
+        )
         _add_text_centered(
-            f"전면: 관리동 입면 / 배면: 재배동 ({frame_spans}연동 Venlo)",
+            south_lbl,
             total_w * 0.5,
             elev_y0 + eave_h * 0.52,
             elev_txt_h,
@@ -9169,6 +9450,12 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     kst_date = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d (KST)")
     side_kr = MGMT_SIDE_LABELS_KR.get(mgmt_side, "동측(East)")
     north_kr = "우레탄 판넬 100mm" if north_is_urethane else "표준 유리/피복"
+    tank_cfg_tb = "겸용(단일)" if buffer_tank_config == "combined" else "분리(냉·온수)"
+    if has_outdoor_yard:
+        yard_dir_tb = "북측 배면" if tank_yard_side == "north" else "인접"
+        tank_loc_tb = f"옥외 야드({yard_dir_tb} {yard_width_m:.0f}m)"
+    else:
+        tank_loc_tb = "관리동 내부"
 
     tb_rows = [
         ("PROJECT", project_name),
@@ -9179,6 +9466,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         ("GREENHOUSE", f"{span_m:.1f}m × {frame_spans}연동 · L={length_m:.1f}m"),
         ("HEIGHT", f"측고 {eave_h_m:.2f}m / 총고 {eave_h_m + roof_h_m:.2f}m"),
         ("MANAGEMENT", f"폭 {mgmt_width_m:.1f}m · {side_kr}"),
+        ("TANK / YARD", f"{tank_cfg_tb} · {tank_loc_tb}"),
         ("NORTH WALL", north_kr),
         ("LAYERS", "A-GRID / A-DIM / A-WALL / S-BRAC / M-TANK / G-TEXT"),
     ]
@@ -9307,10 +9595,20 @@ def _korean_to_ascii_preview_text(text: str) -> str:
         ("상부 재배구역", "NORTH CULTIVATION ZONE"),
         ("하부 재배구역", "SOUTH CULTIVATION ZONE"),
         ("관리동 참고 구획 (실 배치 예시)", "MGMT REF. ROOMS (CONCEPT)"),
+        ("전면: 옥외 야드·관리동 입면 / 배면: 재배동", "FRONT: YARD/MGMT / REAR: GH"),
         ("전면: 관리동 입면 / 배면: 재배동", "FRONT: MGMT / REAR: GH"),
         ("배면 북측 관리동", "REAR NORTH MGMT"),
         ("관리동 입면", "MGMT BLDG ELEV"),
         ("재배동 입면", "GREENHOUSE ELEV"),
+        ("옥외 유틸리티 야드", "OUTDOOR UTILITY YARD"),
+        ("옥외 탱크 야드", "OUTDOOR TANK YARD"),
+        ("옥외 야드", "OUTDOOR YARD"),
+        ("관리동 내부", "INDOOR MGMT"),
+        ("겸용(단일)", "COMBINED"),
+        ("분리(냉·온수)", "SPLIT"),
+        ("북측 배면", "NORTH REAR"),
+        ("인접", "ADJ."),
+        ("냉·온수 겸용조", "COMBINED BUF"),
         ("냉수 축냉조", "COLD BUFFER"),
         ("냉수축냉조", "COLD BUF"),
         ("온수 축열조", "HOT BUFFER"),
@@ -11276,8 +11574,21 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             with st.expander("A-000 도면 미리보기 (PNG · CAD 불필요)", expanded=False):
                 if a000_preview_png_bytes is not None:
                     side_label_kr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
-                    north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta["north_is_urethane"] else "표준 외피"
+                    north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta.get("north_is_urethane") else "표준 외피"
                     tanks_info = plan_meta["tanks"]
+                    tank_cfg_val = str(plan_meta.get("buffer_tank_config", "split"))
+                    tank_loc_val = str(plan_meta.get("tank_location", "indoor"))
+                    yard_side_val = str(plan_meta.get("tank_yard_side", "adjacent"))
+                    yard_w_val = float(plan_meta.get("yard_width_m", 0.0))
+                    if tank_cfg_val == "combined":
+                        buf_cap_str = f"냉·온수 겸용 Ø{tanks_info.get('combined_buffer_dia_m', max(tanks_info['hot_buffer_dia_m'], tanks_info['cold_buffer_dia_m'])):.2f}m"
+                    else:
+                        buf_cap_str = f"온수 Ø{tanks_info['hot_buffer_dia_m']:.2f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.2f}m"
+                    loc_cap_str = (
+                        f"옥외 야드({'북측 배면' if yard_side_val == 'north' else '관리동 인접'} {yard_w_val:.0f}m)"
+                        if tank_loc_val == "outdoor" and yard_w_val > 0.0
+                        else "관리동 내부"
+                    )
                     st.image(
                         a000_preview_png_bytes,
                         caption=(
@@ -11286,7 +11597,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                             f"(L={plan_meta['length_m']:.1f}m) · "
                             f"관리동 {plan_meta['mgmt_width_m']:.1f}m({side_label_kr}) · "
                             f"중앙 복도 {plan_meta['corridor_w_m']:.1f}m · {north_label_kr} · "
-                            f"온수 Ø{tanks_info['hot_buffer_dia_m']:.2f}m / 냉수 Ø{tanks_info['cold_buffer_dia_m']:.2f}m / "
+                            f"{loc_cap_str} · {buf_cap_str} / "
                             f"원수 {tanks_info['raw_tank_m3']:.1f}m³×{tanks_info['raw_tank_count']}기"
                         ),
                         use_container_width=True,
