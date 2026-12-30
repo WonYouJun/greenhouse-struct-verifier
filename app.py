@@ -3541,6 +3541,44 @@ def extract_project_prefix(data: dict[str, Any]) -> str:
     return ""
 
 
+def extract_default_report_title(data: dict[str, Any], source_label: str) -> str:
+    """리포트 헤더 기본 제목을 JSON 메타 또는 정제된 파일명에서 추출합니다."""
+    proj_obj = data.get("project") if isinstance(data.get("project"), dict) else {}
+    proj_meta = data.get("project_meta") if isinstance(data.get("project_meta"), dict) else {}
+    meta_obj = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    inputs_obj = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    for cand in (
+        data.get("project_name"),
+        proj_meta.get("project_name"),
+        proj_meta.get("site_name"),
+        inputs_obj.get("site_name"),
+        proj_obj.get("name"),
+        meta_obj.get("project_name"),
+        meta_obj.get("project"),
+        data.get("project_prefix"),
+    ):
+        if cand is not None and str(cand).strip():
+            return re.sub(r"\s+", " ", str(cand).strip())
+
+    raw_name = str(source_label or "").strip()
+    if raw_name:
+        cleaned = re.sub(r"\.json$", "", raw_name, flags=re.IGNORECASE)
+        cleaned = re.sub(r"^\[?FEED[_\s-]*to[_\s-]*3D\]?[_\s-]*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"[_\s-]+struct[_\s-]*analysis(?:[_\s-]*v\d+(?:\.\d+)*)?(?:[_\s-]*\d{4}-\d{2}-\d{2})?$",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"[_\s-]+\d{4}-\d{2}-\d{2}$", "", cleaned)
+        cleaned = re.sub(r"_+", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
+        if cleaned:
+            return cleaned
+        return raw_name
+    return "3D 구조해석 교차 검증 리포트"
+
+
 def build_individual_3d_png_zip_bytes(
     combo_png_items: list[tuple[str, bytes, float]],
 ) -> tuple[bytes | None, str | None]:
@@ -5001,12 +5039,14 @@ def build_3d_html_report_bytes(
             "</section>"
         )
 
+    report_title_text = str(project_name or "").strip() or "3D 구조해석 교차 검증 리포트"
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D 구조해석 교차 검증 리포트</title>
+  <title>{html.escape(report_title_text)} — 3D 구조해석 교차 검증 리포트</title>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <style>
     @page {{
@@ -5071,6 +5111,19 @@ def build_3d_html_report_bytes(
       border-left: 4px solid #1e3a8a;
       padding-left: 11px;
       line-height: 1.25;
+    }}
+    .cover-title[contenteditable="true"] {{
+      cursor: text;
+      border-radius: 3px;
+      transition: background 0.15s ease, box-shadow 0.15s ease;
+    }}
+    .cover-title[contenteditable="true"]:hover {{
+      background: #f8fbff;
+    }}
+    .cover-title[contenteditable="true"]:focus {{
+      outline: none;
+      background: #eff6ff;
+      box-shadow: 0 0 0 2px #93c5fd;
     }}
     .cover-sub {{
       margin: 8px 0 0 0;
@@ -5978,6 +6031,10 @@ def build_3d_html_report_bytes(
         font-size: 8.6px;
         line-height: 1.4;
       }}
+      .cover-title[contenteditable="true"] {{
+        background: transparent !important;
+        box-shadow: none !important;
+      }}
       .disclaimer-footer {{
         padding: 7px 10px;
         font-size: 8.8px;
@@ -5991,7 +6048,7 @@ def build_3d_html_report_bytes(
       <div class="cover-top">
         <div class="cover-title-block">
           <div class="cover-eyebrow">스마트팜 온실 3D 구조해석 교차 검증 리포트 · PyNiteFEA 3D</div>
-          <h1 class="cover-title">{html.escape(project_name or "3D 구조해석 교차 검증 리포트")}</h1>
+          <h1 class="cover-title" id="report-main-title" contenteditable="true" spellcheck="false" title="클릭하여 리포트 제목을 직접 수정할 수 있습니다">{html.escape(report_title_text)}</h1>
           <p class="cover-sub">
             적용 설계기준: KDS 41 12 00 &nbsp;·&nbsp;
             원본 모델: {html.escape(source_label)} &nbsp;·&nbsp;
@@ -6102,6 +6159,22 @@ def build_3d_html_report_bytes(
     </footer>
   </div>
   <script type="application/json" id="report-3d-data">{viewer_payload_json}</script>
+  <script>
+    (function() {{
+      var titleEl = document.getElementById("report-main-title");
+      if (!titleEl) return;
+      titleEl.addEventListener("keydown", function(ev) {{
+        if (ev.key === "Enter") {{
+          ev.preventDefault();
+          titleEl.blur();
+        }}
+      }});
+      titleEl.addEventListener("input", function() {{
+        var t = (titleEl.textContent || "").trim();
+        document.title = (t || "3D 구조해석 교차 검증 리포트") + " — 3D 구조해석 교차 검증 리포트";
+      }});
+    }})();
+  </script>
   <script>{viewer_script_js}</script>
 </body>
 </html>
@@ -12315,10 +12388,16 @@ def _render_3d_verification_tab() -> None:
         if combo_png_items
         else ([(primary_combo, diagram_png_bytes, primary_scale)] if diagram_png_bytes is not None else [])
     )
-    report_project_name = project_prefix if project_prefix else source_label
+    default_report_title = extract_default_report_title(data, source_label)
+    if st.session_state.get("active_report_title_hash_3d") != file_hash:
+        st.session_state["active_report_title_hash_3d"] = file_hash
+        st.session_state["report_title_3d"] = default_report_title
+    report_title_input_val = str(st.session_state.get("report_title_3d") or "").strip()
+    report_project_name = report_title_input_val or default_report_title
+    report_file_prefix = project_prefix or sanitize_filename_prefix(report_project_name)
     report_file_name = (
-        f"{project_prefix}_3d_structural_report.html"
-        if project_prefix
+        f"{report_file_prefix}_3d_structural_report.html"
+        if report_file_prefix
         else "greenhouse_3d_structural_report.html"
     )
     report_cache_key = (
@@ -12369,9 +12448,16 @@ def _render_3d_verification_tab() -> None:
             "bytes": html_report_bytes,
         }
 
-    # 상단 슬롯에 '3D 구조해석 리포트 HTML 다운로드' 버튼 배치
+    # 상단 슬롯에 리포트 제목 편집 + '3D 구조해석 리포트 HTML 다운로드' 버튼 배치
     with top_report_slot.container(border=True):
-        rep_btn_col, rep_guide_col = st.columns([1.65, 2.85], vertical_alignment="center")
+        rep_title_col, rep_btn_col = st.columns([2.65, 1.55], vertical_alignment="bottom")
+        with rep_title_col:
+            st.text_input(
+                "리포트 제목 (HTML · PDF 헤더에 반영)",
+                key="report_title_3d",
+                placeholder="예: 텍사스 딸기 스마트팜 1만평 (유리온실 개념설계)",
+                help="제목을 수정한 뒤 Enter를 누르거나 바깥을 클릭하면 HTML/PDF 리포트 헤더와 파일명에 즉시 반영됩니다.",
+            )
         with rep_btn_col:
             st.download_button(
                 label="3D 구조해석 리포트 HTML 다운로드",
@@ -12383,14 +12469,13 @@ def _render_3d_verification_tab() -> None:
                 key="btn_top_3d_html_report_download",
                 help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
             )
-        with rep_guide_col:
-            st.markdown(
-                '<div style="font-size:0.82rem;color:#334155;line-height:1.45;">'
-                '<strong style="color:#1e3a8a;">FEED 리포트 통합 양식 (HTML · A4 PDF 인쇄 대응)</strong><br/>'
-                '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
-                '</div>',
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+            '<div style="font-size:0.80rem;color:#475569;line-height:1.4;margin-top:2px;">'
+            '<strong style="color:#1e3a8a;">FEED 리포트 통합 양식 (HTML · A4 PDF 인쇄 대응)</strong> · '
+            '브라우저에서 열어 제목을 클릭해도 바로 수정 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 저장'
+            '</div>',
+            unsafe_allow_html=True,
+        )
 
     freecad_script_bytes = build_freecad_script_bytes(
         data=data,
