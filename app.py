@@ -284,12 +284,19 @@ def inject_workbench_theme() -> None:
             border-color: #94a3b8;
             color: #0f172a;
         }
-        .stButton > button[kind="primary"] {
+        .stButton > button[kind="primary"],
+        .stDownloadButton > button[kind="primary"],
+        .stButton > button[data-testid="stBaseButton-primary"],
+        .stDownloadButton > button[data-testid="stBaseButton-primary"] {
             background-color: #0f172a;
             color: #ffffff;
             border-color: #0f172a;
+            font-weight: 600;
         }
-        .stButton > button[kind="primary"]:hover {
+        .stButton > button[kind="primary"]:hover,
+        .stDownloadButton > button[kind="primary"]:hover,
+        .stButton > button[data-testid="stBaseButton-primary"]:hover,
+        .stDownloadButton > button[data-testid="stBaseButton-primary"]:hover {
             background-color: #1e293b;
             border-color: #1e293b;
             color: #ffffff;
@@ -354,6 +361,156 @@ def validate_struct_json(data: Any) -> list[str]:
             errors.append(f"`{list_key}` 항목은 비어 있지 않은 리스트여야 합니다.")
 
     return errors
+
+
+PREFEED_UPLOAD_REJECT_MSG = (
+    "Pre-FEED 원본 JSON입니다. FEED 계산기에서 '① FEED → 3D FEA (JSON) DN'으로 변환한 파일을 업로드해 주세요."
+)
+A000_UPLOAD_GUIDE_MSG = (
+    "FEED 계산기에서 '④ FEED 결과 (JSON) DN'으로 저장한 결과 JSON 파일을 업로드해 주세요."
+)
+
+
+def extract_valid_3d_fea_struct_json(raw: Any) -> tuple[dict[str, Any] | None, list[str]]:
+    """
+    `① FEED → 3D FEA (JSON) UP`으로 업로드된 JSON에서 `anastruct_pynite_v1` 스키마
+    필수 키(부재 단면 물성, 지점 조건, 하중 조합, 베이/트러스 분할 정보 등)를 엄격히 검증합니다.
+    Pre-FEED 원본 JSON이거나 필수 구조해석 스키마가 누락된 경우 `(None, errors)`를 반환합니다.
+    """
+    if not isinstance(raw, dict):
+        return None, ["JSON 최상위 구조는 객체(dict) 형태여야 합니다."]
+
+    cand: dict[str, Any] = raw
+    if not all(k in raw for k in REQUIRED_TOP_KEYS):
+        if isinstance(raw.get("struct_analysis"), dict):
+            cand = raw["struct_analysis"]
+        else:
+            return None, ["`anastruct_pynite_v1` 구조해석 필수 키가 누락되었습니다."]
+
+    errors = validate_struct_json(cand)
+    if errors:
+        return None, errors
+
+    # 스키마 식별자 검증 (존재 시 anastruct_pynite_v1 필수)
+    schema_tag = str(cand.get("python_solver_schema") or "").strip()
+    if schema_tag and schema_tag != "anastruct_pynite_v1":
+        errors.append(f"지원하지 않는 스키마입니다: {schema_tag}")
+
+    # 1) 부재 단면 물성 검증 (material.E_mpa + elements A_m2/I_m4 또는 sections)
+    mat = cand.get("material") if isinstance(cand.get("material"), dict) else {}
+    try:
+        e_mpa = float(mat.get("E_mpa", 0.0))
+        if not (math.isfinite(e_mpa) and e_mpa > 0.0):
+            errors.append("`material.E_mpa` 탄성계수 값이 유효하지 않습니다.")
+    except (TypeError, ValueError):
+        errors.append("`material.E_mpa` 탄성계수 값이 유효하지 않습니다.")
+
+    elements = cand.get("elements") if isinstance(cand.get("elements"), list) else []
+    sections_obj = cand.get("sections") if isinstance(cand.get("sections"), dict) else {}
+    has_elem_props = any(
+        isinstance(el, dict)
+        and el.get("i") is not None
+        and el.get("j") is not None
+        and el.get("A_m2") is not None
+        and el.get("I_m4") is not None
+        for el in elements
+    )
+    has_sec_props = isinstance(sections_obj.get("column"), dict) and isinstance(sections_obj.get("rafter"), dict)
+    if not (has_elem_props or has_sec_props):
+        errors.append("부재 단면 물성(`elements[].A_m2/I_m4` 또는 `sections`)이 누락되었습니다.")
+
+    # 2) 지점 조건 검증 (supports[].node + rx/ry/rz 또는 base_support)
+    supports = cand.get("supports") if isinstance(cand.get("supports"), list) else []
+    geom = cand.get("geometry") if isinstance(cand.get("geometry"), dict) else {}
+    has_valid_supports = any(
+        isinstance(s, dict)
+        and s.get("node") is not None
+        and any(k in s for k in ("rx", "ry", "rz"))
+        for s in supports
+    )
+    if not has_valid_supports:
+        errors.append("지점 조건(`supports[].node`, `rx`/`ry`/`rz`)이 누락되었습니다.")
+
+    # 3) 하중 및 하중 조합 검증 (loads_kpa + anastruct_pynite_v1 또는 results_by_combo)
+    loads = cand.get("loads_kpa") if isinstance(cand.get("loads_kpa"), dict) else {}
+    for lk in REQUIRED_LOAD_KEYS:
+        try:
+            lv = float(loads[lk])
+            if not math.isfinite(lv):
+                errors.append(f"`loads_kpa.{lk}` 값이 유효하지 않습니다.")
+        except (KeyError, TypeError, ValueError):
+            errors.append(f"`loads_kpa.{lk}` 값이 누락되었거나 숫자가 아닙니다.")
+    if schema_tag != "anastruct_pynite_v1" and not isinstance(cand.get("results_by_combo"), list):
+        errors.append("`python_solver_schema` (`anastruct_pynite_v1`) 또는 하중 조합 결과(`results_by_combo`)가 누락되었습니다.")
+
+    # 4) 베이/트러스 분할 및 프레임 형상 검증
+    for gk in REQUIRED_GEOM_KEYS:
+        try:
+            gv = float(geom[gk])
+            if not (math.isfinite(gv) and gv > 0.0):
+                errors.append(f"`geometry.{gk}` 값이 0 이하입니다.")
+        except (KeyError, TypeError, ValueError):
+            errors.append(f"`geometry.{gk}` 값이 누락되었거나 숫자가 아닙니다.")
+
+    nodes = cand.get("nodes") if isinstance(cand.get("nodes"), list) else []
+    has_valid_nodes = any(isinstance(n, dict) and n.get("x_m") is not None and n.get("y_m") is not None for n in nodes)
+    if not has_valid_nodes:
+        errors.append("절점 좌표(`nodes[].x_m`, `y_m`)가 누락되었습니다.")
+
+    if errors:
+        return None, errors
+
+    # struct_analysis 서브 객체에서 추출된 경우, 3D FEA 전용 데이터만 격리해 반환
+    if cand is not raw:
+        isolated = dict(cand)
+        if "project_meta" not in isolated and isinstance(raw.get("project_meta"), dict):
+            isolated["project_meta"] = raw["project_meta"]
+        return isolated, []
+    return cand, []
+
+
+def is_valid_feed_result_json_for_a000(raw: Any) -> bool:
+    """
+    `④ FEED 결과 (JSON) UP`으로 업로드된 파일이 A-000 도면 생성용 FEED 결과 JSON인지 판별합니다.
+    `①`(`anastruct_pynite_v1` 구조해석 전용) 파일은 거부하고 False를 반환합니다.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return False
+
+    # ① 구조해석 전용 JSON(최상위 anastruct_pynite_v1)은 명시적으로 차단
+    if str(raw.get("python_solver_schema") or "").strip() == "anastruct_pynite_v1":
+        return False
+    has_top_struct_core = len(validate_struct_json(raw)) == 0
+    inputs_obj = raw.get("inputs") if isinstance(raw.get("inputs"), dict) else {}
+    outputs_obj = raw.get("outputs") if isinstance(raw.get("outputs"), dict) else {}
+    modules_obj = outputs_obj.get("modules") if isinstance(outputs_obj.get("modules"), dict) else {}
+    if has_top_struct_core and not inputs_obj and not outputs_obj:
+        return False
+
+    if is_prefeed_json(raw):
+        return True
+    if modules_obj or (isinstance(outputs_obj.get("summary"), dict) and len(outputs_obj["summary"]) > 0):
+        return True
+    if inputs_obj and any(
+        k in inputs_obj
+        for k in (
+            "arch_span_m",
+            "W_site",
+            "L_site",
+            "arch_eave_h_m",
+            "arch_section_m",
+            "site_name",
+            "mgmt_bldg_width_m",
+            "mgmt_bldg_side",
+        )
+    ):
+        return True
+    if any(
+        isinstance(raw.get(k), dict) and len(raw[k]) > 0
+        for k in ("management", "layout", "site")
+    ) and not has_top_struct_core:
+        return True
+    return False
 
 
 DEFAULT_TRUSS_WEB_SPEC = "SHS 25x25x2.3t"
@@ -3442,7 +3599,7 @@ def build_bundle_json_bytes(
     combined_diagram_png_bytes: bytes | None,
     pynite_3d_meta: dict[str, Any],
 ) -> bytes:
-    """greenhouse_feed_app의 'Python 검증 번들/이미지 불러오기' 호환 번들 JSON을 생성합니다."""
+    """greenhouse_feed_app의 '③ 3D FEA → FEED (PNG) UP' 호환 번들 JSON을 생성합니다."""
     export_df = cross_df[CSV_EXPORT_COLUMNS].copy()
     export_df["조합"] = export_df["조합"].str.replace(" (ULS)", "", regex=False)
     clean_rows = [
@@ -10292,135 +10449,84 @@ def _cached_render_dxf_preview_png(dxf_bytes: bytes, dpi: int = 150) -> tuple[by
 # ===========================================================================
 # Streamlit 앱 본문
 # ===========================================================================
-def run_pynite_3d_app(embedded: bool = False) -> None:
-    """PyNiteFEA 3D 입체 프레임 교차 검증기 Streamlit UI를 실행합니다."""
-    _ = embedded
-    inject_workbench_theme()
-
-    st.markdown(
-        f"""
-        <div class="top-bar">
-            <div class="top-bar-brand">온실 3D 입체 프레임 구조해석 교차 검증기</div>
-            <div class="top-bar-meta">PyNiteFEA 3D ({html.escape(PYNITE_IMPORT_NAME or '미설치')}) · KDS 41 12 00 · kN, m</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
+def _render_3d_verification_tab() -> None:
+    """`3D 구조해석 교차 검증` 탭 본문을 렌더링합니다 (A-000 도면 탭과 상태 완전 격리)."""
     if FEModel3D is None:
         st.error(
             "PyNiteFEA 라이브러리가 설치되어 있지 않아 3D 해석을 실행할 수 없습니다.\n\n"
             f"- 오류 상세: `{PYNITE_IMPORT_ERROR}`\n"
             "- 설치 명령: `pip install PyniteFEA`"
         )
-        st.stop()
+        return
 
     # ---------------------------------------------------------------------------
-    # JSON 입력 워크벤치 (업로드 / 샘플 불러오기 / 샘플 저장)
+    # JSON 입력 워크벤치 (① FEED → 3D FEA (JSON) UP 전용)
     # ---------------------------------------------------------------------------
-    sample_json = get_sample_struct_json()
-    sample_json_bytes = json.dumps(sample_json, ensure_ascii=False, indent=2).encode("utf-8")
-
-    if "use_sample_3d" not in st.session_state:
-        st.session_state["use_sample_3d"] = True
-    if "last_upload_hash_3d" not in st.session_state:
-        st.session_state["last_upload_hash_3d"] = None
     if "show_uploader_3d" not in st.session_state:
-        st.session_state["show_uploader_3d"] = False
+        st.session_state["show_uploader_3d"] = True
+    if "tab3d_uploaded_bytes" not in st.session_state:
+        st.session_state["tab3d_uploaded_bytes"] = None
+    if "tab3d_uploaded_name" not in st.session_state:
+        st.session_state["tab3d_uploaded_name"] = None
+    if "tab3d_uploader_had_file" not in st.session_state:
+        st.session_state["tab3d_uploader_had_file"] = False
 
     with st.container(border=True):
         header_slot = st.empty()
-        b1, b2, b3, _sp = st.columns([1.3, 1.35, 1.25, 2.6])
+        b1, _sp = st.columns([1.8, 4.7])
         with b1:
-            if st.button("JSON 파일 업로드", type="primary", width="stretch"):
+            if st.button("① FEED → 3D FEA (JSON) UP", type="primary", width="stretch", key="btn_upload_3d_fea_json"):
                 st.session_state["show_uploader_3d"] = not st.session_state["show_uploader_3d"]
-        with b2:
-            if st.button("샘플 모델 불러오기", width="stretch"):
-                st.session_state["use_sample_3d"] = True
-                st.session_state["show_uploader_3d"] = False
-        with b3:
-            st.download_button(
-                label="샘플 JSON 저장",
-                data=sample_json_bytes,
-                file_name="sample_struct_analysis.json",
-                mime="application/json",
-                width="stretch",
-            )
+                if not st.session_state["show_uploader_3d"]:
+                    st.session_state["tab3d_uploader_had_file"] = False
 
         uploaded_file = None
-        if st.session_state["show_uploader_3d"] or not st.session_state["use_sample_3d"]:
+        if st.session_state["show_uploader_3d"]:
             uploaded_file = st.file_uploader(
-                "JSON 파일 선택 (struct_analysis · anastruct_pynite_v1 또는 Pre-FEED 계산기 V91 JSON 직접 지원)",
+                "① FEED → 3D FEA (JSON) DN으로 저장한 구조해석 JSON 파일 선택 (anastruct_pynite_v1)",
                 type=["json"],
                 key="struct_json_uploader_3d",
             )
+            if uploaded_file is not None:
+                st.session_state["tab3d_uploaded_bytes"] = uploaded_file.getvalue()
+                st.session_state["tab3d_uploaded_name"] = uploaded_file.name
+                st.session_state["tab3d_uploader_had_file"] = True
+            elif st.session_state.get("tab3d_uploader_had_file", False):
+                st.session_state["tab3d_uploaded_bytes"] = None
+                st.session_state["tab3d_uploaded_name"] = None
+                st.session_state["tab3d_uploader_had_file"] = False
 
-    if uploaded_file is not None:
-        uploaded_bytes = uploaded_file.getvalue()
-        upload_hash = hashlib.sha256(uploaded_bytes).hexdigest()
-        if upload_hash != st.session_state["last_upload_hash_3d"]:
-            st.session_state["last_upload_hash_3d"] = upload_hash
-            st.session_state["use_sample_3d"] = False
-    else:
-        uploaded_bytes = None
-        if not st.session_state["show_uploader_3d"]:
-            st.session_state["last_upload_hash_3d"] = None
-            st.session_state["use_sample_3d"] = True
+    raw_bytes = st.session_state.get("tab3d_uploaded_bytes")
+    source_label = st.session_state.get("tab3d_uploaded_name")
 
-    prefeed_auto_converted = False
-    if not st.session_state["use_sample_3d"] and uploaded_file is not None and uploaded_bytes is not None:
-        raw_bytes = uploaded_bytes
-        source_label = uploaded_file.name
-        try:
-            data = json.loads(raw_bytes.decode("utf-8-sig"))
-        except Exception as exc:
-            st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
-            st.stop()
-        if is_prefeed_json(data):
-            cache_hash = hashlib.sha256(raw_bytes).hexdigest()
-            if (
-                st.session_state.get("_prefeed_converted_hash_3d") == cache_hash
-                and isinstance(st.session_state.get("_prefeed_converted_data_3d"), dict)
-            ):
-                data = st.session_state["_prefeed_converted_data_3d"]
-            else:
-                data = convert_prefeed_json_to_struct_json(data)
-                st.session_state["_prefeed_converted_hash_3d"] = cache_hash
-                st.session_state["_prefeed_converted_data_3d"] = data
-            prefeed_auto_converted = True
-    else:
-        raw_bytes = sample_json_bytes
-        source_label = "샘플 3연동 온실 모델 (8.0m × 3연동)"
-        data = sample_json
-
-    validation_errors = validate_struct_json(data)
-    if validation_errors:
-        st.error(
-            "지원하지 않는 JSON 구조입니다. `anastruct_pynite_v1` 구조해석 JSON 또는 Pre-FEED 계산기(V91) 내보내기 JSON인지 확인해 주세요.\n\n"
-            + "\n".join(f"- {m}" for m in validation_errors)
+    if not raw_bytes or not source_label:
+        header_slot.markdown(
+            """
+            <div class="wb-title">struct_analysis JSON → PyNite 3D 입체 프레임 교차 검증 워크벤치</div>
+            <div class="wb-meta">FEED 계산기에서 <strong>① FEED → 3D FEA (JSON) DN</strong>으로 내보낸 구조해석 JSON 파일을 업로드하면 3D 입체 프레임 해석이 실행됩니다.</div>
+            """,
+            unsafe_allow_html=True,
         )
-        st.stop()
+        st.info("FEED 계산기에서 '① FEED → 3D FEA (JSON) DN'으로 저장한 구조해석 JSON 파일을 업로드해 주세요.")
+        return
 
-    if prefeed_auto_converted:
-        pf_info = data.get("_prefeed_summary") if isinstance(data.get("_prefeed_summary"), dict) else {}
-        pf_side_kr = MGMT_SIDE_SHORT_KR.get(str(pf_info.get("mgmt_side", "east")), "동측")
-        pf_1d_count = int(pf_info.get("combos_1d_count", len(data.get("results_by_combo", []))))
-        pf_1d_note = (
-            f" · **1D anastruct 기준값({pf_1d_count}개 조합: LC1~LC6, SLS) 자동 산출 완료**"
-            if data.get("_prefeed_1d_auto_solved") and pf_1d_count > 0
-            else ""
+    try:
+        raw_loaded = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
+        return
+
+    data, schema_errors = extract_valid_3d_fea_struct_json(raw_loaded)
+    if data is None:
+        header_slot.markdown(
+            f"""
+            <div class="wb-title">struct_analysis JSON → PyNite 3D 입체 프레임 교차 검증 워크벤치</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(source_label))}</div>
+            """,
+            unsafe_allow_html=True,
         )
-        st.info(
-            f"**Pre-FEED 계산기 JSON 자동 변환 완료** — "
-            f"전체 부지 **{pf_info.get('w_site_m', 0):.1f}m × {pf_info.get('l_site_m', 0):.1f}m** "
-            f"({pf_info.get('site_spans', 2)}연동 × {pf_info.get('span_m', 8.0):.1f}m · "
-            f"관리동 {pf_side_kr} {pf_info.get('mgmt_width_m', 32.0):.1f}m · 복도 {pf_info.get('corridor_w_m', 4.0):.1f}m) "
-            f"메타데이터를 보존하고, 3D FEA 대표 **{pf_info.get('frame_spans_fea', 2)}연동** 골조 및 **A-000 전체 부지 도면** 생성을 활성화했습니다{pf_1d_note}."
-        )
-        if data.get("_prefeed_1d_error"):
-            st.warning(
-                f"Pre-FEED 1D 기준값(`anastruct`) 자동 산출에 실패하여 1D 비교 컬럼이 비어 있을 수 있습니다: {data['_prefeed_1d_error']}"
-            )
+        st.warning(PREFEED_UPLOAD_REJECT_MSG)
+        return
 
     params = extract_model_parameters(data)
     file_hash = hashlib.sha256(raw_bytes).hexdigest()
@@ -10595,7 +10701,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
                 )
     except Exception as exc:
         st.error(f"PyNite 3D 구조해석 중 오류가 발생했습니다: {exc}")
-        st.stop()
+        return
 
     truss_girder_active = bool(result_main.get("truss_girder_active", False))
     eff_truss_h_m = float(result_main.get("effective_truss_h_m", params["truss_height_m"]))
@@ -11470,7 +11576,7 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
     # ---------------------------------------------------------------------------
     st.markdown(
         '<div class="section-heading">4. greenhouse_feed_app 역연동 파일 내보내기</div>'
-        '<div class="section-sub">교차 검증표 CSV, 단일 3D PNG, 선택된 다중 조합 통합 3D PNG, 그리고 greenhouse_feed_app의 "Python 검증 번들/이미지 불러오기"와 바로 호환되는 번들 JSON을 다운로드합니다.</div>',
+        '<div class="section-sub">교차 검증표 CSV, 단일 3D PNG, 선택된 다중 조합 통합 3D PNG, 그리고 greenhouse_feed_app의 "③ 3D FEA → FEED (PNG) UP"과 바로 호환되는 번들 JSON을 다운로드합니다.</div>',
         unsafe_allow_html=True,
     )
 
@@ -11521,75 +11627,62 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         st.error("개별 PNG ZIP 아카이브 생성 중 오류가 발생했습니다.")
         st.code(zip_3d_err_tb, language="text")
 
-    d1, d2, d3, d4, d5 = st.columns(5)
-    with d1:
+    # ② CSV 다운로드 (다크/강조 primary 버튼)
+    csv_btn_col, _csv_sp = st.columns([1.8, 2.2])
+    with csv_btn_col:
         st.download_button(
-            label="교차 검증표 CSV",
+            label="② 3D FEA 결과 → FEED (CSV) DN",
             data=csv_bytes,
             file_name="struct_verification.csv",
             mime="text/csv",
-            width="stretch",
-        )
-    with d2:
-        st.download_button(
-            label=f"단일 3D PNG ({primary_combo})",
-            data=diagram_png_bytes or b"",
-            file_name="pynite_3d_diagrams.png",
-            mime="image/png",
-            disabled=diagram_png_bytes is None,
-            width="stretch",
-        )
-    with d3:
-        st.download_button(
-            label=f"다중 통합 3D PNG ({len(combo_png_items)}개)",
-            data=combined_3d_png_bytes or b"",
-            file_name="pynite_3d_diagrams_multi.png",
-            mime="image/png",
-            disabled=combined_3d_png_bytes is None,
-            width="stretch",
-        )
-    with d4:
-        st.download_button(
-            label=f"개별 PNG 일괄 다운로드 (ZIP · {n_zip_imgs}개)",
-            data=zip_3d_png_bytes or b"",
-            file_name=zip_file_name,
-            mime="application/zip",
-            disabled=zip_3d_png_bytes is None,
-            width="stretch",
-        )
-    with d5:
-        st.download_button(
-            label=f"통합 번들 JSON ({primary_combo})",
-            data=bundle_json_bytes,
-            file_name="struct_verification_bundle.json",
-            mime="application/json",
+            type="primary",
             width="stretch",
         )
 
-    plan_meta: dict[str, Any] | None = None
-    a000_dxf_bytes: bytes | None = None
-    a000_dxf_err: str | None = None
-    a000_preview_png_bytes: bytes | None = None
-    a000_preview_err: str | None = None
-    if EZDXF_AVAILABLE:
-        try:
-            plan_meta = extract_plan_drawing_meta(
-                data=data,
-                params=params,
-                pynite_3d_meta=pynite_3d_meta,
+    # ③ PNG / ZIP / 통합 번들 JSON 그룹 박스
+    with st.container(border=True):
+        st.markdown(
+            '<div style="font-size:0.84rem;font-weight:700;color:#0f172a;margin-bottom:0.5rem;">'
+            '③ 3D FEA → FEED (PNG) DN'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        d2, d3, d4, d5 = st.columns(4)
+        with d2:
+            st.download_button(
+                label=f"단일 3D PNG ({primary_combo})",
+                data=diagram_png_bytes or b"",
+                file_name="pynite_3d_diagrams.png",
+                mime="image/png",
+                disabled=diagram_png_bytes is None,
+                width="stretch",
             )
-            a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
-        except Exception:
-            a000_dxf_err = traceback.format_exc()
-        if a000_dxf_bytes is not None:
-            try:
-                a000_preview_png_bytes, a000_preview_err = render_dxf_preview_png_bytes(
-                    a000_dxf_bytes,
-                    dpi=150,
-                )
-            except Exception:
-                a000_preview_png_bytes = None
-                a000_preview_err = traceback.format_exc()
+        with d3:
+            st.download_button(
+                label=f"다중 통합 3D PNG ({len(combo_png_items)}개)",
+                data=combined_3d_png_bytes or b"",
+                file_name="pynite_3d_diagrams_multi.png",
+                mime="image/png",
+                disabled=combined_3d_png_bytes is None,
+                width="stretch",
+            )
+        with d4:
+            st.download_button(
+                label=f"개별 PNG 일괄 다운로드 (ZIP · {n_zip_imgs}개)",
+                data=zip_3d_png_bytes or b"",
+                file_name=zip_file_name,
+                mime="application/zip",
+                disabled=zip_3d_png_bytes is None,
+                width="stretch",
+            )
+        with d5:
+            st.download_button(
+                label=f"통합 번들 JSON ({primary_combo})",
+                data=bundle_json_bytes,
+                file_name="struct_verification_bundle.json",
+                mime="application/json",
+                width="stretch",
+            )
 
     report_png_items = (
         combo_png_items
@@ -11626,8 +11719,8 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         plotly_force_metric=plotly_force_metric,
         selected_combos=selected_combos if selected_combos else [primary_combo],
         stage_results_list=stage_results_list,
-        a000_png_bytes=a000_preview_png_bytes,
-        a000_meta=plan_meta,
+        a000_png_bytes=None,
+        a000_meta=None,
     )
     rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
     with rep_btn_col:
@@ -11637,12 +11730,12 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
             file_name=report_file_name,
             mime="text/html; charset=utf-8",
             width="stretch",
-            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어, A-000 부지 배치 평면도·남측 입면도가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
+            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
         )
     with rep_guide_col:
         st.markdown(
             '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
-            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장 (A-000 도면 포함)'
+            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
             '</div>',
             unsafe_allow_html=True,
         )
@@ -11696,105 +11789,6 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         )
 
     # ---------------------------------------------------------------------------
-    # A-000 기초 평면도 · 남측 입면도 (ezdxf 자동 생성 & 브라우저 PNG 미리보기)
-    # ---------------------------------------------------------------------------
-    st.markdown(
-        '<div style="margin-top:0.9rem;margin-bottom:0.35rem;font-size:0.95rem;font-weight:700;color:#0f172a;">'
-        'A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    if not EZDXF_AVAILABLE:
-        st.warning(
-            "A-000 DXF 자동 생성 및 도면 미리보기 기능을 사용하려면 `ezdxf` 패키지가 필요합니다.\n\n"
-            f"- 임포트 오류: `{EZDXF_IMPORT_ERROR}`\n"
-            "- 해결 방법: `requirements.txt`에 `ezdxf>=1.3.0`을 추가하거나 `pip install ezdxf>=1.3.0`으로 설치해 주세요."
-        )
-    else:
-        a000_dxf_file_name = (
-            f"{project_prefix}_A-000_plan.dxf" if project_prefix else "A-000_plan.dxf"
-        )
-
-        if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
-            st.error("A-000 DXF 생성 중 오류가 발생했습니다.")
-            if a000_dxf_err:
-                st.code(a000_dxf_err, language="text")
-        else:
-            dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
-            with dxf_btn_col:
-                st.download_button(
-                    label="A-000 기초 평면도 · 남측 입면도 (.dxf)",
-                    data=a000_dxf_bytes,
-                    file_name=a000_dxf_file_name,
-                    mime="application/dxf",
-                    width="stretch",
-                    help="재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 남측 입면도가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
-                )
-            with dxf_guide_col:
-                st.markdown(
-                    '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
-                    '브라우저에서 바로 확인 가능 · 건축사사무소 후편집(관리동 내부 실 배치 등) 시에만 <code>.dxf</code> 파일 전달'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-
-            with st.expander(
-                "A-000 도면 미리보기 (PNG · CAD 불필요)",
-                expanded=(a000_preview_png_bytes is None and a000_preview_err is not None),
-            ):
-                if a000_preview_png_bytes is not None:
-                    side_label_kr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
-                    north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta.get("north_is_urethane") else "표준 외피"
-                    tanks_info = plan_meta.get("tanks") if isinstance(plan_meta.get("tanks"), dict) else {}
-                    hot_d = float(tanks_info.get("hot_buffer_dia_m", 7.7))
-                    cold_d = float(tanks_info.get("cold_buffer_dia_m", 10.6))
-                    comb_d = float(tanks_info.get("combined_buffer_dia_m", max(hot_d, cold_d)))
-                    raw_m3_cap = float(tanks_info.get("raw_tank_m3", 92.0))
-                    raw_cnt_cap = int(tanks_info.get("raw_tank_count", 2))
-                    tank_cfg_val = str(plan_meta.get("buffer_tank_config", "split"))
-                    tank_loc_val = str(plan_meta.get("tank_location", "indoor"))
-                    yard_side_val = str(plan_meta.get("tank_yard_side", "adjacent"))
-                    yard_w_val = float(plan_meta.get("yard_width_m", 0.0))
-                    if tank_cfg_val == "combined":
-                        buf_cap_str = f"냉·온수 겸용 Ø{comb_d:.2f}m"
-                    else:
-                        buf_cap_str = f"온수 Ø{hot_d:.2f}m / 냉수 Ø{cold_d:.2f}m"
-                    loc_cap_str = (
-                        f"옥외 야드({'북측 배면' if yard_side_val == 'north' else '관리동 인접'} {yard_w_val:.0f}m)"
-                        if tank_loc_val == "outdoor" and yard_w_val > 0.0
-                        else "관리동 내부"
-                    )
-                    span_cap = float(plan_meta.get("span_m", 8.0))
-                    spans_cap = int(plan_meta.get("frame_spans", 2))
-                    len_cap = float(plan_meta.get("length_m", 13.5))
-                    mgmt_w_cap = float(plan_meta.get("mgmt_width_m", 32.0))
-                    corr_w_cap = float(plan_meta.get("corridor_w_m", 4.5))
-                    st.image(
-                        a000_preview_png_bytes,
-                        caption=(
-                            f"A-000 1층 평면도 · 남측 입면도 ({plan_meta.get('project_name', '그린하우스 A-000')}) | "
-                            f"재배동 {span_cap:.1f}m×{spans_cap}연동={span_cap * spans_cap:.1f}m "
-                            f"(L={len_cap:.1f}m) · "
-                            f"관리동 {mgmt_w_cap:.1f}m({side_label_kr}) · "
-                            f"중앙 복도 {corr_w_cap:.1f}m · {north_label_kr} · "
-                            f"{loc_cap_str} · {buf_cap_str} / "
-                            f"원수 {raw_m3_cap:.1f}m³×{raw_cnt_cap}기"
-                        ),
-                        width="stretch",
-                    )
-                    if _find_korean_ttf_font()[0] is None:
-                        st.caption(
-                            "※ 현재 실행 서버에 한글 TTF 폰트가 설치되어 있지 않아 PNG 미리보기는 영문/숫자 표기로 표시됩니다. "
-                            "상단에서 다운로드하는 `.dxf` 원본 파일에는 한글 표기가 그대로 포함되어 있습니다."
-                        )
-                else:
-                    st.warning(
-                        "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다."
-                    )
-                    if a000_preview_err:
-                        st.code(a000_preview_err, language="text")
-
-    # ---------------------------------------------------------------------------
     # 하단 엔진 및 건축 인허가 안내 문구 (engine_note 동일)
     # ---------------------------------------------------------------------------
     st.markdown(
@@ -11806,6 +11800,256 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+def _render_a000_drawing_tab() -> None:
+    """`A-000 도면 미리보기 / DXF` 전용 탭을 렌더링합니다 (3D 구조해석 탭과 상태 완전 격리)."""
+    if "a000_show_uploader" not in st.session_state:
+        st.session_state["a000_show_uploader"] = True
+    if "a000_uploaded_bytes" not in st.session_state:
+        st.session_state["a000_uploaded_bytes"] = None
+    if "a000_uploaded_name" not in st.session_state:
+        st.session_state["a000_uploaded_name"] = None
+    if "a000_uploader_had_file" not in st.session_state:
+        st.session_state["a000_uploader_had_file"] = False
+
+    with st.container(border=True):
+        a000_header_slot = st.empty()
+        ub_col, _ub_sp = st.columns([1.8, 4.7])
+        with ub_col:
+            if st.button("④ FEED 결과 (JSON) UP", type="primary", width="stretch", key="btn_upload_a000_feed_json"):
+                st.session_state["a000_show_uploader"] = not st.session_state["a000_show_uploader"]
+                if not st.session_state["a000_show_uploader"]:
+                    st.session_state["a000_uploader_had_file"] = False
+
+        a000_uploaded_file = None
+        if st.session_state["a000_show_uploader"]:
+            a000_uploaded_file = st.file_uploader(
+                "④ FEED 결과 (JSON) DN으로 저장한 결과 JSON 파일 선택",
+                type=["json"],
+                key="a000_feed_result_json_uploader",
+            )
+            if a000_uploaded_file is not None:
+                st.session_state["a000_uploaded_bytes"] = a000_uploaded_file.getvalue()
+                st.session_state["a000_uploaded_name"] = a000_uploaded_file.name
+                st.session_state["a000_uploader_had_file"] = True
+            elif st.session_state.get("a000_uploader_had_file", False):
+                st.session_state["a000_uploaded_bytes"] = None
+                st.session_state["a000_uploaded_name"] = None
+                st.session_state["a000_uploader_had_file"] = False
+
+    a000_raw_bytes = st.session_state.get("a000_uploaded_bytes")
+    a000_source_name = st.session_state.get("a000_uploaded_name")
+
+    if not a000_raw_bytes or not a000_source_name:
+        a000_header_slot.markdown(
+            """
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">FEED 계산기에서 <strong>④ FEED 결과 (JSON) DN</strong>으로 저장한 결과 JSON 파일을 업로드하면 전체 부지 배치 평면도·남측 입면도를 생성합니다.</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.info(A000_UPLOAD_GUIDE_MSG)
+        return
+
+    try:
+        a000_raw_data = json.loads(a000_raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
+        return
+
+    if not is_valid_feed_result_json_for_a000(a000_raw_data):
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.warning(A000_UPLOAD_GUIDE_MSG)
+        return
+
+    if not EZDXF_AVAILABLE:
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.warning(
+            "A-000 DXF 자동 생성 및 도면 미리보기 기능을 사용하려면 `ezdxf` 패키지가 필요합니다.\n\n"
+            f"- 임포트 오류: `{EZDXF_IMPORT_ERROR}`\n"
+            "- 해결 방법: `requirements.txt`에 `ezdxf>=1.3.0`을 추가하거나 `pip install ezdxf>=1.3.0`으로 설치해 주세요."
+        )
+        return
+
+    plan_meta: dict[str, Any] | None = None
+    a000_dxf_bytes: bytes | None = None
+    a000_dxf_err: str | None = None
+    a000_preview_png_bytes: bytes | None = None
+    a000_preview_err: str | None = None
+
+    try:
+        plan_meta = extract_plan_drawing_meta(
+            data=a000_raw_data,
+            params=None,
+            pynite_3d_meta=None,
+        )
+        a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
+    except Exception:
+        a000_dxf_err = traceback.format_exc()
+
+    if a000_dxf_bytes is not None:
+        try:
+            a000_preview_png_bytes, a000_preview_err = render_dxf_preview_png_bytes(
+                a000_dxf_bytes,
+                dpi=150,
+            )
+        except Exception:
+            a000_preview_png_bytes = None
+            a000_preview_err = traceback.format_exc()
+
+    a000_prefix = sanitize_filename_prefix(extract_project_prefix(a000_raw_data))
+    a000_dxf_file_name = (
+        f"{a000_prefix}_A-000_plan.dxf" if a000_prefix else "A-000_plan.dxf"
+    )
+
+    if plan_meta is not None:
+        span_hdr = float(plan_meta.get("span_m", 8.0))
+        spans_hdr = int(plan_meta.get("frame_spans", 2))
+        len_hdr = float(plan_meta.get("length_m", 13.5))
+        side_hdr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
+        mgmt_w_hdr = float(plan_meta.get("mgmt_width_m", 32.0))
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">
+                파일: {html.escape(str(a000_source_name))} &nbsp;·&nbsp;
+                재배동 {span_hdr:.1f}m × {spans_hdr}연동 = {span_hdr * spans_hdr:.1f}m (L={len_hdr:.1f}m) &nbsp;·&nbsp;
+                관리동 {mgmt_w_hdr:.1f}m ({side_hdr})
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    if a000_dxf_err is not None or a000_dxf_bytes is None or plan_meta is None:
+        st.error("A-000 DXF 생성 중 오류가 발생했습니다.")
+        if a000_dxf_err:
+            st.code(a000_dxf_err, language="text")
+        return
+
+    dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
+    with dxf_btn_col:
+        st.download_button(
+            label="A-000 기초 평면도 · 남측 입면도 (.dxf)",
+            data=a000_dxf_bytes,
+            file_name=a000_dxf_file_name,
+            mime="application/dxf",
+            type="primary",
+            width="stretch",
+            help="재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 남측 입면도가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
+        )
+    with dxf_guide_col:
+        st.markdown(
+            '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
+            '브라우저에서 바로 확인 가능 · 건축사사무소 후편집(관리동 내부 실 배치 등) 시에만 <code>.dxf</code> 파일 전달'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("A-000 도면 미리보기 (PNG · CAD 불필요)", expanded=True):
+        if a000_preview_png_bytes is not None:
+            side_label_kr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
+            north_label_kr = "북측 100mm 우레탄 판넬" if plan_meta.get("north_is_urethane") else "표준 외피"
+            tanks_info = plan_meta.get("tanks") if isinstance(plan_meta.get("tanks"), dict) else {}
+            hot_d = float(tanks_info.get("hot_buffer_dia_m", 7.7))
+            cold_d = float(tanks_info.get("cold_buffer_dia_m", 10.6))
+            comb_d = float(tanks_info.get("combined_buffer_dia_m", max(hot_d, cold_d)))
+            raw_m3_cap = float(tanks_info.get("raw_tank_m3", 92.0))
+            raw_cnt_cap = int(tanks_info.get("raw_tank_count", 2))
+            tank_cfg_val = str(plan_meta.get("buffer_tank_config", "split"))
+            tank_loc_val = str(plan_meta.get("tank_location", "indoor"))
+            yard_side_val = str(plan_meta.get("tank_yard_side", "adjacent"))
+            yard_w_val = float(plan_meta.get("yard_width_m", 0.0))
+            if tank_cfg_val == "combined":
+                buf_cap_str = f"냉·온수 겸용 Ø{comb_d:.2f}m"
+            else:
+                buf_cap_str = f"온수 Ø{hot_d:.2f}m / 냉수 Ø{cold_d:.2f}m"
+            loc_cap_str = (
+                f"옥외 야드({'북측 배면' if yard_side_val == 'north' else '관리동 인접'} {yard_w_val:.0f}m)"
+                if tank_loc_val == "outdoor" and yard_w_val > 0.0
+                else "관리동 내부"
+            )
+            span_cap = float(plan_meta.get("span_m", 8.0))
+            spans_cap = int(plan_meta.get("frame_spans", 2))
+            len_cap = float(plan_meta.get("length_m", 13.5))
+            mgmt_w_cap = float(plan_meta.get("mgmt_width_m", 32.0))
+            corr_w_cap = float(plan_meta.get("corridor_w_m", 4.5))
+            st.image(
+                a000_preview_png_bytes,
+                caption=(
+                    f"A-000 1층 평면도 · 남측 입면도 ({plan_meta.get('project_name', '그린하우스 A-000')}) | "
+                    f"재배동 {span_cap:.1f}m×{spans_cap}연동={span_cap * spans_cap:.1f}m "
+                    f"(L={len_cap:.1f}m) · "
+                    f"관리동 {mgmt_w_cap:.1f}m({side_label_kr}) · "
+                    f"중앙 복도 {corr_w_cap:.1f}m · {north_label_kr} · "
+                    f"{loc_cap_str} · {buf_cap_str} / "
+                    f"원수 {raw_m3_cap:.1f}m³×{raw_cnt_cap}기"
+                ),
+                width="stretch",
+            )
+            if _find_korean_ttf_font()[0] is None:
+                st.caption(
+                    "※ 현재 실행 서버에 한글 TTF 폰트가 설치되어 있지 않아 PNG 미리보기는 영문/숫자 표기로 표시됩니다. "
+                    "상단에서 다운로드하는 `.dxf` 원본 파일에는 한글 표기가 그대로 포함되어 있습니다."
+                )
+        else:
+            st.warning(
+                "A-000 도면 PNG 미리보기 렌더링에 실패했습니다. 상단의 다운로드 버튼으로 `.dxf` 원본 파일은 정상 저장할 수 있습니다."
+            )
+            if a000_preview_err:
+                st.code(a000_preview_err, language="text")
+
+
+def run_pynite_3d_app(embedded: bool = False) -> None:
+    """PyNiteFEA 3D 입체 프레임 교차 검증기 및 A-000 도면 미리보기/DXF 분리 탭 UI를 실행합니다."""
+    _ = embedded
+    inject_workbench_theme()
+
+    st.markdown(
+        f"""
+        <div class="top-bar">
+            <div class="top-bar-brand">온실 3D 입체 프레임 구조해석 교차 검증기</div>
+            <div class="top-bar-meta">PyNiteFEA 3D ({html.escape(PYNITE_IMPORT_NAME or '미설치')}) · KDS 41 12 00 · kN, m</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    tab_3d_verify, tab_a000_draw = st.tabs([
+        "3D 구조해석 교차 검증",
+        "A-000 도면 미리보기 / DXF",
+    ])
+    with tab_3d_verify:
+        _render_3d_verification_tab()
+    with tab_a000_draw:
+        _render_a000_drawing_tab()
 
 
 def _resolve_admin_password() -> tuple[str | None, str]:
