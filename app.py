@@ -2511,7 +2511,7 @@ def build_3d_diagram_png_bytes(
             f"PyNite 3D Frame Analysis - {combo_id}: {formula_ascii}  (Scale x{scale_factor:.1f})",
             fontsize=12.6,
             fontweight="bold",
-            color="#0f172a",
+            color="#1e3a8a",
             y=0.975,
         )
         summary_parts = [
@@ -2533,11 +2533,11 @@ def build_3d_diagram_png_bytes(
             ha="center",
             va="center",
             fontsize=8.6,
-            color="#334155",
+            color="#1e3a8a",
             bbox=dict(
                 boxstyle="round,pad=0.32",
-                facecolor="#f8fafc",
-                edgecolor="#e2e8f0",
+                facecolor="#f8fbff",
+                edgecolor="#bfdbfe",
                 linewidth=0.9,
             ),
         )
@@ -3454,7 +3454,7 @@ def build_combined_3d_png_bytes(
         draw.text(
             (outer_pad, 24),
             f"PyNite 3D Multi-Combo Diagrams ({combo_list_str})",
-            fill="#0F172A",
+            fill="#1E3A8A",
             font=banner_font,
         )
 
@@ -3466,8 +3466,8 @@ def build_combined_3d_png_bytes(
             x1 = x0 + box_w
             y1 = y0 + box_h
 
-            draw.rectangle([x0, y0, x1, y1], fill="#FFFFFF", outline="#CBD5E1", width=2)
-            draw.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + cell_header_h], fill="#F8FAFC")
+            draw.rectangle([x0, y0, x1, y1], fill="#FFFFFF", outline="#BFDBFE", width=2)
+            draw.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + cell_header_h], fill="#F8FBFF")
             draw.line([x0 + 1, y0 + cell_header_h, x1 - 1, y0 + cell_header_h], fill="#E2E8F0", width=2)
 
             res = result_3d["combo_results"][cid]
@@ -4973,8 +4973,8 @@ def build_3d_html_report_bytes(
         a000_section_html = (
             '<section class="card avoid-break page-break-before-print a000-drawing-section">'
             '<h2 class="sec-heading">'
-            "4. 부지 배치 평면도 및 남측 입면도 (A-000) "
-            '<span class="sec-count-tag">UNIT: mm</span>'
+            '<span>4. 부지 배치 평면도 및 남측 입면도 (A-000)</span>'
+            '<span class="sec-count-tag">SITE PLAN &amp; ELEVATION · UNIT: mm</span>'
             "</h2>"
             '<p class="sec-sub">'
             f"프로젝트: <strong>{html.escape(a000_proj)}</strong> · "
@@ -5019,7 +5019,7 @@ def build_3d_html_report_bytes(
     body {{
       margin: 0;
       padding: 0;
-      background: #f1f5f9;
+      background: #eef2f7;
       color: #0f172a;
       font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       font-size: 13px;
@@ -5030,15 +5030,19 @@ def build_3d_html_report_bytes(
     .page-shell {{
       max-width: 1120px;
       margin: 22px auto 40px auto;
-      padding: 0 18px;
+      padding: 26px 28px 30px 28px;
+      background: #ffffff;
+      border: 1px solid #dbe4f0;
+      border-radius: 10px;
+      box-shadow: 0 4px 18px rgba(30, 58, 138, 0.06);
     }}
     .cover-header {{
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 58%, #0f4c81 100%);
-      color: #f8fafc;
-      border-radius: 14px;
-      padding: 24px 28px;
+      background: #ffffff;
+      color: #0f172a;
+      border-top: 3.5px solid #1e3a8a;
+      border-bottom: 1.5px solid #1e3a8a;
+      padding: 16px 2px 16px 2px;
       margin-bottom: 18px;
-      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
     }}
     .cover-top {{
       display: flex;
@@ -5047,120 +5051,162 @@ def build_3d_html_report_bytes(
       gap: 16px;
       flex-wrap: wrap;
     }}
+    .cover-title-block {{
+      flex: 1 1 460px;
+      min-width: 280px;
+    }}
     .cover-eyebrow {{
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #93c5fd;
+      letter-spacing: 0.02em;
+      color: #1d4ed8;
       margin-bottom: 6px;
     }}
     .cover-title {{
       margin: 0;
-      font-size: 24px;
+      font-size: 23px;
       font-weight: 800;
       letter-spacing: -0.02em;
-      color: #ffffff;
+      color: #0f172a;
+      border-left: 4px solid #1e3a8a;
+      padding-left: 11px;
+      line-height: 1.25;
     }}
     .cover-sub {{
-      margin: 6px 0 0 0;
-      font-size: 12.5px;
-      color: #cbd5e1;
+      margin: 8px 0 0 0;
+      font-size: 12px;
+      color: #475569;
+    }}
+    .cover-right-col {{
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+    }}
+    .cover-meta-box {{
+      background: #f8fbff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 8px 13px;
+      font-size: 11.2px;
+      line-height: 1.6;
+      color: #334155;
+      text-align: right;
+      min-width: 230px;
+    }}
+    .cover-meta-box strong {{
+      color: #1e3a8a;
+      font-weight: 700;
     }}
     .print-btn {{
       appearance: none;
-      border: 1px solid rgba(255, 255, 255, 0.3);
-      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid #1e3a8a;
+      background: #1e3a8a;
       color: #ffffff;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 700;
-      padding: 9px 15px;
-      border-radius: 8px;
+      padding: 7px 14px;
+      border-radius: 6px;
       cursor: pointer;
       white-space: nowrap;
     }}
     .print-btn:hover {{
-      background: rgba(255, 255, 255, 0.24);
+      background: #1d4ed8;
+      border-color: #1d4ed8;
     }}
     .kpi-grid {{
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 18px;
+      gap: 0;
+      margin-top: 15px;
+      background: #f8fbff;
+      border: 1px solid #cbd5e1;
+      border-top: 2px solid #1e3a8a;
+      border-radius: 6px;
+      overflow: hidden;
     }}
     .kpi-box {{
-      background: rgba(255, 255, 255, 0.09);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 10px;
-      padding: 10px 12px;
+      padding: 11px 14px;
+      border-right: 1px solid #e2e8f0;
+    }}
+    .kpi-box:last-child {{
+      border-right: none;
     }}
     .kpi-label {{
       font-size: 11px;
-      color: #bae6fd;
+      color: #64748b;
       font-weight: 600;
       margin-bottom: 4px;
     }}
     .kpi-val {{
-      font-size: 13px;
-      font-weight: 700;
-      color: #ffffff;
-      line-height: 1.4;
+      font-size: 14px;
+      font-weight: 800;
+      color: #1e3a8a;
+      line-height: 1.35;
     }}
     .kpi-sub {{
       font-size: 11px;
-      color: #cbd5e1;
-      margin-top: 3px;
-      line-height: 1.35;
+      color: #475569;
+      margin-top: 4px;
+      line-height: 1.38;
     }}
     .card {{
       background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 18px 20px;
+      border: 1px solid #dbe4f0;
+      border-radius: 8px;
+      padding: 16px 18px;
       margin-bottom: 16px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }}
     .avoid-break {{
       page-break-inside: avoid;
       break-inside: avoid;
     }}
     .sec-heading {{
-      margin: 0 0 4px 0;
-      font-size: 17px;
-      font-weight: 800;
-      color: #0f172a;
-      border-left: 4px solid #0284c7;
-      padding-left: 10px;
-    }}
-    .sub-heading {{
-      margin: 0 0 4px 0;
+      margin: 0 0 10px 0;
       font-size: 14.5px;
       font-weight: 700;
-      color: #0f172a;
+      color: #ffffff;
+      background: #1e3a8a;
+      border: none;
+      border-radius: 4px;
+      padding: 7px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      letter-spacing: -0.01em;
+    }}
+    .sub-heading {{
+      margin: 0 0 6px 0;
+      font-size: 13.8px;
+      font-weight: 700;
+      color: #1e3a8a;
+      border-left: 3.5px solid #1e3a8a;
+      padding-left: 9px;
     }}
     .sec-sub, .stage-desc {{
       margin: 0 0 10px 0;
-      font-size: 12.2px;
+      font-size: 12px;
       color: #475569;
     }}
     .notice-box {{
       background: #eff6ff;
       border: 1px solid #bfdbfe;
-      border-left: 4px solid #2563eb;
+      border-left: 3.5px solid #1e3a8a;
       color: #1e3a8a;
-      border-radius: 8px;
-      padding: 9px 12px;
-      font-size: 12px;
-      font-weight: 500;
-      margin: 8px 0 12px 0;
-    }}
-    .ref-banner {{
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
+      border-radius: 6px;
       padding: 8px 12px;
       font-size: 12px;
-      color: #334155;
+      font-weight: 500;
+      margin: 8px 0 11px 0;
+    }}
+    .ref-banner {{
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #1e3a8a;
       margin-bottom: 10px;
     }}
     .table-wrap {{
@@ -5173,16 +5219,18 @@ def build_3d_html_report_bytes(
       font-size: 11.8px;
     }}
     .report-table th, .report-table td {{
-      border: 1px solid #cbd5e1;
-      padding: 6px 8px;
+      border: 1px solid #e2e8f0;
+      padding: 6.5px 8px;
       text-align: left;
       vertical-align: middle;
     }}
     .report-table thead th {{
-      background: #f1f5f9;
-      color: #1e293b;
+      background: #f8fbff;
+      color: #1e3a8a;
       font-weight: 700;
       white-space: nowrap;
+      border-top: 1.5px solid #1e3a8a;
+      border-bottom: 1.5px solid #1e3a8a;
     }}
     .report-table td.num {{
       text-align: right;
@@ -5198,8 +5246,8 @@ def build_3d_html_report_bytes(
     }}
     .stage-table th.metric-col, .stage-table th.metric-name {{
       width: 21%;
-      background: #f8fafc;
-      color: #1e293b;
+      background: #f8fbff;
+      color: #1e3a8a;
       font-weight: 700;
       white-space: normal;
       word-break: keep-all;
@@ -5211,12 +5259,13 @@ def build_3d_html_report_bytes(
       line-height: 1.35;
     }}
     .stage-table th.stage-final-head {{
-      background: #e0f2fe !important;
-      color: #0369a1 !important;
+      background: #dbeafe !important;
+      color: #1e3a8a !important;
     }}
     .stage-table td.stage-final-col {{
-      background: #f0f9ff;
-      font-weight: 600;
+      background: #eff6ff;
+      color: #1e3a8a;
+      font-weight: 700;
     }}
     .stage-table td.stage-text {{
       white-space: normal;
@@ -5236,8 +5285,8 @@ def build_3d_html_report_bytes(
       word-break: keep-all;
     }}
     .stage-table td.delta-up {{
-      background: #fff7ed !important;
-      color: #c2410c !important;
+      background: #fffbeb !important;
+      color: #b45309 !important;
       font-weight: 700;
       text-align: center;
       white-space: normal;
@@ -5250,8 +5299,8 @@ def build_3d_html_report_bytes(
       word-break: keep-all;
     }}
     .cross-table th.metric-col, .cross-table th.metric-name {{
-      background: #f8fafc;
-      color: #1e293b;
+      background: #f8fbff;
+      color: #1e3a8a;
       font-weight: 600;
       white-space: nowrap;
     }}
@@ -5270,9 +5319,9 @@ def build_3d_html_report_bytes(
     }}
     .formula-note {{
       margin-top: 8px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 6px;
       padding: 7px 10px;
       font-size: 11px;
       color: #475569;
@@ -5288,7 +5337,8 @@ def build_3d_html_report_bytes(
     }}
     .combo-card {{
       border: 1px solid #cbd5e1;
-      border-radius: 10px;
+      border-top: 2.5px solid #1e3a8a;
+      border-radius: 8px;
       padding: 12px;
       background: #ffffff;
     }}
@@ -5311,20 +5361,22 @@ def build_3d_html_report_bytes(
       margin-left: 4px;
     }}
     .badge-uls {{
-      background: #dbeafe;
-      color: #1d4ed8;
+      background: #fef3c7;
+      color: #b45309;
+      border: 1px solid #fcd34d;
     }}
     .scale-tag {{
       font-size: 11px;
       font-weight: 600;
-      color: #475569;
-      background: #f1f5f9;
+      color: #1e3a8a;
+      background: #eff6ff;
+      border: 1px solid #dbeafe;
       padding: 2px 7px;
       border-radius: 4px;
     }}
     .combo-img-box {{
       border: 1px solid #e2e8f0;
-      border-radius: 8px;
+      border-radius: 6px;
       overflow: hidden;
       background: #ffffff;
       margin-bottom: 8px;
@@ -5341,9 +5393,9 @@ def build_3d_html_report_bytes(
       margin-bottom: 8px;
     }}
     .metric-pill {{
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 6px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 5px;
       padding: 5px 8px;
       display: flex;
       flex-direction: column;
@@ -5363,25 +5415,25 @@ def build_3d_html_report_bytes(
     .m-v {{
       font-size: 11.6px;
       font-weight: 700;
-      color: #0f172a;
+      color: #1e3a8a;
       font-variant-numeric: tabular-nums;
     }}
     .combo-explain {{
       margin: 0;
       font-size: 11.5px;
       color: #334155;
-      background: #f8fafc;
-      border-radius: 6px;
+      background: #f8fbff;
+      border-radius: 5px;
       padding: 6px 9px;
-      border-left: 3px solid #94a3b8;
+      border-left: 3px solid #1e3a8a;
     }}
     .viewer-toolbar {{
       display: grid;
       grid-template-columns: 1.25fr 1.35fr 1.15fr;
       gap: 10px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 8px;
       padding: 10px 12px;
       margin-bottom: 10px;
     }}
@@ -5397,25 +5449,26 @@ def build_3d_html_report_bytes(
       gap: 6px;
       font-size: 11px;
       font-weight: 700;
-      color: #475569;
+      color: #1e3a8a;
     }}
     .sec-count-tag {{
       display: inline-block;
-      margin-left: 6px;
+      margin-left: auto;
       padding: 2px 8px;
-      border-radius: 6px;
-      background: #e0f2fe;
-      color: #0369a1;
-      font-size: 12px;
-      font-weight: 700;
-      vertical-align: middle;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #dbeafe;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
     }}
     .ctrl-count {{
       display: inline-block;
       padding: 1px 6px;
-      border-radius: 5px;
-      background: #e2e8f0;
-      color: #1e293b;
+      border-radius: 4px;
+      background: #dbeafe;
+      color: #1e3a8a;
       font-size: 10.5px;
       font-weight: 700;
     }}
@@ -5424,7 +5477,7 @@ def build_3d_html_report_bytes(
       width: 100%;
       padding: 7px 9px;
       border: 1px solid #cbd5e1;
-      border-radius: 7px;
+      border-radius: 6px;
       background: #ffffff;
       color: #0f172a;
       font-size: 12px;
@@ -5432,9 +5485,9 @@ def build_3d_html_report_bytes(
       font-family: inherit;
     }}
     .viewer-metrics-bar {{
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 6px;
       padding: 8px 11px;
       font-size: 11.5px;
       color: #334155;
@@ -5442,19 +5495,19 @@ def build_3d_html_report_bytes(
       line-height: 1.55;
     }}
     .plotly-interactive-wrap {{
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
+      border: 1px solid #dbeafe;
+      border-radius: 8px;
       padding: 6px;
       background: #ffffff;
     }}
     .print-only-note {{
       display: none;
-      background: #f8fafc;
-      border: 1px dashed #94a3b8;
-      border-radius: 8px;
+      background: #f8fbff;
+      border: 1px dashed #93c5fd;
+      border-radius: 6px;
       padding: 12px 14px;
       font-size: 11.5px;
-      color: #475569;
+      color: #1e3a8a;
     }}
     .muted-note {{
       color: #64748b;
@@ -5467,7 +5520,7 @@ def build_3d_html_report_bytes(
     .a000-drawing-box {{
       background: #ffffff;
       border: 1px solid #cbd5e1;
-      border-radius: 8px;
+      border-radius: 6px;
       padding: 8px;
       text-align: center;
       overflow: hidden;
@@ -5481,27 +5534,38 @@ def build_3d_html_report_bytes(
     .a000-caption {{
       margin-top: 8px;
       padding: 8px 10px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 7px;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 6px;
       font-size: 11.2px;
       line-height: 1.55;
-      color: #475569;
+      color: #334155;
     }}
     .disclaimer-footer {{
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-left: 4px solid #475569;
-      border-radius: 10px;
-      padding: 13px 16px;
+      background: #fffbeb;
+      border: 1px solid #f59e0b;
+      border-left: 4px solid #d97706;
+      border-radius: 6px;
+      padding: 12px 15px;
       font-size: 11.5px;
-      color: #334155;
+      color: #78350f;
       line-height: 1.65;
       margin-top: 12px;
     }}
+    .disclaimer-footer strong {{
+      color: #b45309;
+    }}
     @media (max-width: 820px) {{
+      .page-shell {{
+        padding: 16px 14px;
+        margin: 0;
+        border-radius: 0;
+      }}
       .kpi-grid {{
         grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+      .kpi-box {{
+        border-bottom: 1px solid #e2e8f0;
       }}
       .combo-grid {{
         grid-template-columns: 1fr;
@@ -5513,22 +5577,35 @@ def build_3d_html_report_bytes(
         grid-template-columns: 1fr;
       }}
     }}
+    .eval-card {{
+      border: 1px solid #bfdbfe;
+      border-top: 2.5px solid #1e3a8a;
+      background: #ffffff;
+    }}
     .eval-head-row {{
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #e2e8f0;
     }}
     .eval-head-row .sec-heading {{
       margin: 0;
+      background: transparent;
+      color: #1e3a8a;
+      padding: 0 0 0 9px;
+      border-left: 3.5px solid #1e3a8a;
+      border-radius: 0;
+      font-size: 14px;
     }}
     .eval-badge {{
       display: inline-block;
-      padding: 4px 10px;
-      border-radius: 6px;
-      font-size: 11.5px;
+      padding: 3px 10px;
+      border-radius: 5px;
+      font-size: 11.2px;
       font-weight: 800;
       letter-spacing: -0.01em;
     }}
@@ -5538,9 +5615,9 @@ def build_3d_html_report_bytes(
       border: 1px solid #a7f3d0;
     }}
     .eval-badge-warn {{
-      background: #fff7ed;
-      color: #c2410c;
-      border: 1px solid #fed7aa;
+      background: #fffbeb;
+      color: #b45309;
+      border: 1px solid #f59e0b;
     }}
     .eval-badge-danger {{
       background: #fff1f2;
@@ -5548,7 +5625,7 @@ def build_3d_html_report_bytes(
       border: 1px solid #fecdd3;
     }}
     .eval-headline {{
-      border-radius: 8px;
+      border-radius: 6px;
       padding: 9px 12px;
       font-size: 12.2px;
       font-weight: 600;
@@ -5562,7 +5639,7 @@ def build_3d_html_report_bytes(
     }}
     .eval-headline-warn {{
       background: #fffbeb;
-      border: 1px solid #fde68a;
+      border: 1px solid #f59e0b;
       color: #78350f;
     }}
     .eval-headline-danger {{
@@ -5577,7 +5654,7 @@ def build_3d_html_report_bytes(
       margin-bottom: 10px;
     }}
     .eval-box {{
-      border-radius: 9px;
+      border-radius: 7px;
       padding: 10px 12px;
     }}
     .eval-box-pos {{
@@ -5586,9 +5663,9 @@ def build_3d_html_report_bytes(
       border-top: 3px solid #059669;
     }}
     .eval-box-warn {{
-      background: #fff7ed;
-      border: 1px solid #fed7aa;
-      border-top: 3px solid #ea580c;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-top: 3px solid #d97706;
     }}
     .eval-box-title {{
       font-size: 12px;
@@ -5599,7 +5676,7 @@ def build_3d_html_report_bytes(
       color: #047857;
     }}
     .eval-box-warn .eval-box-title {{
-      color: #c2410c;
+      color: #b45309;
     }}
     .eval-box ul {{
       margin: 0;
@@ -5615,15 +5692,15 @@ def build_3d_html_report_bytes(
       margin-bottom: 0;
     }}
     .eval-actions-wrap {{
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-radius: 9px;
+      background: #f8fbff;
+      border: 1px solid #bfdbfe;
+      border-radius: 7px;
       padding: 10px 12px;
     }}
     .eval-actions-title {{
       font-size: 12px;
       font-weight: 800;
-      color: #0f172a;
+      color: #1e3a8a;
       margin-bottom: 6px;
     }}
     .eval-actions-grid {{
@@ -5641,10 +5718,10 @@ def build_3d_html_report_bytes(
     }}
     .eval-action-item code {{
       font-size: 10.5px;
-      background: #e2e8f0;
+      background: #dbeafe;
       padding: 1px 4px;
       border-radius: 4px;
-      color: #0f172a;
+      color: #1e3a8a;
     }}
     .eval-check {{
       display: inline-flex;
@@ -5654,7 +5731,7 @@ def build_3d_html_report_bytes(
       height: 16px;
       min-width: 16px;
       border-radius: 4px;
-      background: #0284c7;
+      background: #1e3a8a;
       color: #ffffff;
       font-size: 10px;
       font-weight: 800;
@@ -5663,7 +5740,7 @@ def build_3d_html_report_bytes(
     .eval-baseline-note {{
       margin-top: 8px;
       padding-top: 6px;
-      border-top: 1px dashed #cbd5e1;
+      border-top: 1px dashed #bfdbfe;
       font-size: 11px;
       color: #475569;
     }}
@@ -5681,6 +5758,9 @@ def build_3d_html_report_bytes(
         max-width: none;
         margin: 0;
         padding: 0;
+        border: none;
+        box-shadow: none;
+        border-radius: 0;
       }}
       .no-print {{
         display: none !important;
@@ -5690,41 +5770,43 @@ def build_3d_html_report_bytes(
         break-before: page;
       }}
       .cover-header {{
-        border-radius: 8px;
-        padding: 11px 14px;
-        box-shadow: none;
-        margin-bottom: 8px;
+        padding: 8px 0 9px 0;
+        margin-bottom: 9px;
       }}
       .cover-eyebrow {{
         font-size: 9px;
         margin-bottom: 3px;
       }}
       .cover-title {{
-        font-size: 16.5px;
+        font-size: 16px;
+        padding-left: 8px;
       }}
       .cover-sub {{
-        font-size: 9.5px;
-        margin-top: 3px;
+        font-size: 9.2px;
+        margin-top: 4px;
+      }}
+      .cover-meta-box {{
+        padding: 5px 9px;
+        font-size: 8.6px;
+        min-width: 175px;
       }}
       .kpi-grid {{
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 5px;
-        margin-top: 7px;
+        margin-top: 8px;
       }}
       .kpi-box {{
-        padding: 5px 7px;
-        border-radius: 7px;
+        padding: 6px 8px;
       }}
       .kpi-label {{
-        font-size: 8.8px;
+        font-size: 8.5px;
         margin-bottom: 2px;
       }}
       .kpi-val {{
-        font-size: 10.5px;
-        line-height: 1.3;
+        font-size: 10.8px;
+        line-height: 1.28;
       }}
       .kpi-sub {{
-        font-size: 8.8px;
+        font-size: 8.4px;
         margin-top: 2px;
         line-height: 1.28;
       }}
@@ -5732,28 +5814,32 @@ def build_3d_html_report_bytes(
         box-shadow: none;
         padding: 9px 11px;
         margin-bottom: 8px;
-        border-radius: 8px;
+        border-radius: 6px;
       }}
       .sec-heading {{
-        font-size: 12.5px;
-        margin-bottom: 3px;
-        padding-left: 8px;
+        font-size: 11.2px;
+        margin-bottom: 6px;
+        padding: 5px 10px;
+      }}
+      .sec-count-tag {{
+        font-size: 8.2px;
+        padding: 1px 6px;
       }}
       .sub-heading {{
-        font-size: 11.5px;
+        font-size: 10.8px;
       }}
       .sec-sub, .stage-desc {{
-        font-size: 9.5px;
+        font-size: 9.2px;
         margin-bottom: 6px;
       }}
       .notice-box {{
         padding: 5px 8px;
-        font-size: 9.2px;
+        font-size: 9px;
         margin: 4px 0 6px 0;
       }}
       .ref-banner {{
         padding: 4.5px 8px;
-        font-size: 9.2px;
+        font-size: 9px;
         margin-bottom: 6px;
       }}
       .table-wrap {{
@@ -5783,14 +5869,18 @@ def build_3d_html_report_bytes(
       }}
       .eval-head-row {{
         margin-bottom: 5px;
+        padding-bottom: 5px;
+      }}
+      .eval-head-row .sec-heading {{
+        font-size: 11px;
       }}
       .eval-badge {{
         padding: 2px 7px;
-        font-size: 9.2px;
+        font-size: 8.8px;
       }}
       .eval-headline {{
         padding: 6px 8px;
-        font-size: 9.5px;
+        font-size: 9.3px;
         line-height: 1.38;
         margin-bottom: 6px;
       }}
@@ -5801,10 +5891,10 @@ def build_3d_html_report_bytes(
       }}
       .eval-box {{
         padding: 6px 8px;
-        border-radius: 7px;
+        border-radius: 5px;
       }}
       .eval-box-title {{
-        font-size: 9.5px;
+        font-size: 9.2px;
         margin-bottom: 3px;
       }}
       .eval-box ul {{
@@ -5817,10 +5907,10 @@ def build_3d_html_report_bytes(
       }}
       .eval-actions-wrap {{
         padding: 6px 8px;
-        border-radius: 7px;
+        border-radius: 5px;
       }}
       .eval-actions-title {{
-        font-size: 9.5px;
+        font-size: 9.2px;
         margin-bottom: 4px;
       }}
       .eval-actions-grid {{
@@ -5888,6 +5978,10 @@ def build_3d_html_report_bytes(
         font-size: 8.6px;
         line-height: 1.4;
       }}
+      .disclaimer-footer {{
+        padding: 7px 10px;
+        font-size: 8.8px;
+      }}
     }}
   </style>
 </head>
@@ -5895,15 +5989,23 @@ def build_3d_html_report_bytes(
   <div class="page-shell">
     <header class="cover-header avoid-break">
       <div class="cover-top">
-        <div>
-          <div class="cover-eyebrow">3D Space Frame Structural Cross-Verification Report</div>
-          <h1 class="cover-title">3D 구조해석 교차 검증 리포트</h1>
+        <div class="cover-title-block">
+          <div class="cover-eyebrow">스마트팜 온실 3D 구조해석 교차 검증 리포트 · PyNiteFEA 3D</div>
+          <h1 class="cover-title">{html.escape(project_name or "3D 구조해석 교차 검증 리포트")}</h1>
           <p class="cover-sub">
-            원본 모델: {html.escape(source_label)} &nbsp;|&nbsp;
-            생성 시각: {html.escape(generated_at)}
+            적용 설계기준: KDS 41 12 00 &nbsp;·&nbsp;
+            원본 모델: {html.escape(source_label)} &nbsp;·&nbsp;
+            해석 단위: kN, m
           </p>
         </div>
-        <button type="button" class="print-btn no-print" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
+        <div class="cover-right-col">
+          <div class="cover-meta-box">
+            <div>검토 구분: <strong>3D 입체 프레임 교차 검증</strong></div>
+            <div>지배 ULS 조합: <strong>{html.escape(governing_uls)}</strong></div>
+            <div>문서 생성: {html.escape(generated_at)}</div>
+          </div>
+          <button type="button" class="print-btn no-print" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
+        </div>
       </div>
       <div class="kpi-grid">
         <div class="kpi-box">
@@ -5930,7 +6032,10 @@ def build_3d_html_report_bytes(
     </header>
 
     <section class="card avoid-break">
-      <h2 class="sec-heading">1-1. 단계별 구조 보강 효과 비교 (쉬운 요약 · 기준 조합 {html.escape(stage_combo_id)})</h2>
+      <h2 class="sec-heading">
+        <span>1-1. 단계별 구조 보강 효과 비교 (쉬운 요약 · 기준 조합 {html.escape(stage_combo_id)})</span>
+        <span class="sec-count-tag">STAGE REINFORCEMENT SUMMARY</span>
+      </h2>
       <div class="notice-box">
         ※ 1D와 3D의 큰 차이는 계산 오류가 아니라, 아래 2~4단계의 보강 부재(하현재·트러스·X-가새)가 힘을 나누어 받기 때문에 발생하는 정상적인 저감 효과입니다.
       </div>
@@ -5943,13 +6048,19 @@ def build_3d_html_report_bytes(
     {stage_details_html}
 
     <section class="card">
-      <h2 class="sec-heading">2. 다중 조합 3D 비교 그리드 ({len(combo_png_items)}개 전체 · 변형 형상 및 지점 반력)</h2>
+      <h2 class="sec-heading">
+        <span>2. 다중 조합 3D 비교 그리드 ({len(combo_png_items)}개 전체 · 변형 형상 및 지점 반력)</span>
+        <span class="sec-count-tag">MULTI-COMBO 3D GRID</span>
+      </h2>
       <p class="sec-sub">선택된 모든 하중 조합의 3D 변형 형상, 주요 단면력, 양압(인발) 여부 및 보강 부재 축력을 한눈에 비교합니다.</p>
       {combo_grid_html}
     </section>
 
     <section class="card avoid-break">
-      <h2 class="sec-heading">3. 인터랙티브 3D 컬러 컨투어 뷰어 <span class="sec-count-tag">총 {n_viewer_total}개</span></h2>
+      <h2 class="sec-heading">
+        <span>3. 인터랙티브 3D 컬러 컨투어 뷰어</span>
+        <span class="sec-count-tag">총 {n_viewer_total}개 · INTERACTIVE 3D</span>
+      </h2>
       <p class="sec-sub">아래에서 보강 단계별 구조 모델({n_viewer_models}개) × 하중 조합({n_viewer_combos}개) × 표시 모드({n_viewer_modes}개) = 총 {n_viewer_total}개 조합의 3D 거동을 자유롭게 확인할 수 있습니다.</p>
       <div class="notice-box">
         ※ HTML 파일에서는 마우스 회전·확대가 가능하며, PDF 인쇄 시에는 위 2번의 정적 3D 비교 이미지가 인쇄됩니다.
@@ -9703,11 +9814,9 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     return stream.getvalue().encode("utf-8")
 
 
-def _find_korean_ttf_font() -> tuple[str | None, str | None]:
-    """
-    시스템에 설치된 한글 TTF/OTF/TTC 폰트 `(font_family_name, font_file_path)`를 탐색합니다.
-    Linux/Streamlit Cloud 환경에서 폰트가 전혀 없어도 예외를 발생시키지 않고 `(None, None)`을 반환합니다.
-    """
+@st.cache_resource(show_spinner=False)
+def _find_korean_ttf_font_cached() -> tuple[str | None, str | None]:
+    """시스템 한글 TTF/OTF/TTC 폰트 탐색 결과를 프로세스 단위로 1회만 수행해 캐시합니다."""
     preferred_names = (
         "NanumGothic",
         "NanumBarunGothic",
@@ -9750,7 +9859,13 @@ def _find_korean_ttf_font() -> tuple[str | None, str | None]:
     try:
         from matplotlib import font_manager
 
-        # 1) Matplotlib 폰트 캐시에서 우선 탐색 (실제 파일 존재 여부까지 검증)
+        # 1) OS 표준 경로 우선 확인 (ttflist 전체 순회/os.walk 없이 즉시 히트)
+        for fpath in preferred_paths:
+            found_name, found_path = _register_and_verify(font_manager, fpath)
+            if found_name is not None:
+                return found_name, found_path
+
+        # 2) Matplotlib 폰트 캐시에서 탐색 (실제 파일 존재 여부까지 검증)
         by_name: dict[str, str] = {}
         for f_entry in getattr(font_manager.fontManager, "ttflist", []) or []:
             ename = getattr(f_entry, "name", None)
@@ -9765,13 +9880,7 @@ def _find_korean_ttf_font() -> tuple[str | None, str | None]:
                 except Exception:
                     continue
 
-        # 2) OS 표준 경로에 파일이 존재하면 직접 등록
-        for fpath in preferred_paths:
-            found_name, found_path = _register_and_verify(font_manager, fpath)
-            if found_name is not None:
-                return found_name, found_path
-
-        # 3) Linux /usr/share/fonts 하위 디렉토리 폴백 탐색 (fonts-nanum / fonts-noto-cjk)
+        # 3) Linux /usr/share/fonts 하위 디렉토리 폴백 탐색 (1회만 실행 후 캐시)
         linux_font_root = "/usr/share/fonts"
         if os.path.isdir(linux_font_root):
             cand_files: list[tuple[int, str]] = []
@@ -9796,6 +9905,14 @@ def _find_korean_ttf_font() -> tuple[str | None, str | None]:
     except Exception:
         pass
     return None, None
+
+
+def _find_korean_ttf_font() -> tuple[str | None, str | None]:
+    """
+    시스템에 설치된 한글 TTF/OTF/TTC 폰트 `(font_family_name, font_file_path)`를 탐색합니다.
+    Linux/Streamlit Cloud 환경에서 폰트가 전혀 없어도 예외를 발생시키지 않고 `(None, None)`을 반환합니다.
+    """
+    return _find_korean_ttf_font_cached()
 
 
 def _configure_matplotlib_korean_font() -> tuple[str, str | None, bool]:
@@ -10254,22 +10371,50 @@ def _extract_dxf_text_records(
     return records
 
 
+@st.cache_resource(show_spinner=False)
+def _get_cached_preview_font_props() -> tuple[Any, bool]:
+    """
+    A-000 도면 미리보기용 Matplotlib `FontProperties`와 한글 폰트 가용 여부를
+    프로세스 단위로 1회만 초기화해 캐시합니다 (`ezdxf.fonts` 스캔 완전 제거).
+    """
+    try:
+        from matplotlib import font_manager
+
+        kr_family, kr_path, has_korean_font = _configure_matplotlib_korean_font()
+        if has_korean_font:
+            try:
+                prop = (
+                    font_manager.FontProperties(fname=kr_path)
+                    if kr_path is not None
+                    else font_manager.FontProperties(family=kr_family)
+                )
+                return prop, True
+            except Exception:
+                pass
+        try:
+            dejavu_path = font_manager.findfont("DejaVu Sans", fallback_to_default=True)
+            if dejavu_path and os.path.isfile(dejavu_path):
+                return font_manager.FontProperties(fname=dejavu_path), False
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return None, False
+
+
 @st.cache_data(show_spinner=False, max_entries=16)
 def render_dxf_preview_png_bytes(
     dxf_bytes: bytes,
-    dpi: int = 150,
+    dpi: int = 135,
 ) -> tuple[bytes | None, str | None]:
     """
-    생성된 DXF 바이트를 `ezdxf.addons.drawing` + `MatplotlibBackend`로 렌더링해
-    브라우저 표시용 PNG 바이트로 변환합니다.
+    생성된 DXF 바이트를 단일 패스 직접 벡터 렌더링(`matplotlib.collections.LineCollection`)으로
+    고속 변환해 브라우저 표시용 PNG 바이트를 생성합니다.
 
-    - `TextPolicy.IGNORE`로 `ezdxf`가 폰트 미탐색 시 빈 사각형 박스(Bounding Box)를 그리지 못하도록
-      도형·선·원·해치만 먼저 렌더링한 뒤, `msp.query("TEXT")` 엔티티를 순회하며
-      Matplotlib `ax.text()`로 직접 텍스트를 배치합니다.
-    - 리눅스/Streamlit Cloud에 한글 폰트가 없어도 Matplotlib 내장 `DejaVu Sans` 폰트로
-      그리드 버블·치수·실명·NOTE·표제란이 빈 박스 없이 또렷하게 렌더링됩니다.
-    - 원본 `.dxf` 다운로드 파일(`dxf_bytes`)의 한글 표기와 `Standard`(`Arial.ttf`) 스타일은
-      전혀 수정하지 않고 그대로 유지합니다.
+    - 느린 `ezdxf.addons.drawing.Frontend` / `ezdxf.fonts` 스캔 / `bbox_inches="tight"` 이중 렌더를
+      제거하고, 6개 표준 레이어(`A-GRID`, `A-DIM`, `A-WALL`, `S-BRAC`, `M-TANK`, `G-TEXT`)별로
+      선·폴리라인·원을 배치 렌더링해 로딩 시간을 대폭 단축했습니다.
+    - 원본 `.dxf` 다운로드 파일(`dxf_bytes`)의 한글 표기와 6개 레이어 구성은 전혀 수정하지 않습니다.
     - 오류를 삼키지 않고 `(png_bytes, None)` 또는 `(None, error_message)` 튜플을 반환합니다.
     """
     if not EZDXF_AVAILABLE or ezdxf is None:
@@ -10277,137 +10422,259 @@ def render_dxf_preview_png_bytes(
 
     fig = None
     try:
-        from matplotlib import font_manager
-        from ezdxf.addons.drawing import Frontend, RenderContext
-        from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+        from matplotlib.collections import LineCollection
 
-        kr_family, kr_path, has_korean_font = _configure_matplotlib_korean_font()
-        kr_font_prop = None
-        if has_korean_font:
-            try:
-                kr_font_prop = (
-                    font_manager.FontProperties(fname=kr_path)
-                    if kr_path is not None
-                    else font_manager.FontProperties(family=kr_family)
-                )
-            except Exception:
-                kr_font_prop = None
-                has_korean_font = False
-
-        fallback_font_path = _ensure_ezdxf_fallback_font(kr_path if has_korean_font else None)
-        fallback_font_prop = None
-        if kr_font_prop is None and fallback_font_path is not None:
-            try:
-                fallback_font_prop = font_manager.FontProperties(fname=fallback_font_path)
-            except Exception:
-                fallback_font_prop = None
+        active_font_prop, has_korean_font = _get_cached_preview_font_props()
 
         # 원본 dxf_bytes는 변경하지 않고 메모리 사본만 파싱
         dxf_text = dxf_bytes.decode("utf-8", errors="replace")
         doc = ezdxf.read(io.StringIO(dxf_text))
         msp = doc.modelspace()
 
-        # 1) 모든 TEXT/MTEXT 엔티티 정보 사전 추출 (ax.text 직접 렌더링용)
-        text_records = _extract_dxf_text_records(doc, msp, has_korean_font=has_korean_font)
+        # 6개 고정 레이어 건축 도면 스타일 (색상, 선두께, 기본 선종, Z-order)
+        layer_style_map: dict[str, tuple[str, float, Any, int]] = {
+            "A-GRID": ("#475569", 0.34, (0, (6, 2.5, 1.5, 2.5)), 2),
+            "A-DIM": ("#b91c1c", 0.38, "solid", 4),
+            "S-BRAC": ("#1d4ed8", 0.42, (0, (4, 2.2)), 5),
+            "M-TANK": ("#15803d", 0.55, "solid", 6),
+            "G-TEXT": ("#0f172a", 0.62, "solid", 7),
+            "A-WALL": ("#0f172a", 0.78, "solid", 8),
+        }
 
-        fig_w, fig_h = 15.0, 9.5
+        # (layer_upper, style_mode) -> list of ((x0, y0), (x1, y1))
+        seg_buckets: dict[tuple[str, str], list[tuple[tuple[float, float], tuple[float, float]]]] = {}
+        bucket_colors: dict[tuple[str, str], str] = {}
+
+        # 원(CIRCLE) 고속 폴리곤 근사용 단위 각도 벡터 (36분할)
+        theta = np.linspace(0.0, 2.0 * math.pi, 37)
+        unit_cos = np.cos(theta)
+        unit_sin = np.sin(theta)
+
+        xmin = float("inf")
+        xmax = float("-inf")
+        ymin = float("inf")
+        ymax = float("-inf")
+
+        def _push_bounds(x_val: float, y_val: float) -> None:
+            nonlocal xmin, xmax, ymin, ymax
+            if x_val < xmin:
+                xmin = x_val
+            if x_val > xmax:
+                xmax = x_val
+            if y_val < ymin:
+                ymin = y_val
+            if y_val > ymax:
+                ymax = y_val
+
+        def _get_bucket(layer_u: str, style_mode: str, ent: Any) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+            bkey = (layer_u, style_mode)
+            if bkey not in seg_buckets:
+                seg_buckets[bkey] = []
+                if layer_u in layer_style_map:
+                    bucket_colors[bkey] = layer_style_map[layer_u][0]
+                else:
+                    bucket_colors[bkey] = _resolve_dxf_preview_text_color(doc, ent)
+            return seg_buckets[bkey]
+
+        halign_map = {0: "left", 1: "center", 2: "right", 3: "center", 4: "center", 5: "center"}
+        valign_map = {0: "baseline", 1: "bottom", 2: "center", 3: "top"}
+        mtext_align_map = {
+            1: ("left", "top"),
+            2: ("center", "top"),
+            3: ("right", "top"),
+            4: ("left", "center"),
+            5: ("center", "center"),
+            6: ("right", "center"),
+            7: ("left", "bottom"),
+            8: ("center", "bottom"),
+            9: ("right", "bottom"),
+        }
+        text_records: list[dict[str, Any]] = []
+
+        # 단일 패스(Single-pass)로 모든 도형과 텍스트 추출
+        for ent in msp:
+            try:
+                etype = ent.dxftype()
+                layer_raw = str(getattr(ent.dxf, "layer", "0") or "0")
+                layer_u = layer_raw.upper()
+
+                if etype == "LINE":
+                    s_pt = ent.dxf.start
+                    e_pt = ent.dxf.end
+                    x0, y0 = float(s_pt.x), float(s_pt.y)
+                    x1, y1 = float(e_pt.x), float(e_pt.y)
+                    _get_bucket(layer_u, "default", ent).append(((x0, y0), (x1, y1)))
+                    _push_bounds(x0, y0)
+                    _push_bounds(x1, y1)
+
+                elif etype == "LWPOLYLINE":
+                    pts = [(float(p[0]), float(p[1])) for p in ent.get_points("xy")]
+                    n_pts = len(pts)
+                    if n_pts >= 2:
+                        bucket = _get_bucket(layer_u, "default", ent)
+                        for idx in range(n_pts - 1):
+                            bucket.append((pts[idx], pts[idx + 1]))
+                        if bool(getattr(ent, "closed", False)):
+                            bucket.append((pts[-1], pts[0]))
+                        for px, py in pts:
+                            _push_bounds(px, py)
+
+                elif etype == "CIRCLE":
+                    cpt = ent.dxf.center
+                    cx, cy = float(cpt.x), float(cpt.y)
+                    rad = abs(float(ent.dxf.radius))
+                    if rad > 0.0:
+                        xs = cx + rad * unit_cos
+                        ys = cy + rad * unit_sin
+                        # 그리드 버블(A-GRID 원) 및 탱크 원은 항상 깔끔한 실선으로 출력
+                        bucket = _get_bucket(layer_u, "solid", ent)
+                        for idx in range(len(xs) - 1):
+                            bucket.append(((float(xs[idx]), float(ys[idx])), (float(xs[idx + 1]), float(ys[idx + 1]))))
+                        _push_bounds(cx - rad, cy - rad)
+                        _push_bounds(cx + rad, cy + rad)
+
+                elif etype == "ARC":
+                    cpt = ent.dxf.center
+                    cx, cy = float(cpt.x), float(cpt.y)
+                    rad = abs(float(ent.dxf.radius))
+                    if rad > 0.0:
+                        a0 = math.radians(float(ent.dxf.start_angle))
+                        a1 = math.radians(float(ent.dxf.end_angle))
+                        if a1 <= a0:
+                            a1 += 2.0 * math.pi
+                        arc_t = np.linspace(a0, a1, 25)
+                        xs = cx + rad * np.cos(arc_t)
+                        ys = cy + rad * np.sin(arc_t)
+                        bucket = _get_bucket(layer_u, "default", ent)
+                        for idx in range(len(xs) - 1):
+                            bucket.append(((float(xs[idx]), float(ys[idx])), (float(xs[idx + 1]), float(ys[idx + 1]))))
+                        for px, py in zip(xs, ys):
+                            _push_bounds(float(px), float(py))
+
+                elif etype == "TEXT":
+                    raw_text = str(getattr(ent.dxf, "text", "") or "")
+                    if not raw_text.strip():
+                        continue
+                    display_text = raw_text if has_korean_font else _korean_to_ascii_preview_text(raw_text)
+                    if not display_text.strip():
+                        continue
+                    halign = int(getattr(ent.dxf, "halign", 0) or 0)
+                    valign = int(getattr(ent.dxf, "valign", 0) or 0)
+                    pt = None
+                    if (halign != 0 or valign != 0) and ent.dxf.hasattr("align_point"):
+                        pt = ent.dxf.align_point
+                    if pt is None and ent.dxf.hasattr("insert"):
+                        pt = ent.dxf.insert
+                    if pt is None:
+                        continue
+                    tx = float(pt.x) if hasattr(pt, "x") else float(pt[0])
+                    ty = float(pt.y) if hasattr(pt, "y") else float(pt[1])
+                    height = max(float(getattr(ent.dxf, "height", 500.0) or 500.0), 1.0)
+                    rotation = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+                    ha = halign_map.get(halign, "left")
+                    va = "center" if (halign == 4 and valign == 0) else valign_map.get(valign, "baseline")
+                    text_records.append(
+                        {
+                            "text": display_text,
+                            "x": tx,
+                            "y": ty,
+                            "height": height,
+                            "rotation": rotation,
+                            "ha": ha,
+                            "va": va,
+                            "color": _resolve_dxf_preview_text_color(doc, ent),
+                            "layer": layer_raw,
+                        }
+                    )
+
+                elif etype == "MTEXT":
+                    raw_text = ent.plain_text() if hasattr(ent, "plain_text") else str(getattr(ent, "text", "") or "")
+                    if not raw_text.strip():
+                        continue
+                    display_text = raw_text if has_korean_font else _korean_to_ascii_preview_text(raw_text)
+                    if not display_text.strip():
+                        continue
+                    pt = ent.dxf.insert
+                    tx = float(pt.x) if hasattr(pt, "x") else float(pt[0])
+                    ty = float(pt.y) if hasattr(pt, "y") else float(pt[1])
+                    height = max(float(getattr(ent.dxf, "char_height", 500.0) or 500.0), 1.0)
+                    rotation = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+                    att = int(getattr(ent.dxf, "attachment_point", 1) or 1)
+                    ha, va = mtext_align_map.get(att, ("left", "top"))
+                    text_records.append(
+                        {
+                            "text": display_text,
+                            "x": tx,
+                            "y": ty,
+                            "height": height,
+                            "rotation": rotation,
+                            "ha": ha,
+                            "va": va,
+                            "color": _resolve_dxf_preview_text_color(doc, ent),
+                            "layer": layer_raw,
+                        }
+                    )
+            except Exception:
+                continue
+
+        if not math.isfinite(xmin) or not math.isfinite(xmax):
+            xmin, xmax, ymin, ymax = 0.0, 10000.0, 0.0, 10000.0
+
+        # 텍스트 범위까지 포함한 최종 경계 산정
+        for rec in text_records:
+            pad_t = rec["height"] * 1.4
+            _push_bounds(rec["x"] - pad_t, rec["y"] - pad_t)
+            _push_bounds(rec["x"] + pad_t, rec["y"] + pad_t)
+
+        raw_x_span = max(float(xmax - xmin), 1.0)
+        raw_y_span = max(float(ymax - ymin), 1.0)
+        pad_x = raw_x_span * 0.028
+        pad_y = raw_y_span * 0.028
+        x0_lim, x1_lim = xmin - pad_x, xmax + pad_x
+        y0_lim, y1_lim = ymin - pad_y, ymax + pad_y
+        x_span = max(x1_lim - x0_lim, 1.0)
+        y_span = max(y1_lim - y0_lim, 1.0)
+
+        # 도면 종횡비에 맞춘 단일 패스 캔버스 (bbox_inches="tight" 이중 렌더 제거)
+        fig_w = 14.5
+        fig_h = max(6.2, min(fig_w * (y_span / x_span), 11.2))
         fig = plt.figure(figsize=(fig_w, fig_h), dpi=dpi, facecolor="white")
-        ax = fig.add_axes([0.01, 0.01, 0.98, 0.98], facecolor="white")
+        ax = fig.add_axes([0.008, 0.008, 0.984, 0.984], facecolor="white")
 
-        ctx = RenderContext(doc)
-        layout_props = None
-        try:
-            from ezdxf.addons.drawing.properties import LayoutProperties
-
-            layout_props = LayoutProperties.from_layout(msp)
-            layout_props.set_colors(bg="#ffffff")
-        except Exception:
-            layout_props = None
-
-        backend = MatplotlibBackend(ax)
-
-        # 2) ezdxf Frontend는 TextPolicy.IGNORE로 도형·선·원·해치만 렌더링 (빈 텍스트 박스 원천 차단)
-        frontend = None
-        text_policy_ignored = False
-        try:
-            from ezdxf.addons.drawing.config import (
-                BackgroundPolicy,
-                ColorPolicy,
-                Configuration,
-                TextPolicy,
+        # 레이어별 배치 LineCollection 추가 (~6~8개 컬렉션으로 수천 개 선분 일괄 처리)
+        for (layer_u, style_mode), segs in seg_buckets.items():
+            if not segs:
+                continue
+            default_color, lw, default_ls, zord = layer_style_map.get(
+                layer_u, (bucket_colors.get((layer_u, style_mode), "#0f172a"), 0.45, "solid", 5)
             )
+            ls = "solid" if style_mode == "solid" else default_ls
+            lc = LineCollection(
+                segs,
+                colors=default_color,
+                linewidths=lw,
+                linestyles=ls,
+                zorder=zord,
+                capstyle="butt",
+                joinstyle="miter",
+            )
+            ax.add_collection(lc)
 
-            color_policy = getattr(ColorPolicy, "COLOR", None) or getattr(ColorPolicy, "BLACK", None)
-            ignore_policy = getattr(TextPolicy, "IGNORE", None)
-            cfg_kwargs: dict[str, Any] = {
-                "background_policy": BackgroundPolicy.WHITE,
-                "color_policy": color_policy,
-            }
-            if ignore_policy is not None:
-                cfg_kwargs["text_policy"] = ignore_policy
-            try:
-                cfg = Configuration.defaults().with_changes(**cfg_kwargs)
-            except TypeError:
-                cfg = Configuration.defaults().with_changes(cfg_kwargs)
-            frontend = Frontend(ctx, backend, config=cfg)
-            text_policy_ignored = ignore_policy is not None
-        except Exception:
-            frontend = Frontend(ctx, backend)
-            text_policy_ignored = False
-
-        # 구버전 ezdxf에서 TextPolicy.IGNORE 미지원 시 임시 사본에서만 TEXT/MTEXT 제거
-        if not text_policy_ignored:
-            for ent in list(msp.query("TEXT MTEXT")):
-                try:
-                    msp.delete_entity(ent)
-                except Exception:
-                    pass
-
-        if layout_props is not None:
-            try:
-                frontend.draw_layout(msp, finalize=True, layout_properties=layout_props)
-            except TypeError:
-                frontend.draw_layout(msp, finalize=True)
-        else:
-            frontend.draw_layout(msp, finalize=True)
-
-        # 3) 흰 배경 위 흰색/연한 도형·선 강제 고대비 보정
-        _enforce_preview_artist_visibility(ax, kr_font_prop=kr_font_prop)
-
+        ax.set_xlim(x0_lim, x1_lim)
+        ax.set_ylim(y0_lim, y1_lim)
         ax.set_aspect("equal", adjustable="box")
-        ax.autoscale()
 
-        # 4) 도형 + 텍스트 전체 범위를 기준으로 정확한 pt/mm 폰트 스케일 산정
-        xmin, xmax = ax.get_xlim()
-        ymin, ymax = ax.get_ylim()
-        if text_records:
-            for rec in text_records:
-                pad_t = rec["height"] * 1.4
-                xmin = min(xmin, rec["x"] - pad_t)
-                xmax = max(xmax, rec["x"] + pad_t)
-                ymin = min(ymin, rec["y"] - pad_t)
-                ymax = max(ymax, rec["y"] + pad_t)
-            ax.set_xlim(xmin, xmax)
-            ax.set_ylim(ymin, ymax)
-
-        x_span = max(float(xmax - xmin), 1.0)
-        y_span = max(float(ymax - ymin), 1.0)
-        avail_w_in = fig_w * 0.96
-        avail_h_in = fig_h * 0.96
+        avail_w_in = fig_w * 0.984
+        avail_h_in = fig_h * 0.984
         in_per_unit = min(avail_w_in / x_span, avail_h_in / y_span)
         pts_per_unit = in_per_unit * 72.0
 
-        # 5) 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링 (CAD Text Mask/Wipeout 적용)
-        active_font_prop = kr_font_prop if kr_font_prop is not None else fallback_font_prop
+        # 추출된 모든 TEXT/MTEXT를 Matplotlib ax.text()로 직접 렌더링 (CAD Text Mask 적용)
+        grid_bbox = {"facecolor": "white", "edgecolor": "none", "pad": 0.12, "alpha": 0.85}
+        std_bbox = {"facecolor": "white", "edgecolor": "none", "pad": 0.30, "alpha": 0.88}
         for rec in text_records:
-            # DXF cap-height -> Matplotlib fontsize(pt) 환산 및 가독성 클램프
             fs_pt = max(4.2, min(rec["height"] * pts_per_unit * 0.92, 18.0))
             is_grid_bubble = rec.get("layer", "").upper() == "A-GRID"
-            text_bbox = (
-                {"facecolor": "white", "edgecolor": "none", "pad": 0.12, "alpha": 0.85}
-                if is_grid_bubble
-                else {"facecolor": "white", "edgecolor": "none", "pad": 0.35, "alpha": 0.88}
-            )
             text_kwargs: dict[str, Any] = {
                 "fontsize": fs_pt,
                 "color": rec["color"],
@@ -10415,7 +10682,7 @@ def render_dxf_preview_png_bytes(
                 "va": rec["va"],
                 "rotation": rec["rotation"],
                 "rotation_mode": "anchor",
-                "bbox": text_bbox,
+                "bbox": grid_bbox if is_grid_bubble else std_bbox,
                 "zorder": 20,
                 "clip_on": False,
             }
@@ -10429,7 +10696,7 @@ def render_dxf_preview_png_bytes(
         ax.axis("off")
 
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.18)
+        fig.savefig(buf, format="png", dpi=dpi, facecolor="white")
         return buf.getvalue(), None
     except Exception:
         return None, traceback.format_exc()
@@ -10441,9 +10708,59 @@ def render_dxf_preview_png_bytes(
                 pass
 
 
-def _cached_render_dxf_preview_png(dxf_bytes: bytes, dpi: int = 150) -> tuple[bytes | None, str | None]:
+def _cached_render_dxf_preview_png(dxf_bytes: bytes, dpi: int = 135) -> tuple[bytes | None, str | None]:
     """동일 DXF 바이트에 대한 PNG 미리보기 캐시 호환 래퍼 (`render_dxf_preview_png_bytes`에 직접 캐시 적용)."""
     return render_dxf_preview_png_bytes(dxf_bytes, dpi=dpi)
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _build_a000_artifacts_from_json_bytes(
+    raw_bytes: bytes,
+    dpi: int = 135,
+) -> dict[str, Any]:
+    """
+    Tab 2(`④ FEED 결과 (JSON) UP`)에서 업로드된 원본 JSON 바이트를 해시 키로 삼아
+    JSON 파싱 → 유효성 검증 → 메타 추출 → DXF 생성 → 고속 PNG 미리보기 렌더링까지
+    일괄 캐시합니다. 동일 파일 재렌더링 시 즉시 반환됩니다.
+    """
+    try:
+        raw_data = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        return {"status": "parse_error", "error": str(exc)}
+
+    if not is_valid_feed_result_json_for_a000(raw_data):
+        return {"status": "invalid_schema"}
+
+    prefix = sanitize_filename_prefix(extract_project_prefix(raw_data))
+    dxf_file_name = f"{prefix}_A-000_plan.dxf" if prefix else "A-000_plan.dxf"
+
+    try:
+        plan_meta = extract_plan_drawing_meta(
+            data=raw_data,
+            params=None,
+            pynite_3d_meta=None,
+        )
+        dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
+    except Exception:
+        return {
+            "status": "dxf_error",
+            "dxf_err": traceback.format_exc(),
+            "dxf_file_name": dxf_file_name,
+        }
+
+    try:
+        png_bytes, preview_err = render_dxf_preview_png_bytes(dxf_bytes, dpi=dpi)
+    except Exception:
+        png_bytes, preview_err = None, traceback.format_exc()
+
+    return {
+        "status": "ok",
+        "plan_meta": plan_meta,
+        "dxf_bytes": dxf_bytes,
+        "dxf_file_name": dxf_file_name,
+        "png_bytes": png_bytes,
+        "preview_err": preview_err,
+    }
 
 
 # ===========================================================================
@@ -10725,6 +11042,9 @@ def _render_3d_verification_tab() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+    # 상단 리포트 HTML 다운로드 슬롯 (해석 완료 후 최상단 배치)
+    top_report_slot = st.empty()
 
     # ---------------------------------------------------------------------------
     # 상단 요약 KPI (4컬럼)
@@ -11353,35 +11673,71 @@ def _render_3d_verification_tab() -> None:
             horizontal=False,
         )
 
-    # 선택된 조합(및 기준 조합)에 대해 3D PNG 렌더링 수행
-    rendered_map: dict[str, tuple[bytes | None, float, str | None]] = {}
+    # 선택된 조합(및 기준 조합)에 대해 3D PNG 렌더링 수행 (동일 입력 시 세션 캐시 재사용)
     combos_to_render = list(dict.fromkeys((selected_combos or []) + [primary_combo]))
-    for cid in combos_to_render:
-        rendered_map[cid] = build_3d_diagram_png_bytes(
+    multi_grid_cols = 2 if multi_png_layout == "2열 그리드" else 1
+    png_render_cache_key = (
+        file_hash,
+        params_key,
+        n_bays_z,
+        bracing_enabled,
+        bracing_area_cm2,
+        valley_snow_factor,
+        seismic_cs,
+        include_eave_chord,
+        build_truss_girder,
+        truss_pattern,
+        truss_panels,
+        tuple(combos_to_render),
+        tuple(selected_combos or []),
+        view_elev,
+        view_azim,
+        manual_scale_val,
+        multi_grid_cols,
+    )
+    cached_png_bundle = st.session_state.get("_tab3d_png_cache")
+    if isinstance(cached_png_bundle, dict) and cached_png_bundle.get("key") == png_render_cache_key:
+        rendered_map = cached_png_bundle["rendered_map"]
+        combo_png_items = cached_png_bundle["combo_png_items"]
+        combined_3d_png_bytes = cached_png_bundle["combined_3d_png_bytes"]
+        combined_3d_err_tb = cached_png_bundle["combined_3d_err_tb"]
+        zip_3d_png_bytes = cached_png_bundle["zip_3d_png_bytes"]
+        zip_3d_err_tb = cached_png_bundle["zip_3d_err_tb"]
+    else:
+        rendered_map = {}
+        for cid in combos_to_render:
+            rendered_map[cid] = build_3d_diagram_png_bytes(
+                result_3d=result_main,
+                combo_id=cid,
+                elev=view_elev,
+                azim=view_azim,
+                manual_scale=manual_scale_val,
+                dpi=150,
+            )
+        combo_png_items = [
+            (cid, rendered_map[cid][0], rendered_map[cid][1])
+            for cid in selected_combos
+            if rendered_map[cid][0] is not None
+        ]
+        combined_3d_png_bytes, combined_3d_err_tb = build_combined_3d_png_bytes(
+            combo_png_items=combo_png_items,
             result_3d=result_main,
-            combo_id=cid,
-            elev=view_elev,
-            azim=view_azim,
-            manual_scale=manual_scale_val,
-            dpi=150,
+            cols=multi_grid_cols,
         )
+        zip_3d_png_bytes, zip_3d_err_tb = build_individual_3d_png_zip_bytes(
+            combo_png_items=combo_png_items,
+        )
+        st.session_state["_tab3d_png_cache"] = {
+            "key": png_render_cache_key,
+            "rendered_map": rendered_map,
+            "combo_png_items": combo_png_items,
+            "combined_3d_png_bytes": combined_3d_png_bytes,
+            "combined_3d_err_tb": combined_3d_err_tb,
+            "zip_3d_png_bytes": zip_3d_png_bytes,
+            "zip_3d_err_tb": zip_3d_err_tb,
+        }
 
     diagram_png_bytes, primary_scale, primary_err_tb = rendered_map[primary_combo]
-
-    combo_png_items: list[tuple[str, bytes, float]] = [
-        (cid, rendered_map[cid][0], rendered_map[cid][1])
-        for cid in selected_combos
-        if rendered_map[cid][0] is not None
-    ]
-    multi_grid_cols = 2 if multi_png_layout == "2열 그리드" else 1
-    combined_3d_png_bytes, combined_3d_err_tb = build_combined_3d_png_bytes(
-        combo_png_items=combo_png_items,
-        result_3d=result_main,
-        cols=multi_grid_cols,
-    )
-    zip_3d_png_bytes, zip_3d_err_tb = build_individual_3d_png_zip_bytes(
-        combo_png_items=combo_png_items,
-    )
     n_zip_imgs = len(combo_png_items)
     zip_file_name = (
         f"{project_prefix}_pynite_3d_diagrams_{n_zip_imgs}개.zip"
@@ -11695,50 +12051,76 @@ def _render_3d_verification_tab() -> None:
         if project_prefix
         else "greenhouse_3d_structural_report.html"
     )
-    html_report_bytes = build_3d_html_report_bytes(
-        project_name=report_project_name,
-        source_label=source_label,
-        params=params,
-        pynite_3d_meta=pynite_3d_meta,
-        result_main=result_main,
-        governing_uls=governing_uls,
-        error_threshold=error_threshold,
-        stage_combo_id=stage_combo_id,
-        stage_df=stage_df,
-        stage_js_m=stage_js_m,
-        stage_js_ry=stage_js_ry,
-        stage_detail_entries=stage_detail_entries,
-        combo_png_items=report_png_items,
-        recommended_reasons=recommended_reasons,
-        plotly_fig=plotly_fig,
-        plotly_cid=plotly_cid,
-        plotly_mode_label=plotly_mode_label,
-        viewer_models=report_viewer_models,
-        default_model_id=selected_plotly_model_id,
-        plotly_view_mode=plotly_view_mode,
-        plotly_force_metric=plotly_force_metric,
-        selected_combos=selected_combos if selected_combos else [primary_combo],
-        stage_results_list=stage_results_list,
-        a000_png_bytes=None,
-        a000_meta=None,
+    report_cache_key = (
+        png_render_cache_key,
+        report_project_name,
+        source_label,
+        governing_uls,
+        error_threshold,
+        stage_combo_id,
+        selected_plotly_model_id,
+        plotly_cid,
+        plotly_view_mode,
+        plotly_force_metric,
     )
-    rep_btn_col, rep_guide_col = st.columns([1.55, 2.45])
-    with rep_btn_col:
-        st.download_button(
-            label="3D 구조해석 리포트 HTML 다운로드",
-            data=html_report_bytes,
-            file_name=report_file_name,
-            mime="text/html; charset=utf-8",
-            width="stretch",
-            help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
+    cached_report_bundle = st.session_state.get("_tab3d_report_cache")
+    if isinstance(cached_report_bundle, dict) and cached_report_bundle.get("key") == report_cache_key:
+        html_report_bytes = cached_report_bundle["bytes"]
+    else:
+        html_report_bytes = build_3d_html_report_bytes(
+            project_name=report_project_name,
+            source_label=source_label,
+            params=params,
+            pynite_3d_meta=pynite_3d_meta,
+            result_main=result_main,
+            governing_uls=governing_uls,
+            error_threshold=error_threshold,
+            stage_combo_id=stage_combo_id,
+            stage_df=stage_df,
+            stage_js_m=stage_js_m,
+            stage_js_ry=stage_js_ry,
+            stage_detail_entries=stage_detail_entries,
+            combo_png_items=report_png_items,
+            recommended_reasons=recommended_reasons,
+            plotly_fig=plotly_fig,
+            plotly_cid=plotly_cid,
+            plotly_mode_label=plotly_mode_label,
+            viewer_models=report_viewer_models,
+            default_model_id=selected_plotly_model_id,
+            plotly_view_mode=plotly_view_mode,
+            plotly_force_metric=plotly_force_metric,
+            selected_combos=selected_combos if selected_combos else [primary_combo],
+            stage_results_list=stage_results_list,
+            a000_png_bytes=None,
+            a000_meta=None,
         )
-    with rep_guide_col:
-        st.markdown(
-            '<div style="font-size:0.82rem;color:#475569;padding-top:0.52rem;line-height:1.4;">'
-            '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
-            '</div>',
-            unsafe_allow_html=True,
-        )
+        st.session_state["_tab3d_report_cache"] = {
+            "key": report_cache_key,
+            "bytes": html_report_bytes,
+        }
+
+    # 상단 슬롯에 '3D 구조해석 리포트 HTML 다운로드' 버튼 배치
+    with top_report_slot.container(border=True):
+        rep_btn_col, rep_guide_col = st.columns([1.65, 2.85], vertical_alignment="center")
+        with rep_btn_col:
+            st.download_button(
+                label="3D 구조해석 리포트 HTML 다운로드",
+                data=html_report_bytes,
+                file_name=report_file_name,
+                mime="text/html; charset=utf-8",
+                type="primary",
+                width="stretch",
+                key="btn_top_3d_html_report_download",
+                help="1-1 요약표, 1-2~1-5 단계별 상세표, 다중 조합 3D 정적 비교 이미지 전체, 인터랙티브 Plotly 3D 뷰어가 모두 포함된 단독 HTML 리포트(인쇄/PDF 대응)입니다.",
+            )
+        with rep_guide_col:
+            st.markdown(
+                '<div style="font-size:0.82rem;color:#334155;line-height:1.45;">'
+                '<strong style="color:#1e3a8a;">FEED 리포트 통합 양식 (HTML · A4 PDF 인쇄 대응)</strong><br/>'
+                '브라우저에서 열어 마우스로 3D 회전·확대 가능 · <code>Ctrl+P</code>(인쇄)로 A4 PDF 보고서 즉시 저장'
+                '</div>',
+                unsafe_allow_html=True,
+            )
 
     freecad_script_bytes = build_freecad_script_bytes(
         data=data,
@@ -11852,30 +12234,6 @@ def _render_a000_drawing_tab() -> None:
         st.info(A000_UPLOAD_GUIDE_MSG)
         return
 
-    try:
-        a000_raw_data = json.loads(a000_raw_bytes.decode("utf-8-sig"))
-    except Exception as exc:
-        a000_header_slot.markdown(
-            f"""
-            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
-            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {exc}")
-        return
-
-    if not is_valid_feed_result_json_for_a000(a000_raw_data):
-        a000_header_slot.markdown(
-            f"""
-            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
-            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.warning(A000_UPLOAD_GUIDE_MSG)
-        return
-
     if not EZDXF_AVAILABLE:
         a000_header_slot.markdown(
             f"""
@@ -11891,36 +12249,38 @@ def _render_a000_drawing_tab() -> None:
         )
         return
 
-    plan_meta: dict[str, Any] | None = None
-    a000_dxf_bytes: bytes | None = None
-    a000_dxf_err: str | None = None
-    a000_preview_png_bytes: bytes | None = None
-    a000_preview_err: str | None = None
+    with st.spinner("A-000 도면을 생성하고 있습니다..."):
+        a000_art = _build_a000_artifacts_from_json_bytes(a000_raw_bytes, dpi=135)
 
-    try:
-        plan_meta = extract_plan_drawing_meta(
-            data=a000_raw_data,
-            params=None,
-            pynite_3d_meta=None,
+    art_status = str(a000_art.get("status", ""))
+    if art_status == "parse_error":
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
         )
-        a000_dxf_bytes = build_plan_a000_dxf_bytes(plan_meta)
-    except Exception:
-        a000_dxf_err = traceback.format_exc()
+        st.error(f"JSON 파일 파싱 중 오류가 발생했습니다: {a000_art.get('error', '')}")
+        return
 
-    if a000_dxf_bytes is not None:
-        try:
-            a000_preview_png_bytes, a000_preview_err = render_dxf_preview_png_bytes(
-                a000_dxf_bytes,
-                dpi=150,
-            )
-        except Exception:
-            a000_preview_png_bytes = None
-            a000_preview_err = traceback.format_exc()
+    if art_status == "invalid_schema":
+        a000_header_slot.markdown(
+            f"""
+            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-meta">업로드 파일: {html.escape(str(a000_source_name))}</div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.warning(A000_UPLOAD_GUIDE_MSG)
+        return
 
-    a000_prefix = sanitize_filename_prefix(extract_project_prefix(a000_raw_data))
-    a000_dxf_file_name = (
-        f"{a000_prefix}_A-000_plan.dxf" if a000_prefix else "A-000_plan.dxf"
-    )
+    plan_meta: dict[str, Any] | None = a000_art.get("plan_meta")
+    a000_dxf_bytes: bytes | None = a000_art.get("dxf_bytes")
+    a000_dxf_err: str | None = a000_art.get("dxf_err")
+    a000_preview_png_bytes: bytes | None = a000_art.get("png_bytes")
+    a000_preview_err: str | None = a000_art.get("preview_err")
+    a000_dxf_file_name = str(a000_art.get("dxf_file_name") or "A-000_plan.dxf")
 
     if plan_meta is not None:
         span_hdr = float(plan_meta.get("span_m", 8.0))
