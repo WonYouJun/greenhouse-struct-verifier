@@ -9020,13 +9020,15 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     ) -> None:
         th_val = float(text_h) if text_h is not None else txt_sm
         tick = max(180.0, th_val * 0.45)
-        msp.add_line((x0, y_ref), (x0, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
-        msp.add_line((x1, y_ref), (x1, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        ext_dir = -1.0 if y_dim < y_ref else 1.0
+        msp.add_line((x0, y_ref), (x0, y_dim + ext_dir * tick * 0.6), dxfattribs={"layer": "A-DIM"})
+        msp.add_line((x1, y_ref), (x1, y_dim + ext_dir * tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x0 - tick * 0.5, y_dim), (x1 + tick * 0.5, y_dim), dxfattribs={"layer": "A-DIM"})
         # 건축 사선 틱 마크
         msp.add_line((x0 - tick * 0.6, y_dim - tick * 0.6), (x0 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
         msp.add_line((x1 - tick * 0.6, y_dim - tick * 0.6), (x1 + tick * 0.6, y_dim + tick * 0.6), dxfattribs={"layer": "A-DIM"})
-        _add_text_centered(label, (x0 + x1) * 0.5, y_dim + th_val * 0.72, th_val, "A-DIM")
+        txt_y = (y_dim - th_val * 0.85) if y_dim < y_ref else (y_dim + th_val * 0.72)
+        _add_text_centered(label, (x0 + x1) * 0.5, txt_y, th_val, "A-DIM")
 
     def _add_v_dim(
         y0: float,
@@ -9671,7 +9673,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         )
     else:  # north
         _add_text_centered(
-            f"재배동 입면 ({frame_spans}연동 Venlo · 배면 북측 관리동)",
+            f"재배동 입면 ({frame_spans}연동 Venlo · 북측 관리동은 우측 동측 입면도 참조)",
             total_w * 0.5,
             elev_y0 + eave_h * 0.5,
             elev_txt_h,
@@ -9695,13 +9697,275 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     )
 
     # -----------------------------------------------------------------------
+    # 6-2. 동측 입면도 (East Elevation · Y축 1:1 투영) — 북측/남측 관리동·북측 야드 배치 시 필수 병기
+    #      건축도면 제3각법 정투영: 평면도 우측에 Y좌표를 1:1 정렬해 관리동 측면 입면과 재배동 종단 프로파일을 표시
+    # -----------------------------------------------------------------------
+    show_east_elevation = bool(is_vertical_layout or yard_extends_y)
+    east_right_x = total_w + dim_step * 2.5
+    east_top_label_y = top_bubble_y + bubble_r
+
+    if show_east_elevation:
+        east_gap = max(7500.0, dim_step * 2.55, total_h * 1.35)
+        # 좌 -> 우: RL(+총고) -> SL(+측고) -> GL(±0) (동측에서 서측을 바라본 1:1 정투영)
+        east_rl_x = total_w + east_gap
+        east_sl_x = east_rl_x + roof_h
+        east_gl_x = east_rl_x + total_h
+        mgmt_east_h = eave_h + min(roof_h * 0.65, 800.0)
+        mgmt_east_top_x = east_gl_x - mgmt_east_h
+
+        # 평면도 -> 동측 입면도 1:1 Y축 투영 보조선 (A-GRID)
+        proj_y_levels: list[float] = [0.0, total_len, gh_y0, corr_y0, corr_y1, gh_y1, mgmt_y0, mgmt_y1]
+        if yard_box is not None and yard_extends_y:
+            proj_y_levels.extend([yard_box[1], yard_box[3]])
+        for py_lvl in sorted({round(v, 3) for v in proj_y_levels}):
+            msp.add_line((total_w + grid_ext, py_lvl), (east_rl_x, py_lvl), dxfattribs={"layer": "A-GRID"})
+
+        # 동측 입면 레벨 기준선 (GL ±0, SL +측고, RL +총고)
+        east_lv_bot = -grid_ext * 0.75
+        east_lv_top = total_len + grid_ext * 0.95
+        msp.add_line((east_gl_x, east_lv_bot), (east_gl_x, east_lv_top), dxfattribs={"layer": "A-WALL"})
+        msp.add_line((east_sl_x, east_lv_bot), (east_sl_x, east_lv_top), dxfattribs={"layer": "A-GRID"})
+        msp.add_line((east_rl_x, east_lv_bot), (east_rl_x, east_lv_top), dxfattribs={"layer": "A-GRID"})
+
+        # 상단 레벨 표기 (RL / SL / GL 겹침 방지 오프셋 + 90도 회전)
+        east_lvl_h = min(elev_txt_h * 0.90, max(300.0, eave_h * 0.19))
+        rl_lbl_txt = f"RL +{eave_h_m + roof_h_m:.2f}m"
+        sl_lbl_txt = f"SL +{eave_h_m:.2f}m"
+        gl_lbl_txt = "GL ±0"
+        lbl_y_rl = east_lv_top + east_lvl_h * (len(rl_lbl_txt) * 0.42 + 0.5)
+        lbl_y_sl = east_lv_top + east_lvl_h * (len(sl_lbl_txt) * 0.42 + 0.5)
+        lbl_y_gl = east_lv_top + east_lvl_h * (len(gl_lbl_txt) * 0.42 + 0.5)
+        east_top_label_y = max(east_top_label_y, east_lv_top + east_lvl_h * (len(rl_lbl_txt) * 0.85 + 1.2))
+        _add_text_centered(
+            rl_lbl_txt,
+            east_rl_x - max(east_lvl_h * 0.90, 320.0),
+            lbl_y_rl,
+            east_lvl_h,
+            "G-TEXT",
+            rotation=90.0,
+        )
+        _add_text_centered(
+            sl_lbl_txt,
+            east_sl_x + max(east_lvl_h * 0.90, 320.0),
+            lbl_y_sl,
+            east_lvl_h,
+            "G-TEXT",
+            rotation=90.0,
+        )
+        _add_text_centered(
+            gl_lbl_txt,
+            east_gl_x + max(east_lvl_h * 0.90, 320.0),
+            lbl_y_gl,
+            east_lvl_h,
+            "G-TEXT",
+            rotation=90.0,
+        )
+
+        # (1) 재배동 동측 입면 프로파일 (gh_y0 ~ gh_y1 · Y축 1:1 투영)
+        _add_rect(east_sl_x, gh_y0, east_gl_x, gh_y1, "A-WALL")
+        _add_rect(east_rl_x, gh_y0, east_sl_x, gh_y1, "A-WALL")
+
+        # 장변 섹션 베이 기둥선 (section_bay_m 간격 · A-GRID 세선)
+        bay_step_mm = max(section_bay_m * scale, 2000.0)
+        n_east_bays = max(1, int(round(gh_len / bay_step_mm)))
+        bay_draw_stride = 1 if n_east_bays <= 50 else max(1, int(math.ceil(n_east_bays / 50.0)))
+        for b_i in range(1, n_east_bays):
+            if b_i % bay_draw_stride != 0:
+                continue
+            by_pos = gh_y0 + b_i * (gh_len / float(n_east_bays))
+            if corr_y0 + 100.0 < by_pos < corr_y1 - 100.0:
+                continue
+            msp.add_line((east_rl_x, by_pos), (east_gl_x, by_pos), dxfattribs={"layer": "A-GRID"})
+
+        # 중앙 복도 구획선 및 측면 출입구 심볼
+        msp.add_line((east_rl_x, corr_y0), (east_gl_x, corr_y0), dxfattribs={"layer": "A-WALL"})
+        msp.add_line((east_rl_x, corr_y1), (east_gl_x, corr_y1), dxfattribs={"layer": "A-WALL"})
+        c_door_h = min(3200.0, eave_h * 0.68)
+        c_door_pad = max(150.0, corr_w * 0.14)
+        if corr_w > c_door_pad * 2.5:
+            _add_rect(east_gl_x - c_door_h, corr_y0 + c_door_pad, east_gl_x, corr_y1 - c_door_pad, "A-WALL")
+
+        # 재배동 양 끝단 베이 측벽 X-가새 (S-BRAC)
+        east_br_h = min(bay_step_mm, zone_h * 0.65)
+        msp.add_line((east_sl_x, gh_y0), (east_gl_x, gh_y0 + east_br_h), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((east_gl_x, gh_y0), (east_sl_x, gh_y0 + east_br_h), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((east_sl_x, gh_y1 - east_br_h), (east_gl_x, gh_y1), dxfattribs={"layer": "S-BRAC"})
+        msp.add_line((east_gl_x, gh_y1 - east_br_h), (east_sl_x, gh_y1), dxfattribs={"layer": "S-BRAC"})
+
+        # 재배동 동측 입면 내부 세로 라벨
+        gh_east_lbl = f"재배동 동측 입면 (L={length_m:.1f}m)"
+        gh_east_txt_h = min(
+            elev_txt_h * 0.85,
+            eave_h * 0.28,
+            _clamp_box_text_h(gh_east_lbl, gh_len, elev_txt_h * 0.85),
+        )
+        _add_text_centered(
+            gh_east_lbl,
+            (east_sl_x + east_gl_x) * 0.5,
+            (gh_y0 + gh_y1) * 0.5,
+            gh_east_txt_h,
+            "G-TEXT",
+            rotation=90.0,
+        )
+
+        # (2) 관리동 동측 측면 입면 프로파일 (mgmt_y0 ~ mgmt_y1 · Y축 1:1 투영)
+        if is_vertical_layout:
+            _add_rect(mgmt_east_top_x, mgmt_y0, east_gl_x, mgmt_y1, "A-WALL")
+            msp.add_line((east_sl_x, mgmt_y0), (east_sl_x, mgmt_y1), dxfattribs={"layer": "A-WALL"})
+            # 관리동 측면 출입 셔터/도어 심볼
+            m_door_w = min(4000.0, mgmt_d * 0.24)
+            m_door_h = min(4200.0, eave_h * 0.70)
+            m_door_cy = (mgmt_y0 + mgmt_y1) * 0.5
+            _add_rect(
+                east_gl_x - m_door_h,
+                m_door_cy - m_door_w * 0.5,
+                east_gl_x,
+                m_door_cy + m_door_w * 0.5,
+                "A-WALL",
+            )
+            # 관리동 내부 설비/실 구획 개념선 (M-TANK)
+            inset_e = max(250.0, min(eave_h * 0.12, mgmt_d * 0.06))
+            _add_rect(
+                east_sl_x + inset_e,
+                mgmt_y0 + inset_e,
+                east_gl_x - inset_e,
+                mgmt_y1 - inset_e,
+                "M-TANK",
+            )
+            mgmt_east_lbl = f"관리동 {_fmt_m_short(mgmt_width_m)}"
+            mgmt_east_txt_h = min(
+                elev_txt_h * 0.85,
+                eave_h * 0.28,
+                _clamp_box_text_h(mgmt_east_lbl, mgmt_d, elev_txt_h * 0.85),
+            )
+            _add_text_centered(
+                mgmt_east_lbl,
+                (east_sl_x + east_gl_x) * 0.5,
+                (mgmt_y0 + mgmt_y1) * 0.5,
+                mgmt_east_txt_h,
+                "G-TEXT",
+                rotation=90.0,
+            )
+
+        # (3) 옥외 유틸리티 야드 동측 입면 프로파일 (yard_extends_y 시)
+        if yard_box is not None and yard_extends_y:
+            yy0_e, yy1_e = yard_box[1], yard_box[3]
+            yh_e = max(yy1_e - yy0_e, 1000.0)
+            _add_rect(east_sl_x, yy0_e, east_gl_x, yy1_e, "M-TANK")
+            tank_elev_h_e = min(5000.0, eave_h * 0.85)
+            n_sil_e = 2 if buffer_tank_config == "combined" else 3
+            slot_h_e = yh_e / float(n_sil_e)
+            for t_i in range(n_sil_e):
+                sy_c = yy0_e + slot_h_e * (t_i + 0.5)
+                th_sil_y = slot_h_e * 0.58
+                tw_sil_x = tank_elev_h_e * (0.95 if t_i == 0 else 0.78)
+                _add_rect(
+                    east_gl_x - tw_sil_x,
+                    sy_c - th_sil_y * 0.5,
+                    east_gl_x,
+                    sy_c + th_sil_y * 0.5,
+                    "M-TANK",
+                )
+
+        # (4) 동측 입면 우측 구간별·전체 길이 치수선 (A-DIM) 및 N/S 방위 표기
+        ed_x1 = east_gl_x + dim_step * 0.90
+        ed_x2 = east_gl_x + dim_step * 1.90
+        _add_v_dim(
+            gh_y0,
+            gh_y1,
+            east_gl_x,
+            ed_x1,
+            f"재배동 {gh_len:,.0f} ({length_m:.1f}m)",
+            text_side="right",
+            text_h=min(txt_sm * 0.84, _clamp_box_text_h(f"재배동 {gh_len:,.0f}", gh_len, txt_sm * 0.84)),
+        )
+        if is_vertical_layout:
+            side_tag_e = MGMT_SIDE_SHORT_KR.get(mgmt_side, "북측")
+            mgmt_edim_lbl = (
+                f"{side_tag_e} 관리동 {mgmt_d:,.0f}"
+                if mgmt_d >= dim_step * 2.4
+                else f"관리동 {_fmt_m_short(mgmt_width_m)}"
+            )
+            _add_v_dim(
+                mgmt_y0,
+                mgmt_y1,
+                east_gl_x,
+                ed_x1,
+                mgmt_edim_lbl,
+                text_side="right",
+                text_h=min(txt_sm * 0.80, _clamp_box_text_h(mgmt_edim_lbl, mgmt_d, txt_sm * 0.80)),
+            )
+        if yard_box is not None and yard_extends_y:
+            yy0_e, yy1_e = yard_box[1], yard_box[3]
+            yard_edim_lbl = f"야드 {_fmt_m_short(yard_width_m)}"
+            _add_v_dim(
+                yy0_e,
+                yy1_e,
+                east_gl_x,
+                ed_x1,
+                yard_edim_lbl,
+                text_side="right",
+                text_h=min(txt_sm * 0.78, _clamp_box_text_h(yard_edim_lbl, yy1_e - yy0_e, txt_sm * 0.78)),
+            )
+        _add_v_dim(
+            0.0,
+            total_len,
+            east_gl_x,
+            ed_x2,
+            f"전체 길이 {total_len:,.0f} ({total_len / scale:.1f}m)",
+            text_side="right",
+            text_h=txt_sm * 0.84,
+        )
+
+        # N/S 방위 표기 (GL 기준선 우측 상·하단)
+        ns_txt_h = min(txt_sm * 0.72, east_lvl_h * 1.1)
+        _add_text_left("↑ N (북측)", east_gl_x + dim_step * 0.28, total_len + grid_ext * 0.35, ns_txt_h, "G-TEXT")
+        _add_text_left("↓ S (남측)", east_gl_x + dim_step * 0.28, -grid_ext * 0.55, ns_txt_h, "G-TEXT")
+
+        # (5) 동측 입면 하단 높이 치수선 (SL 측고 / RL 총고) 및 도면 제목
+        eh_dim_y1 = -grid_ext - dim_step * 0.40
+        eh_dim_y2 = -grid_ext - dim_step * 1.25
+        eh_txt_h = min(elev_txt_h * 0.86, txt_sm * 0.72)
+        _add_h_dim(east_sl_x, east_gl_x, 0.0, eh_dim_y1, f"SL {eave_h:,.0f}", text_h=eh_txt_h)
+        _add_h_dim(east_rl_x, east_gl_x, 0.0, eh_dim_y2, f"RL {total_h:,.0f}", text_h=eh_txt_h)
+
+        east_block_w = max(ed_x2 - east_rl_x + dim_step * 1.4, total_h * 3.0)
+        east_title_cx = (east_rl_x + ed_x2) * 0.5
+        east_title_h = min(
+            txt_lg * 0.76,
+            _clamp_box_text_h("동측 입면도 (EAST ELEVATION)", east_block_w * 1.15, txt_lg * 0.76),
+        )
+        east_sub_h = min(
+            east_title_h * 0.84,
+            txt_sm * 0.82,
+            _clamp_box_text_h("Y축 1:1 투영 · UNIT: mm", east_block_w * 1.15, txt_sm * 0.82),
+        )
+        east_title_y1 = eh_dim_y2 - max(eh_txt_h * 2.6, txt_md * 1.55, east_title_h * 1.8)
+        east_title_y2 = east_title_y1 - max(east_title_h * 1.65, east_sub_h * 1.75)
+        _add_text_centered(
+            "동측 입면도 (EAST ELEVATION)",
+            east_title_cx,
+            east_title_y1,
+            east_title_h,
+            "G-TEXT",
+        )
+        _add_text_centered(
+            "Y축 1:1 투영 · UNIT: mm",
+            east_title_cx,
+            east_title_y2,
+            east_sub_h,
+            "G-TEXT",
+        )
+        east_right_x = ed_x2 + dim_step * 1.15
+
+    # -----------------------------------------------------------------------
     # 7. G-TEXT: 좌측 하단 NOTE, 우측 표제란(Title Block), 방위표(N↑)
     # -----------------------------------------------------------------------
     note_h = max(3600.0, txt_sm * 7.5)
     note_y1 = elev_title_y - txt_lg * 1.1
     note_y0 = note_y1 - note_h
     note_x0 = left_bubble_x - bubble_r
-    note_x1 = total_w + dim_step * 2.5
+    note_x1 = max(total_w + dim_step * 2.5, east_right_x)
 
     # NOTE 테두리 박스 및 2~3줄 래핑 출력
     _add_rect(note_x0, note_y0, note_x1, note_y1, "G-TEXT")
@@ -9720,7 +9984,7 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
     tb_w = max(11500.0, total_w * 0.28)
     sheet_x0 = note_x0 - sheet_pad
     sheet_y0 = note_y0 - sheet_pad
-    sheet_y1 = top_bubble_y + bubble_r + sheet_pad
+    sheet_y1 = max(top_bubble_y + bubble_r, east_top_label_y) + sheet_pad
     tb_x0 = note_x1 + sheet_pad
     tb_x1 = tb_x0 + tb_w
     sheet_x1 = tb_x1 + sheet_pad
@@ -9758,10 +10022,11 @@ def build_plan_a000_dxf_bytes(plan_meta: dict[str, Any]) -> bytes:
         tank_loc_tb = f"옥외 야드({yard_dir_tb} {yard_width_m:.0f}m)"
     else:
         tank_loc_tb = "관리동 내부"
+    drawing_title_tb = "1층 평면도 · 남측/동측 입면도" if show_east_elevation else "1층 평면도 · 남측 입면도"
 
     tb_rows: list[tuple[str, str | list[str], float]] = [
         ("PROJECT", project_name, 1.0),
-        ("DRAWING TITLE", "1층 평면도 · 남측 입면도", 1.0),
+        ("DRAWING TITLE", drawing_title_tb, 1.0),
         ("DRAWING NO.", "A-000", 1.0),
         ("DATE", kst_date, 1.0),
         ("UNIT / SCALE", "mm / CAD 1:1 (NTS)", 1.0),
@@ -10006,7 +10271,12 @@ def _korean_to_ascii_preview_text(text: str) -> str:
     replacements = [
         ("1층 평면도 (1F FLOOR PLAN)", "1F FLOOR PLAN"),
         ("남측 입면도 (SOUTH ELEVATION)", "SOUTH ELEVATION"),
+        ("동측 입면도 (EAST ELEVATION)", "EAST ELEVATION"),
+        ("1층 평면도 · 남측/동측 입면도", "1F PLAN / SOUTH & EAST ELEV"),
         ("1층 평면도 · 남측 입면도", "1F FLOOR PLAN / SOUTH ELEV"),
+        ("북측 관리동은 우측 동측 입면도 참조", "SEE RIGHT EAST ELEV FOR NORTH MGMT"),
+        ("Y축 1:1 투영", "Y-AXIS 1:1 PROJECTION"),
+        ("재배동 동측 입면", "GREENHOUSE EAST ELEV"),
         ("북측 단열벽 (우레탄 판넬 100mm)", "NORTH INSULATED WALL (URETHANE 100mm)"),
         ("우레탄 판넬 100mm", "Urethane Panel 100mm"),
         ("표준 유리/피복", "Standard Glazing"),
@@ -12286,11 +12556,21 @@ def _render_a000_drawing_tab() -> None:
         span_hdr = float(plan_meta.get("span_m", 8.0))
         spans_hdr = int(plan_meta.get("frame_spans", 2))
         len_hdr = float(plan_meta.get("length_m", 13.5))
-        side_hdr = MGMT_SIDE_SHORT_KR.get(str(plan_meta.get("mgmt_side", "east")), "동측")
+        mgmt_side_hdr = _normalize_mgmt_side(plan_meta.get("mgmt_side", "east"))
+        side_hdr = MGMT_SIDE_SHORT_KR.get(mgmt_side_hdr, "동측")
         mgmt_w_hdr = float(plan_meta.get("mgmt_width_m", 32.0))
+        has_east_elev_hdr = (
+            mgmt_side_hdr in ("north", "south")
+            or (
+                str(plan_meta.get("tank_location", "indoor")) == "outdoor"
+                and float(plan_meta.get("yard_width_m", 0.0)) > 0.0
+                and str(plan_meta.get("tank_yard_side", "adjacent")) == "north"
+            )
+        )
+        elev_title_str = "남측·동측 입면도" if has_east_elev_hdr else "남측 입면도"
         a000_header_slot.markdown(
             f"""
-            <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
+            <div class="wb-title">A-000 기초 평면도 · {elev_title_str} (CAD 없이 미리보기 / DXF 다운로드)</div>
             <div class="wb-meta">
                 파일: {html.escape(str(a000_source_name))} &nbsp;·&nbsp;
                 재배동 {span_hdr:.1f}m × {spans_hdr}연동 = {span_hdr * spans_hdr:.1f}m (L={len_hdr:.1f}m) &nbsp;·&nbsp;
@@ -12300,6 +12580,8 @@ def _render_a000_drawing_tab() -> None:
             unsafe_allow_html=True,
         )
     else:
+        has_east_elev_hdr = False
+        elev_title_str = "남측 입면도"
         a000_header_slot.markdown(
             f"""
             <div class="wb-title">A-000 기초 평면도 · 남측 입면도 (CAD 없이 미리보기 / DXF 다운로드)</div>
@@ -12317,13 +12599,13 @@ def _render_a000_drawing_tab() -> None:
     dxf_btn_col, dxf_guide_col = st.columns([1.55, 2.45])
     with dxf_btn_col:
         st.download_button(
-            label="A-000 기초 평면도 · 남측 입면도 (.dxf)",
+            label=f"A-000 기초 평면도 · {elev_title_str} (.dxf)",
             data=a000_dxf_bytes,
             file_name=a000_dxf_file_name,
             mime="application/dxf",
             type="primary",
             width="stretch",
-            help="재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 남측 입면도가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
+            help=f"재배동·관리동 평면도(그리드·치수·복도·북측 단열벽·X-가새·설비 탱크)와 {elev_title_str}(1:1 정투영)가 6개 표준 레이어(mm 단위)로 구성된 AutoCAD R2010 DXF 파일입니다.",
         )
     with dxf_guide_col:
         st.markdown(
@@ -12364,7 +12646,7 @@ def _render_a000_drawing_tab() -> None:
             st.image(
                 a000_preview_png_bytes,
                 caption=(
-                    f"A-000 1층 평면도 · 남측 입면도 ({plan_meta.get('project_name', '그린하우스 A-000')}) | "
+                    f"A-000 1층 평면도 · {elev_title_str} ({plan_meta.get('project_name', '그린하우스 A-000')}) | "
                     f"재배동 {span_cap:.1f}m×{spans_cap}연동={span_cap * spans_cap:.1f}m "
                     f"(L={len_cap:.1f}m) · "
                     f"관리동 {mgmt_w_cap:.1f}m({side_label_kr}) · "
