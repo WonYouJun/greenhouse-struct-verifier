@@ -643,6 +643,43 @@ def minutes_to_hhmm(minutes_val: float | None) -> str:
     return f"{hh:02d}:{mm:02d}"
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def compute_cached_day_ephemeris(
+    target_date_iso: str,
+    lat_deg: float,
+    lon_deg: float,
+    tz_offset_h: float,
+) -> dict[str, Any]:
+    """특정 날짜의 일출·남중·일몰 및 61포인트 주간 태양 궤적 캐시를 반환합니다."""
+    t_date = date.fromisoformat(target_date_iso)
+    eph = compute_day_ephemeris(t_date, lat_deg, lon_deg, tz_offset_h)
+    arc_data: list[tuple[float, float, float]] = []
+    if eph["sunrise_min"] is not None and eph["sunset_min"] is not None and eph["sunset_min"] > eph["sunrise_min"]:
+        arc_mins = np.linspace(eph["sunrise_min"], eph["sunset_min"], 61)
+        arc_pos = compute_solar_positions(t_date, arc_mins, lat_deg, lon_deg, tz_offset_h)
+        for k in range(len(arc_mins)):
+            arc_data.append(
+                (
+                    float(arc_mins[k]),
+                    max(0.0, float(arc_pos["elev_corr"][k])),
+                    float(arc_pos["az_deg"][k]),
+                )
+            )
+    return {
+        "date": eph["date"],
+        "sunrise_min": eph["sunrise_min"],
+        "noon_min": eph["noon_min"],
+        "sunset_min": eph["sunset_min"],
+        "sunrise_str": eph["sunrise_str"],
+        "noon_str": eph["noon_str"],
+        "sunset_str": eph["sunset_str"],
+        "daylight_min": eph["daylight_min"],
+        "max_elev_corr": eph["max_elev_corr"],
+        "max_elev_geom": eph["max_elev_geom"],
+        "arc_points": arc_data,
+    }
+
+
 def compute_day_ephemeris(
     target_date: date,
     lat_deg: float,
@@ -1253,6 +1290,7 @@ def build_solar_3d_figure(
     instant_shadow: dict[str, Any],
     elev_corr_deg: float,
     az_deg: float,
+    day_eph: dict[str, Any] | None = None,
 ) -> go.Figure:
     """모드 1: 3D (태양 궤적 + 온실·관리동 + 실시간 그림자) 인터랙티브 Plotly 3D 뷰어를 생성합니다."""
     fig = go.Figure()
@@ -1366,86 +1404,105 @@ def build_solar_3d_figure(
         )
     )
 
-    # 4) 실시간 그림자 다각형 (전체 그림자 + 재배구역 침투 음영 강조)
-    if instant_shadow["active"] and len(instant_shadow["shadow_poly"]) >= 3:
+    # 4) 실시간 그림자 다각형 (고정 트레이스 슬롯 유지 -> 슬라이더 조작 시 Plotly.react WebGL 인플레이스 갱신)
+    has_full_shadow = bool(instant_shadow["active"] and len(instant_shadow["shadow_poly"]) >= 3)
+    if has_full_shadow:
         sx_p, sy_p, sz_p, si_p, sj_p, sk_p = _mesh_polygon_xy(instant_shadow["shadow_poly"], z=0.06)
+    else:
+        sx_p, sy_p, sz_p, si_p, sj_p, sk_p = [], [], [], [], [], []
+    fig.add_trace(
+        go.Mesh3d(
+            x=sx_p, y=sy_p, z=sz_p, i=si_p, j=sj_p, k=sk_p,
+            color="rgba(30, 41, 59, 0.45)", opacity=0.45, flatshading=True,
+            name="관리동 전체 그림자", hoverinfo="name", showscale=False,
+            visible=has_full_shadow, showlegend=has_full_shadow,
+        )
+    )
+    for c_key, c_lbl, c_col in (
+        ("clip_a", "재배구역 A 음영", "rgba(220, 38, 38, 0.65)"),
+        ("clip_b", "재배구역 B 음영", "rgba(234, 88, 12, 0.65)"),
+    ):
+        c_poly = instant_shadow[c_key] if instant_shadow["active"] else []
+        has_clip = len(c_poly) >= 3
+        if has_clip:
+            cx_p, cy_p, cz_p, ci_p, cj_p, ck_p = _mesh_polygon_xy(c_poly, z=0.12)
+        else:
+            cx_p, cy_p, cz_p, ci_p, cj_p, ck_p = [], [], [], [], [], []
         fig.add_trace(
             go.Mesh3d(
-                x=sx_p, y=sy_p, z=sz_p, i=si_p, j=sj_p, k=sk_p,
-                color="rgba(30, 41, 59, 0.45)", opacity=0.45, flatshading=True,
-                name="관리동 전체 그림자", hoverinfo="name", showscale=False,
+                x=cx_p, y=cy_p, z=cz_p, i=ci_p, j=cj_p, k=ck_p,
+                color=c_col, opacity=0.68, flatshading=True,
+                name=c_lbl, hoverinfo="name", showscale=False,
+                visible=has_clip, showlegend=has_clip,
             )
         )
-        for c_key, c_lbl, c_col in (
-            ("clip_a", "재배구역 A 음영", "rgba(220, 38, 38, 0.65)"),
-            ("clip_b", "재배구역 B 음영", "rgba(234, 88, 12, 0.65)"),
-        ):
-            c_poly = instant_shadow[c_key]
-            if len(c_poly) >= 3:
-                cx_p, cy_p, cz_p, ci_p, cj_p, ck_p = _mesh_polygon_xy(c_poly, z=0.12)
-                fig.add_trace(
-                    go.Mesh3d(
-                        x=cx_p, y=cy_p, z=cz_p, i=ci_p, j=cj_p, k=ck_p,
-                        color=c_col, opacity=0.68, flatshading=True,
-                        name=c_lbl, hoverinfo="name", showscale=False,
-                    )
-                )
 
-    # 5) 태양 궤적 아크 (해당 날짜 일출~일몰) & 현재 태양 위치
+    # 5) 태양 궤적 아크 (캐시된 61포인트 일출~일몰 궤적 재사용) & 현재 태양 위치
     cx_site = w * 0.5
     cy_site = l * 0.5
     arc_r = max(w, l) * 0.72 + 12.0
-    eph = compute_day_ephemeris(target_date, cfg.lat, cfg.lon, cfg.tz_offset)
-    if eph["sunrise_min"] is not None and eph["sunset_min"] is not None and eph["sunset_min"] > eph["sunrise_min"]:
-        arc_mins = np.linspace(eph["sunrise_min"], eph["sunset_min"], 61)
-        arc_pos = compute_solar_positions(target_date, arc_mins, cfg.lat, cfg.lon, cfg.tz_offset)
-        ax_pts, ay_pts, az_pts, arc_txt = [], [], [], []
-        for k in range(len(arc_mins)):
-            el_c = max(0.0, float(arc_pos["elev_corr"][k]))
-            az_v = float(arc_pos["az_deg"][k])
+    eph = day_eph if isinstance(day_eph, dict) else compute_cached_day_ephemeris(
+        target_date.isoformat(), cfg.lat, cfg.lon, cfg.tz_offset
+    )
+    arc_pts_raw = eph.get("arc_points")
+    ax_pts, ay_pts, az_pts, arc_txt = [], [], [], []
+    if arc_pts_raw:
+        for m_v, el_c, az_v in arc_pts_raw:
             vx, vy, vz = solar_vector_local(el_c, az_v, cfg.axis_deg)
             ax_pts.append(cx_site + vx * arc_r)
             ay_pts.append(cy_site + vy * arc_r)
             az_pts.append(max(0.0, vz * arc_r))
-            arc_txt.append(f"{minutes_to_hhmm(float(arc_mins[k]))} · 고도 {el_c:.1f}° · 방위 {az_v:.1f}°")
-        fig.add_trace(
-            go.Scatter3d(
-                x=ax_pts, y=ay_pts, z=az_pts,
-                mode="lines",
-                line=dict(color="#f59e0b", width=4.0),
-                text=arc_txt, hoverinfo="text",
-                name=f"태양 궤적 ({target_date.isoformat()})",
-            )
+            arc_txt.append(f"{minutes_to_hhmm(m_v)} · 고도 {el_c:.1f}° · 방위 {az_v:.1f}°")
+    has_arc = len(ax_pts) >= 2
+    fig.add_trace(
+        go.Scatter3d(
+            x=ax_pts, y=ay_pts, z=az_pts,
+            mode="lines",
+            line=dict(color="#f59e0b", width=4.0),
+            text=arc_txt, hoverinfo="text",
+            name=f"태양 궤적 ({target_date.isoformat()})",
+            visible=has_arc, showlegend=has_arc,
         )
+    )
 
-    if elev_corr_deg > 0.0:
+    has_sun = elev_corr_deg > 0.0
+    if has_sun:
         svx, svy, svz = solar_vector_local(elev_corr_deg, az_deg, cfg.axis_deg)
         sun_x = cx_site + svx * arc_r
         sun_y = cy_site + svy * arc_r
         sun_z = max(1.0, svz * arc_r)
-        fig.add_trace(
-            go.Scatter3d(
-                x=[sun_x], y=[sun_y], z=[sun_z],
-                mode="markers+text",
-                marker=dict(size=10, color="#f59e0b", line=dict(color="#b45309", width=2)),
-                text=[f"☀ {minutes_to_hhmm(selected_minute)} ({elev_corr_deg:.1f}°)"],
-                textposition="top center",
-                textfont=dict(size=11, color="#b45309"),
-                name="현재 태양 위치",
-                hoverinfo="text",
-            )
-        )
-        # 태양 -> 관리동 지붕 중심 직달 광선 벡터
         mcx = (mx0 + mx1) * 0.5
         mcy = (my0 + my1) * 0.5
-        fig.add_trace(
-            go.Scatter3d(
-                x=[sun_x, mcx], y=[sun_y, mcy], z=[sun_z, mr],
-                mode="lines",
-                line=dict(color="rgba(245, 158, 11, 0.55)", width=2.2, dash="dash"),
-                name="태양 광선", hoverinfo="skip",
-            )
+        sun_pt_x, sun_pt_y, sun_pt_z = [sun_x], [sun_y], [sun_z]
+        sun_pt_txt = [f"☀ {minutes_to_hhmm(selected_minute)} ({elev_corr_deg:.1f}°)"]
+        ray_x, ray_y, ray_z = [sun_x, mcx], [sun_y, mcy], [sun_z, mr]
+    else:
+        sun_pt_x, sun_pt_y, sun_pt_z, sun_pt_txt = [], [], [], []
+        ray_x, ray_y, ray_z = [], [], []
+
+    fig.add_trace(
+        go.Scatter3d(
+            x=sun_pt_x, y=sun_pt_y, z=sun_pt_z,
+            mode="markers+text",
+            marker=dict(size=10, color="#f59e0b", line=dict(color="#b45309", width=2)),
+            text=sun_pt_txt,
+            textposition="top center",
+            textfont=dict(size=11, color="#b45309"),
+            name="현재 태양 위치",
+            hoverinfo="text",
+            visible=has_sun, showlegend=has_sun,
         )
+    )
+    # 태양 -> 관리동 지붕 중심 직달 광선 벡터
+    fig.add_trace(
+        go.Scatter3d(
+            x=ray_x, y=ray_y, z=ray_z,
+            mode="lines",
+            line=dict(color="rgba(245, 158, 11, 0.55)", width=2.2, dash="dash"),
+            name="태양 광선", hoverinfo="skip",
+            visible=has_sun, showlegend=has_sun,
+        )
+    )
 
     # 6) 방위표 (N ↑)
     nx_u, ny_u = _north_unit_local(cfg.axis_deg)
@@ -1470,6 +1527,7 @@ def build_solar_3d_figure(
         height=600,
         margin=dict(l=0, r=0, t=36, b=0),
         paper_bgcolor="#ffffff",
+        uirevision=f"solar3d_{cfg.cache_key()}_{target_date.isoformat()}",
         title=dict(
             text=(
                 f"3D 태양 궤적 및 관리동 음영 ({target_date.isoformat()} {minutes_to_hhmm(selected_minute)} · "
@@ -1620,6 +1678,7 @@ def build_solar_plan_figure(
         margin=dict(l=45, r=20, t=48, b=45),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#f8fafc",
+        uirevision=f"solar2d_{cfg.cache_key()}_{target_date.isoformat()}",
         title=dict(
             text=(
                 f"평면 그림자 배치도 ({target_date.isoformat()} {minutes_to_hhmm(selected_minute)} · "
@@ -1702,6 +1761,7 @@ def build_solar_heatmap_figure(
         margin=dict(l=45, r=20, t=48, b=45),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#f8fafc",
+        uirevision=f"solarhm_{cfg.cache_key()}_{target_date.isoformat()}",
         title=dict(
             text=(
                 f"하루 누적 음영 히트맵 ({target_date.isoformat()} · {heatmap_data['grid_step_m']:.1f}m 격자 · "
@@ -1802,6 +1862,7 @@ def build_hourly_shadow_chart(
         margin=dict(l=52, r=52, t=42, b=42),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
+        uirevision=f"solarhr_{target_date.isoformat()}",
         title=dict(
             text=f"시간별 재배구역 음영 면적 및 음영률 ({target_date.isoformat()})",
             font=dict(size=13.5, color="#0f172a"),

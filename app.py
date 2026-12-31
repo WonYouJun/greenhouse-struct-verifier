@@ -12815,6 +12815,141 @@ def _parse_feed_json_for_solar(raw_bytes: bytes) -> dict[str, Any]:
     }
 
 
+_ST_FRAGMENT = getattr(st, "fragment", getattr(st, "experimental_fragment", lambda fn: fn))
+
+
+@_ST_FRAGMENT
+def _render_solar_time_interactive_block(
+    cfg: Any,
+    geom: dict[str, Any],
+    selected_date: date,
+    day_eph: dict[str, Any],
+    day_series: dict[str, Any],
+) -> None:
+    """일출~일몰 시각 슬라이더·표시 모드·실시간 KPI·3D/평면/히트맵·시간별 곡선을 독립 프래그먼트로 렌더링합니다."""
+    if _solar_mod is None:
+        return
+
+    sr_min = day_eph["sunrise_min"] if day_eph["sunrise_min"] is not None else 360.0
+    ss_min = day_eph["sunset_min"] if day_eph["sunset_min"] is not None else 1080.0
+    t_start = max(0, int(math.ceil(sr_min / 5.0) * 5))
+    t_end = min(1435, int(math.floor(ss_min / 5.0) * 5))
+    if t_end <= t_start:
+        t_start, t_end = 360, 1080
+    time_mins_opts = list(range(t_start, t_end + 1, 5))
+    time_str_opts = [_solar_mod.minutes_to_hhmm(float(m)) for m in time_mins_opts]
+
+    cur_t_str = str(st.session_state.get("solar_selected_time_str", "10:00"))
+    if cur_t_str not in time_str_opts:
+        try:
+            hh_c, mm_c = map(int, cur_t_str.split(":"))
+            target_m = hh_c * 60 + mm_c
+        except Exception:
+            target_m = int(round(day_eph["noon_min"]))
+        nearest_m = min(time_mins_opts, key=lambda m: abs(m - target_m))
+        st.session_state["solar_selected_time_str"] = _solar_mod.minutes_to_hhmm(float(nearest_m))
+
+    with st.container(border=True):
+        t_col, m_col = st.columns([2.2, 2.0], vertical_alignment="center")
+        with t_col:
+            selected_time_str = st.select_slider(
+                f"일출~일몰 시각 슬라이더 (일출 {day_eph['sunrise_str']} · 남중 {day_eph['noon_str']} · 일몰 {day_eph['sunset_str']})",
+                options=time_str_opts,
+                key="solar_selected_time_str",
+            )
+        with m_col:
+            view_mode = st.radio(
+                "시각화 표시 모드",
+                options=[
+                    "3D (태양 궤적 + 그림자)",
+                    "평면 그림자",
+                    "하루 누적 음영 히트맵 (0.5m 격자)",
+                ],
+                horizontal=True,
+                key="solar_view_mode",
+            )
+
+    hh_sel, mm_sel = map(int, str(selected_time_str).split(":"))
+    selected_minute = float(hh_sel * 60 + mm_sel)
+    pos_now = _solar_mod.compute_solar_positions(
+        selected_date,
+        np.array([selected_minute], dtype=np.float64),
+        cfg.lat,
+        cfg.lon,
+        cfg.tz_offset,
+    )
+    elev_geom_now = float(pos_now["elev_geom"][0])
+    elev_corr_now = float(pos_now["elev_corr"][0])
+    az_now = float(pos_now["az_deg"][0])
+
+    instant_shadow = _solar_mod.compute_instant_shadow(cfg, geom, elev_corr_now, az_now)
+
+    # 3. 실시간 핵심 KPI 카드 4개
+    st.write("")
+    sk1, sk2, sk3, sk4 = st.columns(4)
+    with sk1:
+        render_kpi_card(
+            f"태양 고도 · 방위각 ({selected_time_str})",
+            f"{elev_corr_now:.1f}° / {az_now:.1f}°",
+            f"기하 {elev_geom_now:.1f}° · 일출 {day_eph['sunrise_str']} · 일몰 {day_eph['sunset_str']}",
+        )
+    with sk2:
+        render_kpi_card(
+            "실시간 음영 면적 / 음영률",
+            f"{instant_shadow['area_total_m2']:,.1f} ㎡ ({instant_shadow['ratio_total_pct']:.2f}%)",
+            f"구역 A {instant_shadow['area_a_m2']:,.1f}㎡ ({instant_shadow['ratio_a_pct']:.1f}%) · 구역 B {instant_shadow['area_b_m2']:,.1f}㎡ ({instant_shadow['ratio_b_pct']:.1f}%)",
+        )
+    with sk3:
+        render_kpi_card(
+            "실시간 최대 도달 거리",
+            f"{instant_shadow['max_reach_m']:.1f} m",
+            f"선택일 최대 도달 {day_series['max_reach_m']:.1f} m · 최저고도 기준 ≥ {cfg.limit_deg:.0f}°",
+        )
+    with sk4:
+        render_kpi_card(
+            f"{selected_date.isoformat()} 일일 음영 요약",
+            f"{day_series['avg_shadow_min_per_day']:.1f} 분/일",
+            f"전일 평균 {day_series['daylight_avg_ratio_pct']:.2f}% · 09–15시 {day_series['core_09_15_avg_ratio_pct']:.2f}%",
+        )
+
+    st.write("")
+
+    # 4. 선택 표시 모드 메인 시각화 (3종 전환 · 안정 key로 WebGL 캔버스 재사용)
+    if view_mode == "3D (태양 궤적 + 그림자)":
+        fig_main = _solar_mod.build_solar_3d_figure(
+            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now, day_eph=day_eph
+        )
+        st.plotly_chart(fig_main, width="stretch", key="solar_plotly_3d_scene")
+    elif view_mode == "평면 그림자":
+        fig_main = _solar_mod.build_solar_plan_figure(
+            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
+        )
+        st.plotly_chart(fig_main, width="stretch", key="solar_plotly_plan_view")
+    else:
+        with st.spinner("0.5m 정밀 격자 하루 누적 음영 히트맵을 계산하고 있습니다..."):
+            heatmap_data = _solar_mod.compute_daily_heatmap_grid(
+                cfg.cache_key(), cfg, selected_date.isoformat(), grid_step_m=0.5, time_step_min=5
+            )
+        fig_main = _solar_mod.build_solar_heatmap_figure(cfg, geom, selected_date, heatmap_data)
+        st.plotly_chart(fig_main, width="stretch", key="solar_plotly_heatmap_view")
+        st.caption(
+            f"0.5m 격자({heatmap_data['nx']}×{heatmap_data['ny']}셀 · 중앙 복도 제외) 분석 결과: "
+            f"음영 영향 면적 **{heatmap_data['affected_area_m2']:,.0f} ㎡** ({heatmap_data['affected_ratio_pct']:.1f}%) · "
+            f"1시간 이상 음영 **{heatmap_data['over_60m_area_m2']:,.0f} ㎡** · "
+            f"2시간 이상 음영 **{heatmap_data['over_120m_area_m2']:,.0f} ㎡** · "
+            f"최대 누적 **{heatmap_data['max_shadow_min']:.0f} 분/일** · 전체 평균 **{heatmap_data['mean_shadow_min']:.1f} 분/일**"
+        )
+
+    # 5. 시간별 음영 면적·음영률 그래프
+    st.markdown(
+        '<div class="section-heading">1. 시간별 음영 면적 및 음영률 변화</div>'
+        '<div class="section-sub">중앙 복도를 제외한 재배구역 A(하부)·B(상부) 및 전체 순작물 면적 기준 실시간 음영 곡선입니다.</div>',
+        unsafe_allow_html=True,
+    )
+    fig_hourly = _solar_mod.build_hourly_shadow_chart(day_series, selected_date, selected_minute)
+    st.plotly_chart(fig_hourly, width="stretch", key="solar_plotly_hourly_chart")
+
+
 def _render_solar_shadow_tab() -> None:
     """세 번째 탭 `3D 일영 분석`을 렌더링합니다 (2번 탭 `④ FEED 결과 JSON` 상태 공유)."""
     if not SOLAR_SHADOW_AVAILABLE or _solar_mod is None:
@@ -13038,126 +13173,14 @@ def _render_solar_shadow_tab() -> None:
                 label_visibility="collapsed",
             )
 
-        day_eph = _solar_mod.compute_day_ephemeris(selected_date, cfg.lat, cfg.lon, cfg.tz_offset)
-        sr_min = day_eph["sunrise_min"] if day_eph["sunrise_min"] is not None else 360.0
-        ss_min = day_eph["sunset_min"] if day_eph["sunset_min"] is not None else 1080.0
-        t_start = max(0, int(math.ceil(sr_min / 5.0) * 5))
-        t_end = min(1435, int(math.floor(ss_min / 5.0) * 5))
-        if t_end <= t_start:
-            t_start, t_end = 360, 1080
-        time_mins_opts = list(range(t_start, t_end + 1, 5))
-        time_str_opts = [_solar_mod.minutes_to_hhmm(float(m)) for m in time_mins_opts]
-
-        cur_t_str = str(st.session_state.get("solar_selected_time_str", "10:00"))
-        if cur_t_str not in time_str_opts:
-            # 가장 가까운 5분 시각으로 자동 클램프
-            try:
-                hh_c, mm_c = map(int, cur_t_str.split(":"))
-                target_m = hh_c * 60 + mm_c
-            except Exception:
-                target_m = int(round(day_eph["noon_min"]))
-            nearest_m = min(time_mins_opts, key=lambda m: abs(m - target_m))
-            st.session_state["solar_selected_time_str"] = _solar_mod.minutes_to_hhmm(float(nearest_m))
-
-        t_col, m_col = st.columns([2.2, 2.0], vertical_alignment="center")
-        with t_col:
-            selected_time_str = st.select_slider(
-                f"일출~일몰 시각 슬라이더 (일출 {day_eph['sunrise_str']} · 남중 {day_eph['noon_str']} · 일몰 {day_eph['sunset_str']})",
-                options=time_str_opts,
-                key="solar_selected_time_str",
-            )
-        with m_col:
-            view_mode = st.radio(
-                "시각화 표시 모드",
-                options=[
-                    "3D (태양 궤적 + 그림자)",
-                    "평면 그림자",
-                    "하루 누적 음영 히트맵 (0.5m 격자)",
-                ],
-                horizontal=True,
-                key="solar_view_mode",
-            )
-
-    hh_sel, mm_sel = map(int, str(selected_time_str).split(":"))
-    selected_minute = float(hh_sel * 60 + mm_sel)
-    pos_now = _solar_mod.compute_solar_positions(
-        selected_date,
-        np.array([selected_minute], dtype=np.float64),
-        cfg.lat,
-        cfg.lon,
-        cfg.tz_offset,
+    day_eph = _solar_mod.compute_cached_day_ephemeris(
+        selected_date.isoformat(), cfg.lat, cfg.lon, cfg.tz_offset
     )
-    elev_geom_now = float(pos_now["elev_geom"][0])
-    elev_corr_now = float(pos_now["elev_corr"][0])
-    az_now = float(pos_now["az_deg"][0])
-
-    instant_shadow = _solar_mod.compute_instant_shadow(cfg, geom, elev_corr_now, az_now)
-    day_series = _solar_mod.compute_cached_day_series(cfg.cache_key(), cfg, selected_date.isoformat(), step_min=10)
-
-    # 3. 실시간 핵심 KPI 카드 4개
-    st.write("")
-    sk1, sk2, sk3, sk4 = st.columns(4)
-    with sk1:
-        render_kpi_card(
-            f"태양 고도 · 방위각 ({selected_time_str})",
-            f"{elev_corr_now:.1f}° / {az_now:.1f}°",
-            f"기하 {elev_geom_now:.1f}° · 일출 {day_eph['sunrise_str']} · 일몰 {day_eph['sunset_str']}",
-        )
-    with sk2:
-        render_kpi_card(
-            "실시간 음영 면적 / 음영률",
-            f"{instant_shadow['area_total_m2']:,.1f} ㎡ ({instant_shadow['ratio_total_pct']:.2f}%)",
-            f"구역 A {instant_shadow['area_a_m2']:,.1f}㎡ ({instant_shadow['ratio_a_pct']:.1f}%) · 구역 B {instant_shadow['area_b_m2']:,.1f}㎡ ({instant_shadow['ratio_b_pct']:.1f}%)",
-        )
-    with sk3:
-        render_kpi_card(
-            "실시간 최대 도달 거리",
-            f"{instant_shadow['max_reach_m']:.1f} m",
-            f"선택일 최대 도달 {day_series['max_reach_m']:.1f} m · 최저고도 기준 ≥ {cfg.limit_deg:.0f}°",
-        )
-    with sk4:
-        render_kpi_card(
-            f"{selected_date.isoformat()} 일일 음영 요약",
-            f"{day_series['avg_shadow_min_per_day']:.1f} 분/일",
-            f"전일 평균 {day_series['daylight_avg_ratio_pct']:.2f}% · 09–15시 {day_series['core_09_15_avg_ratio_pct']:.2f}%",
-        )
-
-    st.write("")
-
-    # 4. 선택 표시 모드 메인 시각화 (3종 전환)
-    if view_mode == "3D (태양 궤적 + 그림자)":
-        fig_main = _solar_mod.build_solar_3d_figure(
-            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
-        )
-        st.plotly_chart(fig_main, width="stretch")
-    elif view_mode == "평면 그림자":
-        fig_main = _solar_mod.build_solar_plan_figure(
-            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
-        )
-        st.plotly_chart(fig_main, width="stretch")
-    else:
-        with st.spinner("0.5m 정밀 격자 하루 누적 음영 히트맵을 계산하고 있습니다..."):
-            heatmap_data = _solar_mod.compute_daily_heatmap_grid(
-                cfg.cache_key(), cfg, selected_date.isoformat(), grid_step_m=0.5, time_step_min=5
-            )
-        fig_main = _solar_mod.build_solar_heatmap_figure(cfg, geom, selected_date, heatmap_data)
-        st.plotly_chart(fig_main, width="stretch")
-        st.caption(
-            f"0.5m 격자({heatmap_data['nx']}×{heatmap_data['ny']}셀 · 중앙 복도 제외) 분석 결과: "
-            f"음영 영향 면적 **{heatmap_data['affected_area_m2']:,.0f} ㎡** ({heatmap_data['affected_ratio_pct']:.1f}%) · "
-            f"1시간 이상 음영 **{heatmap_data['over_60m_area_m2']:,.0f} ㎡** · "
-            f"2시간 이상 음영 **{heatmap_data['over_120m_area_m2']:,.0f} ㎡** · "
-            f"최대 누적 **{heatmap_data['max_shadow_min']:.0f} 분/일** · 전체 평균 **{heatmap_data['mean_shadow_min']:.1f} 분/일**"
-        )
-
-    # 5. 시간별 음영 면적·음영률 그래프
-    st.markdown(
-        '<div class="section-heading">1. 시간별 음영 면적 및 음영률 변화</div>'
-        '<div class="section-sub">중앙 복도를 제외한 재배구역 A(하부)·B(상부) 및 전체 순작물 면적 기준 실시간 음영 곡선입니다.</div>',
-        unsafe_allow_html=True,
+    day_series = _solar_mod.compute_cached_day_series(
+        cfg.cache_key(), cfg, selected_date.isoformat(), step_min=10
     )
-    fig_hourly = _solar_mod.build_hourly_shadow_chart(day_series, selected_date, selected_minute)
-    st.plotly_chart(fig_hourly, width="stretch")
+
+    _render_solar_time_interactive_block(cfg, geom, selected_date, day_eph, day_series)
 
     # 6. 절기별(춘분·하지·추분·동지) 비교표 & 연간 365일 분석
     with st.spinner(f"{cfg.analysis_year}년 절기별 및 연간 365일 일영 분석을 계산하고 있습니다..."):
