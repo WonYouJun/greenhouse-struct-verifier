@@ -2339,10 +2339,22 @@ def compute_cached_solar_3d_day_payload(
         "sun_pt": base_idx + 4,
         "sun_ray": base_idx + 5,
     }
+    arc_tr = fig_3d.data[trace_indices["solar_arc"]]
+    solar_arc_data = {
+        "x": [round(float(v), 2) for v in (arc_tr.x or [])],
+        "y": [round(float(v), 2) for v in (arc_tr.y or [])],
+        "z": [round(float(v), 2) for v in (arc_tr.z or [])],
+        "customdata": list(arc_tr.customdata) if arc_tr.customdata is not None else [],
+        "text": list(arc_tr.text) if arc_tr.text is not None else [],
+        "name": f"태양 궤적 ({target_date_iso})",
+        "visible": bool(arc_tr.visible) if arc_tr.visible is not None else True,
+    }
     return {
         "fig_json": fig_3d.to_json(),
         "snapshots": snapshots,
+        "solar_arc": solar_arc_data,
         "trace_indices": trace_indices,
+        "date_iso": target_date_iso,
         "sunrise_str": eph["sunrise_str"],
         "noon_str": eph["noon_str"],
         "sunset_str": eph["sunset_str"],
@@ -2367,19 +2379,28 @@ def _build_solar_3d_legend_html(cfg: SolarSiteConfig, target_date_iso: str) -> s
         ('<span class="lg-box" style="background:rgba(15,23,42,0.58);"></span>', "관리동 그림자"),
         ('<span class="lg-box" style="background:#059669;"></span>', "재배구역 A 음영"),
         ('<span class="lg-box" style="background:#ea580c;"></span>', "재배구역 B 음영"),
-        ('<span class="lg-line" style="background:#f59e0b;height:3px;"></span>', f"태양 궤적 ({target_date_iso})"),
+        ('<span class="lg-line" style="background:#f59e0b;height:3px;"></span>', f"태양 궤적 ({target_date_iso})", "solar-legend-arc-label"),
         ('<span class="lg-dot" style="background:#f59e0b;border-color:#b45309;"></span>', "현재 태양 (☀ 드래그 가능)"),
         ('<span class="lg-dash"></span>', "태양 광선"),
         ('<span class="lg-line" style="background:#0f172a;height:3px;"></span>', "진북 (N↑)"),
     ])
-    inner = "".join(f'<span class="lg-item">{sw}{html.escape(lbl)}</span>' for sw, lbl in items)
-    return f'<div class="solar-legend-bar">{inner}</div>'
+    parts: list[str] = []
+    for entry in items:
+        if len(entry) == 3:
+            sw, lbl, span_id = entry
+            parts.append(f'<span class="lg-item">{sw}<span id="{span_id}">{html.escape(lbl)}</span></span>')
+        else:
+            sw, lbl = entry
+            parts.append(f'<span class="lg-item">{sw}{html.escape(lbl)}</span>')
+    return f'<div class="solar-legend-bar">{"".join(parts)}</div>'
 
 
 def _build_solar_3d_interactive_script_js(
     viewer_payload: dict[str, Any],
     init_idx: int,
     viewer_dom_id: str = "solar-3d-viewer",
+    day_datasets: dict[str, Any] | None = None,
+    init_day_key: str | None = None,
 ) -> str:
     """
     Plotly 3D 태양·음영 뷰어에서:
@@ -2387,12 +2408,14 @@ def _build_solar_3d_interactive_script_js(
        (실시간 카메라 투영 기반 직접 히트 테스트 + pointer/mouse 캡처 차단으로 재선택 실패 원천 차단)
     2) 황금색 태양 궤적 아크의 임의 지점을 클릭·드래그하여 즉시 이동
     3) 직렬화된 단일 Plotly.restyle 큐로 WebGL 충돌/지연 없는 60fps 갱신
-    4) '태양 드래그 모드' 토글 / 시각 슬라이더 / 자동 재생(▶) / 카메라 프리셋 지원
+    4) '태양 드래그 모드' 토글 / 시각 슬라이더 / 자동 재생(▶) / 카메라 프리셋 / 4절기(춘분·하지·추분·동지) 실시간 전환 지원
     을 구현하는 공용 JavaScript 코드를 반환합니다.
     """
     fig_json_safe = _safe_json_for_script(viewer_payload["fig_json"])
     snaps_json_safe = _safe_json_for_script(viewer_payload["snapshots"])
     tidx_json_safe = _safe_json_for_script(viewer_payload["trace_indices"])
+    datasets_json_safe = _safe_json_for_script(day_datasets) if day_datasets else "null"
+    init_day_key_json = json.dumps(init_day_key or "", ensure_ascii=False)
 
     return f"""
     (function() {{
@@ -2405,7 +2428,9 @@ def _build_solar_3d_interactive_script_js(
       }}
 
       var figSpec = {fig_json_safe};
-      var snapshots = {snaps_json_safe};
+      var dayDatasets = {datasets_json_safe};
+      var curDayKey = {init_day_key_json};
+      var snapshots = (dayDatasets && curDayKey && dayDatasets[curDayKey]) ? dayDatasets[curDayKey].snapshots : {snaps_json_safe};
       var tIdx = {tidx_json_safe};
       var curIdx = {int(init_idx)};
       if (curIdx < 0 || curIdx >= snapshots.length) curIdx = 0;
@@ -2476,9 +2501,129 @@ def _build_solar_3d_interactive_script_js(
         if (mReach) mReach.textContent = s.max_reach.toFixed(1) + " m";
       }}
 
+      var pendingDayKey = null;
+      var plotReady = false;
+
+      function applyDaySwitch(dayKey) {{
+        if (!dayDatasets || !dayDatasets[dayKey]) return;
+        if (!plotReady || isUpdatingPlot) {{
+          pendingDayKey = dayKey;
+          return;
+        }}
+        if (playTimer) {{
+          clearInterval(playTimer);
+          playTimer = null;
+          if (playBtn) playBtn.textContent = "▶ 재생";
+        }}
+        if (isDraggingSun) {{
+          endSunDrag();
+        }}
+
+        var prevMin = (snapshots[curIdx] && typeof snapshots[curIdx].minute === "number")
+          ? snapshots[curIdx].minute
+          : 600;
+        var ds = dayDatasets[dayKey];
+        var nextSnaps = ds.snapshots || [];
+        if (!nextSnaps.length) return;
+
+        var bestI = 0;
+        var bestD = Infinity;
+        for (var i = 0; i < nextSnaps.length; i++) {{
+          var d = Math.abs(nextSnaps[i].minute - prevMin);
+          if (d < bestD) {{ bestD = d; bestI = i; }}
+        }}
+
+        curDayKey = dayKey;
+        snapshots = nextSnaps;
+        curIdx = bestI;
+        pendingIdx = null;
+        var s = snapshots[curIdx];
+
+        if (rangeEl) {{
+          rangeEl.max = String(Math.max(0, snapshots.length - 1));
+          rangeEl.value = String(curIdx);
+        }}
+        var dateLblEl = document.getElementById("viewer-date-label");
+        if (dateLblEl) dateLblEl.textContent = ds.date_iso + " (" + ds.label + ")";
+        var dateChipEl = document.getElementById("viewer-date-chip");
+        if (dateChipEl) dateChipEl.textContent = ds.date_iso.replace(/-/g, " / ");
+        var ephLblEl = document.getElementById("viewer-eph-label");
+        if (ephLblEl) ephLblEl.textContent = "일출 " + ds.sunrise_str + " / 남중 " + ds.noon_str + " / 일몰 " + ds.sunset_str;
+        var legendArcEl = document.getElementById("solar-legend-arc-label");
+        if (legendArcEl) legendArcEl.textContent = "태양 궤적 (" + ds.date_iso + ")";
+
+        var sBtns = document.querySelectorAll(".season-preset-btn");
+        for (var b = 0; b < sBtns.length; b++) {{
+          var isAct = sBtns[b].getAttribute("data-day-key") === dayKey;
+          sBtns[b].classList.toggle("is-active", isAct);
+          sBtns[b].setAttribute("aria-pressed", isAct ? "true" : "false");
+        }}
+
+        updateHud(s);
+        isUpdatingPlot = true;
+
+        var arc = ds.solar_arc || {{ x: [], y: [], z: [], customdata: [], text: [], name: "태양 궤적", visible: false }};
+        var pArc = Plotly.restyle(viewerEl, {{
+          x: [arc.x],
+          y: [arc.y],
+          z: [arc.z],
+          customdata: [arc.customdata],
+          text: [arc.text],
+          name: [arc.name],
+          visible: [arc.visible]
+        }}, [tIdx.solar_arc]);
+
+        Promise.resolve(pArc).then(function() {{
+          return Plotly.restyle(viewerEl, {{
+            x: [s.shadow_full.x, s.shadow_a.x, s.shadow_b.x],
+            y: [s.shadow_full.y, s.shadow_a.y, s.shadow_b.y],
+            z: [s.shadow_full.z, s.shadow_a.z, s.shadow_b.z],
+            i: [s.shadow_full.i, s.shadow_a.i, s.shadow_b.i],
+            j: [s.shadow_full.j, s.shadow_a.j, s.shadow_b.j],
+            k: [s.shadow_full.k, s.shadow_a.k, s.shadow_b.k],
+            visible: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible]
+          }}, [tIdx.shadow_full, tIdx.shadow_a, tIdx.shadow_b]);
+        }}).then(function() {{
+          return Plotly.restyle(viewerEl, {{
+            x: [s.sun_pt.x, s.sun_ray.x],
+            y: [s.sun_pt.y, s.sun_ray.y],
+            z: [s.sun_pt.z, s.sun_ray.z],
+            text: [s.sun_pt.text, []],
+            visible: [s.sun_pt.visible, s.sun_ray.visible]
+          }}, [tIdx.sun_pt, tIdx.sun_ray]);
+        }}).then(function() {{
+          if (s.sky_bg && s.sky_bg !== lastSkyBg) {{
+            lastSkyBg = s.sky_bg;
+            viewerEl.style.backgroundColor = s.sky_bg;
+            return Plotly.relayout(viewerEl, {{
+              "scene.bgcolor": s.sky_bg,
+              "paper_bgcolor": s.sky_bg
+            }});
+          }}
+        }}).then(function() {{
+          isUpdatingPlot = false;
+          if (pendingDayKey !== null && pendingDayKey !== curDayKey) {{
+            var nextDay = pendingDayKey;
+            pendingDayKey = null;
+            applyDaySwitch(nextDay);
+          }} else if (pendingIdx !== null && pendingIdx !== curIdx && !rafScheduled) {{
+            rafScheduled = true;
+            requestAnimationFrame(flushSnapshot);
+          }}
+        }}, function() {{
+          isUpdatingPlot = false;
+        }});
+      }}
+
       function flushSnapshot() {{
         rafScheduled = false;
         if (isUpdatingPlot) return;
+        if (pendingDayKey !== null && pendingDayKey !== curDayKey) {{
+          var nextDay = pendingDayKey;
+          pendingDayKey = null;
+          applyDaySwitch(nextDay);
+          return;
+        }}
         if (pendingIdx === null) return;
         var idx = pendingIdx;
         pendingIdx = null;
@@ -2517,7 +2662,11 @@ def _build_solar_3d_interactive_script_js(
           }}
         }}).then(function() {{
           isUpdatingPlot = false;
-          if (pendingIdx !== null && pendingIdx !== curIdx && !rafScheduled) {{
+          if (pendingDayKey !== null && pendingDayKey !== curDayKey) {{
+            var nextDay2 = pendingDayKey;
+            pendingDayKey = null;
+            applyDaySwitch(nextDay2);
+          }} else if (pendingIdx !== null && pendingIdx !== curIdx && !rafScheduled) {{
             rafScheduled = true;
             requestAnimationFrame(flushSnapshot);
           }}
@@ -2727,7 +2876,13 @@ def _build_solar_3d_interactive_script_js(
         displaylogo: false,
         modeBarButtonsToRemove: ["toImage", "sendDataToCloud"]
       }}).then(function() {{
+        plotReady = true;
         updateHud(snapshots[curIdx]);
+        if (pendingDayKey !== null && pendingDayKey !== curDayKey) {{
+          var initQueuedDay = pendingDayKey;
+          pendingDayKey = null;
+          applyDaySwitch(initQueuedDay);
+        }}
 
         viewerEl.on("plotly_hover", function(ev) {{
           if (!ev || !ev.points || !ev.points.length) return;
@@ -2869,6 +3024,21 @@ def _build_solar_3d_interactive_script_js(
             requestSnapshot(nextI);
           }}, 110);
         }});
+      }}
+
+      window.selectSolarDay = function(dayKey) {{
+        if (!dayDatasets || !dayDatasets[dayKey] || dayKey === curDayKey) return;
+        applyDaySwitch(dayKey);
+      }};
+
+      if (dayDatasets) {{
+        var seasonBtns = document.querySelectorAll(".season-preset-btn");
+        for (var sb = 0; sb < seasonBtns.length; sb++) {{
+          seasonBtns[sb].addEventListener("click", function() {{
+            var dk = this.getAttribute("data-day-key");
+            if (dk) window.selectSolarDay(dk);
+          }});
+        }}
       }}
 
       if (rangeEl) {{
@@ -3088,16 +3258,19 @@ def _render_report_layout_png_b64(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
     has_korean_font: bool,
+    plan_meta: dict[str, Any] | None = None,
 ) -> str:
-    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 3D 입체 배치도(확대 등각 투시) PNG(base64)를 생성합니다."""
-    if not MPL_SOLAR_AVAILABLE or Poly3DCollection is None:
+    """
+    Page 1 좌측용 북방위표(N↑) 포함 부지 전체 3D 입체 배치도 PNG(base64)를 생성합니다.
+    Tab 2 `A-000 기초 평면도 · 남측 입면도` DXF 제원(Venlo 톱니 지붕 · 외곽 베이 X-가새 · 중앙 복도 ·
+    북측 100mm 우레탄 단열벽 · 관리동 박공/출입 셔터 · 옥외 유틸리티 야드 원통형 설비 탱크)을 참조해
+    정확한 등각 투시 투영(Isometric Projection) + 백페이스 컬링 + 원→근 화가 정렬로 렌더링하여
+    Matplotlib mplot3d 면 겹침·잘림 현상을 원천 차단합니다.
+    """
+    if not MPL_SOLAR_AVAILABLE or MplPolygon is None:
         return ""
 
-    fig = plt.figure(figsize=(7.8, 4.35))
-    fig.patch.set_facecolor("#ffffff")
-    ax = fig.add_subplot(111, projection="3d")
-    ax.set_facecolor("#ffffff")
-
+    pm = plan_meta if isinstance(plan_meta, dict) else {}
     w, l = float(cfg.w_site), float(cfg.l_site)
     gh_e = float(cfg.arch_eave_h_m)
     gh_r = float(cfg.arch_eave_h_m + cfg.arch_roof_h_m)
@@ -3106,220 +3279,662 @@ def _render_report_layout_png_b64(
     mr = float(cfg.mgmt_ridge_h_m)
     r0, r1 = geom["ridge_pts"]
 
-    all_x0, all_x1 = min(0.0, mx0), max(w, mx1)
-    all_y0, all_y1 = min(0.0, my0), max(l, my1)
+    # Tab 2 A-000 DXF 참조 파라미터 추출 (plan_meta 미전달 시 cfg 기준 안전 폴백)
+    span_m = max(float(pm.get("span_m", cfg.arch_span_m) or cfg.arch_span_m), 2.0)
+    frame_spans = max(1, int(pm.get("frame_spans", round(w / span_m)) or round(w / span_m)))
+    ridges_per_span = 3 if span_m >= 9.6 else 2
+    north_is_urethane = bool(pm.get("north_is_urethane", False))
+
+    crop_area_m2 = float(pm.get("crop_area_m2", w * l) or (w * l))
+    raw_tank_loc = str(pm.get("tank_location", "auto") or "auto").strip().lower()
+    if raw_tank_loc in ("indoor", "inside", "mgmt", "내부", "관리동"):
+        tank_loc = "indoor"
+    elif raw_tank_loc in ("outdoor", "outside", "yard", "옥외", "외부"):
+        tank_loc = "outdoor"
+    else:
+        tank_loc = "outdoor" if (bool(pm) and crop_area_m2 < 20000.0) else "indoor"
+
+    raw_yard_side = str(pm.get("tank_yard_side", "adjacent") or "adjacent").strip().lower()
+    yard_side = "north" if raw_yard_side in ("north", "rear", "북측", "배면") else "adjacent"
+    yard_w_m = float(pm.get("yard_width_m", 20.0 if tank_loc == "outdoor" else 0.0) or 0.0)
+    has_outdoor_yard = bool(pm) and tank_loc == "outdoor" and yard_w_m > 0.5
+
+    raw_buf_cfg = str(pm.get("buffer_tank_config", "split") or "split").strip().lower()
+    buf_cfg = "combined" if raw_buf_cfg in ("combined", "single", "겸용", "단일") else "split"
+    tanks_meta = pm.get("tanks") if isinstance(pm.get("tanks"), dict) else {}
+    hot_dia_m = float(tanks_meta.get("hot_buffer_dia_m", 7.7) or 7.7)
+    cold_dia_m = float(tanks_meta.get("cold_buffer_dia_m", 10.6) or 10.6)
+    comb_dia_m = float(tanks_meta.get("combined_buffer_dia_m", max(hot_dia_m, cold_dia_m)) or max(hot_dia_m, cold_dia_m))
+    raw_m3 = float(tanks_meta.get("raw_tank_m3", 92.0) or 92.0)
+    raw_cnt = max(1, int(tanks_meta.get("raw_tank_count", 2) or 2))
+    raw_dia_m = float(
+        tanks_meta.get("raw_tank_dia_m", math.sqrt(4.0 * (raw_m3 / float(raw_cnt)) / (math.pi * 5.0)))
+        or 4.8
+    )
+
+    # A-000 기준 옥외 유틸리티 야드 배치 영역 (태양 로컬 좌표계: 재배동 [0, w]×[0, l])
+    yard_rect: tuple[float, float, float, float] | None = None
+    if has_outdoor_yard:
+        if cfg.mgmt_side == "east":
+            if yard_side == "north":
+                yard_rect = (0.0, l, mx1, l + yard_w_m)
+            else:
+                yard_rect = (mx1, my0, mx1 + yard_w_m, my1)
+        elif cfg.mgmt_side == "west":
+            if yard_side == "north":
+                yard_rect = (mx0, l, w, l + yard_w_m)
+            else:
+                yard_rect = (mx0 - yard_w_m, my0, mx0, my1)
+        elif cfg.mgmt_side == "north":
+            yard_rect = (mx0, my1, mx1, my1 + yard_w_m)
+        else:  # south
+            if yard_side == "north":
+                yard_rect = (0.0, l, w, l + yard_w_m)
+            else:
+                yard_rect = (mx0, my0 - yard_w_m, mx1, my0)
+
+    # 전체 부지 경계 계산
+    xs_b = [0.0, w, mx0, mx1]
+    ys_b = [0.0, l, my0, my1]
+    if yard_rect is not None:
+        xs_b.extend([yard_rect[0], yard_rect[2]])
+        ys_b.extend([yard_rect[1], yard_rect[3]])
+    all_x0, all_x1 = min(xs_b), max(xs_b)
+    all_y0, all_y1 = min(ys_b), max(ys_b)
     dx_tot = max(all_x1 - all_x0, 20.0)
     dy_tot = max(all_y1 - all_y0, 20.0)
-    pad = max(dx_tot, dy_tot) * 0.035
     max_h = max(gh_r, mr, 6.0)
+    pad = max(dx_tot, dy_tot) * 0.045
 
-    # 1) 부지 바닥 대지 패드 (z=0)
-    bx0, bx1 = all_x0 - pad * 0.55, all_x1 + pad * 0.55
-    by0, by1 = all_y0 - pad * 0.55, all_y1 + pad * 0.55
-    base_poly = [[(bx0, by0, 0.0), (bx1, by0, 0.0), (bx1, by1, 0.0), (bx0, by1, 0.0)]]
-    ax.add_collection3d(
-        Poly3DCollection(base_poly, facecolors="#f1f5f9", edgecolors="#cbd5e1", linewidths=0.75, alpha=0.85)
-    )
-
-    # 2) 재배구역 A(하부) · B(상부) 3D 유리온실 볼륨 (바닥 + 반투명 측벽 + 다연동 Venlo 박공 지붕)
-    n_spans_real = max(1, int(round(w / max(cfg.arch_span_m, 2.0))))
-    n_spans_draw = min(n_spans_real, 12)
-    span_w_draw = w / float(n_spans_draw)
-
-    for z_key, floor_fc, wall_fc, roof_fc, edge_c in (
-        ("zone_a", "#bbf7d0", "#dbeafe", "#e0f2fe", "#15803d"),
-        ("zone_b", "#a7f3d0", "#dbeafe", "#e0f2fe", "#047857"),
-    ):
-        x0, y0, x1, y1 = geom[z_key]
-        ax.add_collection3d(
-            Poly3DCollection(
-                [[(x0, y0, 0.06), (x1, y0, 0.06), (x1, y1, 0.06), (x0, y1, 0.06)]],
-                facecolors=floor_fc, edgecolors=edge_c, linewidths=1.1, alpha=0.92,
-            )
-        )
-        walls = [
-            [(x0, y0, 0.06), (x1, y0, 0.06), (x1, y0, gh_e), (x0, y0, gh_e)],
-            [(x1, y0, 0.06), (x1, y1, 0.06), (x1, y1, gh_e), (x1, y0, gh_e)],
-            [(x1, y1, 0.06), (x0, y1, 0.06), (x0, y1, gh_e), (x1, y1, gh_e)],
-            [(x0, y1, 0.06), (x0, y0, 0.06), (x0, y0, gh_e), (x0, y1, gh_e)],
-        ]
-        ax.add_collection3d(
-            Poly3DCollection(walls, facecolors=wall_fc, edgecolors="#3b82f6", linewidths=0.7, alpha=0.36)
-        )
-        roof_faces = []
-        gable_faces = []
-        for s_i in range(n_spans_draw):
-            sx0 = x0 + s_i * span_w_draw
-            sx1 = x0 + (s_i + 1) * span_w_draw
-            sxm = (sx0 + sx1) * 0.5
-            roof_faces.append([(sx0, y0, gh_e), (sxm, y0, gh_r), (sxm, y1, gh_r), (sx0, y1, gh_e)])
-            roof_faces.append([(sxm, y0, gh_r), (sx1, y0, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r)])
-            gable_faces.append([(sx0, y0, gh_e), (sx1, y0, gh_e), (sxm, y0, gh_r)])
-            gable_faces.append([(sx0, y1, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r)])
-        ax.add_collection3d(
-            Poly3DCollection(roof_faces, facecolors=roof_fc, edgecolors="#60a5fa", linewidths=0.5, alpha=0.48)
-        )
-        ax.add_collection3d(
-            Poly3DCollection(gable_faces, facecolors="#bfdbfe", edgecolors="#3b82f6", linewidths=0.45, alpha=0.46)
-        )
-
-    # 3) 중앙 복도 3D 연결 통로
-    if geom["corridor"] is not None:
-        cx0, cy0, cx1, cy1 = geom["corridor"]
-        corr_h = gh_e * 0.92
-        corr_faces = [
-            [(cx0, cy0, 0.08), (cx1, cy0, 0.08), (cx1, cy1, 0.08), (cx0, cy1, 0.08)],
-            [(cx0, cy0, corr_h), (cx1, cy0, corr_h), (cx1, cy1, corr_h), (cx0, cy1, corr_h)],
-            [(cx0, cy0, 0.08), (cx1, cy0, 0.08), (cx1, cy0, corr_h), (cx0, cy0, corr_h)],
-            [(cx0, cy1, 0.08), (cx1, cy1, 0.08), (cx1, cy1, corr_h), (cx0, cy1, corr_h)],
-        ]
-        ax.add_collection3d(
-            Poly3DCollection(corr_faces, facecolors="#cbd5e1", edgecolors="#475569", linewidths=0.65, alpha=0.76)
-        )
-
-    # 4) 관리동 3D 솔리드 (벽체 + 박공 지붕 + 용마루 하이라이트)
-    v_m = [
-        (mx0, my0, 0.06), (mx1, my0, 0.06), (mx1, my1, 0.06), (mx0, my1, 0.06),
-        (mx0, my0, me), (mx1, my0, me), (mx1, my1, me), (mx0, my1, me),
-        r0, r1,
-    ]
-    mgmt_wall_s = [
-        [v_m[0], v_m[1], v_m[5], v_m[4]],
-        [v_m[2], v_m[3], v_m[7], v_m[6]],
-    ]
-    mgmt_wall_ew = [
-        [v_m[1], v_m[2], v_m[6], v_m[5]],
-        [v_m[3], v_m[0], v_m[4], v_m[7]],
-    ]
-    if cfg.mgmt_side in ("east", "west"):
-        mgmt_gables = [[v_m[4], v_m[5], v_m[8]], [v_m[6], v_m[7], v_m[9]]]
-        mgmt_roof_a = [[v_m[4], v_m[8], v_m[9], v_m[7]]]
-        mgmt_roof_b = [[v_m[5], v_m[6], v_m[9], v_m[8]]]
+    # 카메라 시점 설정 (항상 관리동이 전면 측에 보이도록 최적 등각 각도 선택)
+    el_deg = 27.5
+    if cfg.mgmt_side == "west":
+        az_deg = -124.0
+    elif cfg.mgmt_side == "north":
+        az_deg = 56.0
     else:
-        mgmt_gables = [[v_m[4], v_m[7], v_m[8]], [v_m[5], v_m[6], v_m[9]]]
-        mgmt_roof_a = [[v_m[4], v_m[5], v_m[9], v_m[8]]]
-        mgmt_roof_b = [[v_m[6], v_m[7], v_m[8], v_m[9]]]
+        # east / south
+        az_deg = -56.0
 
-    ax.add_collection3d(
-        Poly3DCollection(mgmt_wall_s, facecolors="#0f172a", edgecolors="#020617", linewidths=0.9, alpha=0.96)
+    az_rad = math.radians(az_deg)
+    el_rad = math.radians(el_deg)
+    cam = (
+        math.cos(el_rad) * math.cos(az_rad),
+        math.cos(el_rad) * math.sin(az_rad),
+        math.sin(el_rad),
     )
-    ax.add_collection3d(
-        Poly3DCollection(mgmt_wall_ew, facecolors="#1e293b", edgecolors="#020617", linewidths=0.9, alpha=0.96)
+    u_vec = (-math.sin(az_rad), math.cos(az_rad), 0.0)
+    v_vec = (
+        -math.sin(el_rad) * math.cos(az_rad),
+        -math.sin(el_rad) * math.sin(az_rad),
+        math.cos(el_rad),
     )
-    ax.add_collection3d(
-        Poly3DCollection(mgmt_gables, facecolors="#1e3a8a", edgecolors="#020617", linewidths=0.8, alpha=0.96)
-    )
-    ax.add_collection3d(
-        Poly3DCollection(mgmt_roof_a, facecolors="#1d4ed8", edgecolors="#0f172a", linewidths=0.85, alpha=0.96)
-    )
-    ax.add_collection3d(
-        Poly3DCollection(mgmt_roof_b, facecolors="#38bdf8", edgecolors="#0f172a", linewidths=0.85, alpha=0.94)
-    )
-    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], [r0[2] + 0.08, r1[2] + 0.08], color="#e0f2fe", linewidth=1.8, zorder=10)
+    # 건축 조감도 입체 비율 보정 (넓은 부지에서도 처마·Venlo 지붕·셔터·탱크가 또렷하게 표현)
+    z_scale = max(1.6, min(3.8, (max(dx_tot, dy_tot) * 0.135) / max(max_h, 6.0)))
 
-    # 5) 지면 진북 방위표 (N ↑) — 온실 라벨과 겹치지 않는 전면 좌측 모서리 배치
+    all_u: list[float] = []
+    all_v: list[float] = []
+
+    def _proj(pt: tuple[float, float, float], track: bool = True) -> tuple[float, float]:
+        x, y, z = float(pt[0]), float(pt[1]), float(pt[2]) * z_scale
+        u = x * u_vec[0] + y * u_vec[1]
+        v = x * v_vec[0] + y * v_vec[1] + z * v_vec[2]
+        if track:
+            all_u.append(u)
+            all_v.append(v)
+        return (u, v)
+
+    def _is_front_facing(pts_3d: list[tuple[float, float, float]]) -> bool:
+        if len(pts_3d) < 3:
+            return True
+        p0 = (pts_3d[0][0], pts_3d[0][1], pts_3d[0][2] * z_scale)
+        p1 = (pts_3d[1][0], pts_3d[1][1], pts_3d[1][2] * z_scale)
+        p2 = (pts_3d[2][0], pts_3d[2][1], pts_3d[2][2] * z_scale)
+        ax_v, ay_v, az_v = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        bx_v, by_v, bz_v = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx = ay_v * bz_v - az_v * by_v
+        ny = az_v * bx_v - ax_v * bz_v
+        nz = ax_v * by_v - ay_v * bx_v
+        return (nx * cam[0] + ny * cam[1] + nz * cam[2]) > 1e-6
+
+    fig, ax = plt.subplots(figsize=(7.9, 4.45))
+    fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#ffffff")
+    ax.set_aspect("equal", adjustable="box")
+    ax.axis("off")
+
+    z_cursor = [1.0]
+
+    def _next_z(step: float = 0.05) -> float:
+        z_cursor[0] += step
+        return z_cursor[0]
+
+    def _draw_poly(
+        pts_3d: list[tuple[float, float, float]],
+        fc: Any,
+        ec: Any = "none",
+        lw: float = 0.6,
+        alpha: float | None = None,
+        ls: str = "-",
+        track: bool = True,
+    ) -> None:
+        pts_2d = [_proj(p, track=track) for p in pts_3d]
+        kw: dict[str, Any] = dict(
+            closed=True,
+            facecolor=fc,
+            edgecolor=ec,
+            linewidth=lw,
+            linestyle=ls,
+            joinstyle="round",
+            zorder=_next_z(),
+        )
+        if alpha is not None:
+            kw["alpha"] = alpha
+        ax.add_patch(MplPolygon(pts_2d, **kw))
+
+    def _draw_line(
+        p_a: tuple[float, float, float],
+        p_b: tuple[float, float, float],
+        color: str,
+        lw: float = 0.8,
+        ls: str = "-",
+        alpha: float = 1.0,
+        track: bool = True,
+    ) -> None:
+        ua, va = _proj(p_a, track=track)
+        ub, vb = _proj(p_b, track=track)
+        ax.plot([ua, ub], [va, vb], color=color, linewidth=lw, linestyle=ls, alpha=alpha, solid_capstyle="round", zorder=_next_z(0.02))
+
+    # 1) 부지 대지 패드(z=0) 및 은은한 CAD 기준 그리드
+    bx0, bx1 = all_x0 - pad * 0.85, all_x1 + pad * 0.85
+    by0, by1 = all_y0 - pad * 0.95, all_y1 + pad * 0.85
+    _draw_poly(
+        [(bx0, by0, 0.0), (bx1, by0, 0.0), (bx1, by1, 0.0), (bx0, by1, 0.0)],
+        fc="#f8fafc",
+        ec="#cbd5e1",
+        lw=0.95,
+    )
+    # 대지 패드 두께(건축 단면 베이스 엣지)
+    base_thick = -max_h * 0.14
+    for edge_pts, edge_fc in (
+        ([(bx0, by0, base_thick), (bx1, by0, base_thick), (bx1, by0, 0.0), (bx0, by0, 0.0)], "#e2e8f0"),
+        ([(bx1, by0, base_thick), (bx1, by1, base_thick), (bx1, by1, 0.0), (bx1, by0, 0.0)], "#cbd5e1"),
+        ([(bx0, by1, base_thick), (bx0, by0, base_thick), (bx0, by0, 0.0), (bx0, by1, 0.0)], "#cbd5e1"),
+        ([(bx1, by1, base_thick), (bx0, by1, base_thick), (bx0, by1, 0.0), (bx1, by1, 0.0)], "#e2e8f0"),
+    ):
+        if _is_front_facing(edge_pts):
+            _draw_poly(edge_pts, fc=edge_fc, ec="#94a3b8", lw=0.65)
+
+    # 대지 내부 보조 격자선 (A-GRID 참조)
+    grid_step = 40.0 if max(dx_tot, dy_tot) >= 160.0 else 20.0
+    gx = math.ceil(bx0 / grid_step) * grid_step
+    while gx < bx1:
+        _draw_line((gx, by0, 0.01), (gx, by1, 0.01), color="#e2e8f0", lw=0.45, ls="--", alpha=0.75, track=False)
+        gx += grid_step
+    gy = math.ceil(by0 / grid_step) * grid_step
+    while gy < by1:
+        _draw_line((bx0, gy, 0.01), (bx1, gy, 0.01), color="#e2e8f0", lw=0.45, ls="--", alpha=0.75, track=False)
+        gy += grid_step
+
+    # 2) 모든 부지 볼륨(재배구역 A·B / 중앙 복도 / 관리동 / 옥외 탱크 야드)을 카메라 깊이(원→근)로 정렬
+    volumes: list[tuple[float, str, tuple[float, float, float, float]]] = []
+    for key_v, rect_v in (
+        ("zone_a", geom["zone_a"]),
+        ("zone_b", geom["zone_b"]),
+        ("mgmt", geom["mgmt_rect"]),
+    ):
+        cx_v = (rect_v[0] + rect_v[2]) * 0.5
+        cy_v = (rect_v[1] + rect_v[3]) * 0.5
+        volumes.append((cx_v * cam[0] + cy_v * cam[1], key_v, rect_v))
+    if geom["corridor"] is not None:
+        cr_r = geom["corridor"]
+        volumes.append((((cr_r[0] + cr_r[2]) * 0.5) * cam[0] + ((cr_r[1] + cr_r[3]) * 0.5) * cam[1], "corridor", cr_r))
+    if yard_rect is not None:
+        volumes.append((((yard_rect[0] + yard_rect[2]) * 0.5) * cam[0] + ((yard_rect[1] + yard_rect[3]) * 0.5) * cam[1], "yard", yard_rect))
+    volumes.sort(key=lambda item: item[0])
+
+    # Venlo 지붕 시각 톱니 수 산정 (A-000 남측 입면도 프로파일 반영, 과밀 시 16베이로 선명도 유지)
+    raw_ridges = frame_spans * ridges_per_span
+    n_roof_bays = raw_ridges if raw_ridges <= 20 else min(16, max(8, frame_spans // 2))
+    bay_w_draw = w / float(n_roof_bays)
+
+    def _draw_greenhouse_zone(z_key: str, rect_z: tuple[float, float, float, float]) -> None:
+        x0, y0, x1, y1 = rect_z
+        is_a = z_key == "zone_a"
+        floor_fc = "#d1fae5" if is_a else "#ffedd5"
+        floor_ec = "#059669" if is_a else "#ea580c"
+        row_col = "#6ee7b7" if is_a else "#fdba74"
+
+        # (a) 재배구역 바닥 슬래브 + A-000 행잉거터/재배열 라인
+        _draw_poly([(x0, y0, 0.04), (x1, y0, 0.04), (x1, y1, 0.04), (x0, y1, 0.04)], fc=floor_fc, ec=floor_ec, lw=1.1)
+        for bi in range(1, n_roof_bays):
+            rx = x0 + bi * bay_w_draw
+            _draw_line((rx, y0 + 0.6, 0.06), (rx, y1 - 0.6, 0.06), color=row_col, lw=0.45, ls=":", alpha=0.85, track=False)
+
+        # (b) 외벽 4면 분류 (후면 벽 먼저, 전면 벽은 지붕 이후 렌더링)
+        walls_spec = [
+            ("south", [(x0, y0, 0.04), (x1, y0, 0.04), (x1, y0, gh_e), (x0, y0, gh_e)]),
+            ("north", [(x1, y1, 0.04), (x0, y1, 0.04), (x0, y1, gh_e), (x1, y1, gh_e)]),
+            ("east", [(x1, y0, 0.04), (x1, y1, 0.04), (x1, y1, gh_e), (x1, y0, gh_e)]),
+            ("west", [(x0, y1, 0.04), (x0, y0, 0.04), (x0, y0, gh_e), (x0, y1, gh_e)]),
+        ]
+        back_walls = [(tag, pts) for tag, pts in walls_spec if not _is_front_facing(pts)]
+        front_walls = [(tag, pts) for tag, pts in walls_spec if _is_front_facing(pts)]
+
+        def _render_gh_wall(tag: str, pts: list[tuple[float, float, float]], is_front: bool) -> None:
+            is_north_ins = north_is_urethane and tag == "north" and abs(y1 - l) < 1e-3
+            if is_north_ins:
+                # A-000 북측 100mm 우레탄 단열벽 (불투명 다크 슬레이트 패널 + 세로 리브)
+                _draw_poly(pts, fc="#334155", ec="#0f172a", lw=0.9, alpha=0.92)
+                for bi in range(1, n_roof_bays):
+                    rx = x0 + bi * bay_w_draw
+                    _draw_line((rx, y1, 0.04), (rx, y1, gh_e), color="#64748b", lw=0.45, alpha=0.75, track=False)
+                return
+
+            w_alpha = 0.16 if is_front else 0.11
+            w_ec = "#0284c7" if is_front else "#7dd3fc"
+            w_lw = 0.72 if is_front else 0.45
+            _draw_poly(pts, fc="#e0f2fe", ec=w_ec, lw=w_lw, alpha=w_alpha)
+
+            # 기둥 멀리언 및 A-000 남측 입면도 외곽 베이 X-가새(S-BRAC)
+            if tag in ("south", "north"):
+                yy = y0 if tag == "south" else y1
+                for bi in range(1, n_roof_bays):
+                    rx = x0 + bi * bay_w_draw
+                    _draw_line((rx, yy, 0.04), (rx, yy, gh_e), color="#38bdf8", lw=0.42 if is_front else 0.30, alpha=0.72 if is_front else 0.40, track=False)
+                if is_front:
+                    # 좌·우 외곽 베이 X-가새
+                    for bx_a, bx_b in ((x0, x0 + bay_w_draw), (x1 - bay_w_draw, x1)):
+                        _draw_line((bx_a, yy, 0.08), (bx_b, yy, gh_e), color="#0369a1", lw=0.55, ls="--", alpha=0.68, track=False)
+                        _draw_line((bx_b, yy, 0.08), (bx_a, yy, gh_e), color="#0369a1", lw=0.55, ls="--", alpha=0.68, track=False)
+            else:
+                xx = x1 if tag == "east" else x0
+                n_side_col = max(3, int(round((y1 - y0) / 14.0)))
+                for ci in range(1, n_side_col):
+                    ry = y0 + (y1 - y0) * (ci / float(n_side_col))
+                    _draw_line((xx, ry, 0.04), (xx, ry, gh_e), color="#38bdf8", lw=0.40 if is_front else 0.28, alpha=0.68 if is_front else 0.35, track=False)
+
+        for tag, pts in back_walls:
+            _render_gh_wall(tag, pts, is_front=False)
+
+        # (c) A-000 Venlo 톱니 지붕 베이 (카메라 기준 X축 원→근 순차 렌더링 → 지붕 겹침 0%)
+        bay_indices = list(range(n_roof_bays)) if cam[0] >= 0.0 else list(reversed(range(n_roof_bays)))
+        y_far, y_near = (y1, y0) if cam[1] < 0.0 else (y0, y1)
+        for bi in bay_indices:
+            sx0 = x0 + bi * bay_w_draw
+            sx1 = x0 + (bi + 1) * bay_w_draw
+            sxm = (sx0 + sx1) * 0.5
+            # 후면 삼각 박공
+            _draw_poly([(sx0, y_far, gh_e), (sx1, y_far, gh_e), (sxm, y_far, gh_r)], fc="#bae6fd", ec="#7dd3fc", lw=0.35, alpha=0.30)
+            # 양측 지붕 경사면 (원→근 순서)
+            slope_w = [(sx0, y1, gh_e), (sx0, y0, gh_e), (sxm, y0, gh_r), (sxm, y1, gh_r)]
+            slope_e = [(sx1, y0, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r), (sxm, y0, gh_r)]
+            if cam[0] >= 0.0:
+                _draw_poly(slope_w, fc="#bae6fd", ec="#38bdf8", lw=0.42, alpha=0.32)
+                _draw_poly(slope_e, fc="#e0f2fe", ec="#0284c7", lw=0.48, alpha=0.44)
+            else:
+                _draw_poly(slope_e, fc="#bae6fd", ec="#38bdf8", lw=0.42, alpha=0.32)
+                _draw_poly(slope_w, fc="#e0f2fe", ec="#0284c7", lw=0.48, alpha=0.44)
+            # 용마루선 & 전면 삼각 박공
+            _draw_line((sxm, y0, gh_r), (sxm, y1, gh_r), color="#0284c7", lw=0.52, alpha=0.78, track=False)
+            _draw_poly([(sx0, y_near, gh_e), (sx1, y_near, gh_e), (sxm, y_near, gh_r)], fc="#7dd3fc", ec="#0284c7", lw=0.45, alpha=0.38)
+
+        # (d) 전면 유리벽 (처마 빔 + 멀리언 + X-가새)
+        for tag, pts in front_walls:
+            _render_gh_wall(tag, pts, is_front=True)
+
+    def _draw_corridor_box(rect_c: tuple[float, float, float, float]) -> None:
+        cx0, cy0, cx1, cy1 = rect_c
+        ch = gh_e * 0.86
+        faces = [
+            ([(cx0, cy0, 0.05), (cx1, cy0, 0.05), (cx1, cy0, ch), (cx0, cy0, ch)], "#94a3b8", "#475569"),
+            ([(cx1, cy1, 0.05), (cx0, cy1, 0.05), (cx0, cy1, ch), (cx1, cy1, ch)], "#94a3b8", "#475569"),
+            ([(cx1, cy0, 0.05), (cx1, cy1, 0.05), (cx1, cy1, ch), (cx1, cy0, ch)], "#64748b", "#334155"),
+            ([(cx0, cy1, 0.05), (cx0, cy0, 0.05), (cx0, cy0, ch), (cx0, cy1, ch)], "#64748b", "#334155"),
+            ([(cx0, cy0, ch), (cx1, cy0, ch), (cx1, cy1, ch), (cx0, cy1, ch)], "#e2e8f0", "#475569"),
+        ]
+        for pts, fc, ec in faces:
+            if _is_front_facing(pts):
+                _draw_poly(pts, fc=fc, ec=ec, lw=0.72, alpha=0.94)
+
+    def _draw_management_building(rect_m: tuple[float, float, float, float]) -> None:
+        x0, y0, x1, y1 = rect_m
+        # 관리동 바닥 접지 하이라이트
+        _draw_poly([(x0, y0, 0.03), (x1, y0, 0.03), (x1, y1, 0.03), (x0, y1, 0.03)], fc="#0f172a", ec="#020617", lw=0.8)
+
+        # CCW 외향 법선 기준 8개 외피 면 (벽 4면 + 박공 2면 + 박공 지붕 2면)
+        walls_m = [
+            ("south", [(x0, y0, 0.04), (x1, y0, 0.04), (x1, y0, me), (x0, y0, me)], "#0f172a"),
+            ("north", [(x1, y1, 0.04), (x0, y1, 0.04), (x0, y1, me), (x1, y1, me)], "#0f172a"),
+            ("east", [(x1, y0, 0.04), (x1, y1, 0.04), (x1, y1, me), (x1, y0, me)], "#1e293b"),
+            ("west", [(x0, y1, 0.04), (x0, y0, 0.04), (x0, y0, me), (x0, y1, me)], "#1e293b"),
+        ]
+        if cfg.mgmt_side in ("east", "west"):
+            roof_m = [
+                ([(x0, y0, me), (x1, y0, me), r0], "#1e3a8a"),               # South gable
+                ([(x1, y1, me), (x0, y1, me), r1], "#1e3a8a"),               # North gable
+                ([(x0, y1, me), (x0, y0, me), r0, r1], "#1d4ed8"),           # West roof slope
+                ([(x1, y0, me), (x1, y1, me), r1, r0], "#38bdf8"),           # East roof slope (sunlit)
+            ]
+        else:
+            roof_m = [
+                ([(x0, y1, me), (x0, y0, me), r0], "#1e3a8a"),               # West gable
+                ([(x1, y0, me), (x1, y1, me), r1], "#1e3a8a"),               # East gable
+                ([(x0, y0, me), (x1, y0, me), r1, r0], "#38bdf8"),           # South roof slope
+                ([(x1, y1, me), (x0, y1, me), r0, r1], "#1d4ed8"),           # North roof slope
+            ]
+
+        # 백페이스 컬링: 카메라를 향하는 앞면만 정확히 렌더링 (100% 솔리드·절단 없음)
+        visible_wall_tags: set[str] = set()
+        for tag, pts, fc in walls_m:
+            if _is_front_facing(pts):
+                visible_wall_tags.add(tag)
+                _draw_poly(pts, fc=fc, ec="#020617", lw=0.88)
+
+        # A-000 남측 입면도 출입 셔터/도어 심볼 (가시 전면 벽에 배치)
+        if "south" in visible_wall_tags:
+            mw_cur = x1 - x0
+            dw = min(4.8, mw_cur * 0.28) if cfg.mgmt_side in ("east", "west") else min(6.2, mw_cur * 0.08)
+            dh = min(4.2, me * 0.72)
+            dcx = (x0 + x1) * 0.5
+            _draw_poly(
+                [(dcx - dw * 0.5, y0, 0.08), (dcx + dw * 0.5, y0, 0.08), (dcx + dw * 0.5, y0, dh), (dcx - dw * 0.5, y0, dh)],
+                fc="#334155",
+                ec="#94a3b8",
+                lw=0.75,
+            )
+            for s_frac in (0.25, 0.50, 0.75):
+                _draw_line((dcx - dw * 0.46, y0, dh * s_frac), (dcx + dw * 0.46, y0, dh * s_frac), color="#64748b", lw=0.5, track=False)
+        elif "north" in visible_wall_tags:
+            mw_cur = x1 - x0
+            dw = min(6.2, mw_cur * 0.08)
+            dh = min(4.2, me * 0.72)
+            dcx = (x0 + x1) * 0.5
+            _draw_poly(
+                [(dcx + dw * 0.5, y1, 0.08), (dcx - dw * 0.5, y1, 0.08), (dcx - dw * 0.5, y1, dh), (dcx + dw * 0.5, y1, dh)],
+                fc="#334155",
+                ec="#94a3b8",
+                lw=0.75,
+            )
+
+        for pts, fc in roof_m:
+            if _is_front_facing(pts):
+                _draw_poly(pts, fc=fc, ec="#0f172a", lw=0.85)
+        # 용마루 하이라이트 라인
+        _draw_line((r0[0], r0[1], r0[2] + 0.05), (r1[0], r1[1], r1[2] + 0.05), color="#e0f2fe", lw=1.7)
+
+    def _draw_cylinder_tank(tcx: float, tcy: float, rad: float, th_m: float, code: str) -> None:
+        n_seg = 24
+        angles = [2.0 * math.pi * i / float(n_seg) for i in range(n_seg + 1)]
+        # 바닥 그림자 링
+        base_ring = [(tcx + rad * 1.05 * math.cos(a), tcy + rad * 1.05 * math.sin(a), 0.06) for a in angles[:-1]]
+        _draw_poly(base_ring, fc="#94a3b8", ec="none", alpha=0.45, track=False)
+        # 원통 측면 세그먼트 (앞면만 방향성 명암 셰이딩 적용)
+        strips: list[tuple[float, list[tuple[float, float, float]], tuple[float, float, float]]] = []
+        for i in range(n_seg):
+            a0, a1 = angles[i], angles[i + 1]
+            am = 0.5 * (a0 + a1)
+            nx_t, ny_t = math.cos(am), math.sin(am)
+            if (nx_t * cam[0] + ny_t * cam[1]) <= -0.04:
+                continue
+            pts_s = [
+                (tcx + rad * math.cos(a0), tcy + rad * math.sin(a0), 0.08),
+                (tcx + rad * math.cos(a1), tcy + rad * math.sin(a1), 0.08),
+                (tcx + rad * math.cos(a1), tcy + rad * math.sin(a1), th_m),
+                (tcx + rad * math.cos(a0), tcy + rad * math.sin(a0), th_m),
+            ]
+            # 방향성 금속 광택 보간
+            lit = max(0.0, min(1.0, 0.48 + 0.52 * (nx_t * (-0.50) + ny_t * (-0.86))))
+            rgb = (
+                0.18 + 0.64 * lit,
+                0.26 + 0.62 * lit,
+                0.38 + 0.56 * lit,
+            )
+            depth_s = (tcx + rad * nx_t) * cam[0] + (tcy + rad * ny_t) * cam[1]
+            strips.append((depth_s, pts_s, rgb))
+        strips.sort(key=lambda s: s[0])
+        for _d, pts_s, rgb in strips:
+            _draw_poly(pts_s, fc=rgb, ec=rgb, lw=0.25)
+        # 원통 상판 덮개 및 탱크 기호
+        top_ring = [(tcx + rad * math.cos(a), tcy + rad * math.sin(a), th_m) for a in angles[:-1]]
+        _draw_poly(top_ring, fc="#e2e8f0", ec="#334155", lw=0.72)
+        ut, vt = _proj((tcx, tcy, th_m), track=False)
+        ax.text(
+            ut, vt, code,
+            ha="center", va="center", fontsize=6.4, fontweight="bold", color="#0f172a",
+            zorder=_next_z(0.1),
+        )
+
+    def _draw_outdoor_yard(rect_y: tuple[float, float, float, float]) -> None:
+        yx0, yy0, yx1, yy1 = rect_y
+        yw = max(yx1 - yx0, 2.0)
+        yh = max(yy1 - yy0, 2.0)
+        ypad = max(0.8, min(yw, yh) * 0.06)
+        _draw_poly([(yx0, yy0, 0.04), (yx1, yy0, 0.04), (yx1, yy1, 0.04), (yx0, yy1, 0.04)], fc="#e2e8f0", ec="#475569", lw=0.95)
+        _draw_poly(
+            [(yx0 + ypad, yy0 + ypad, 0.06), (yx1 - ypad, yy0 + ypad, 0.06), (yx1 - ypad, yy1 - ypad, 0.06), (yx0 + ypad, yy1 - ypad, 0.06)],
+            fc="#f1f5f9",
+            ec="#64748b",
+            lw=0.65,
+            ls="--",
+        )
+        # A-000 `build_plan_a000_dxf_bytes`와 동일한 탱크 배치 규칙(T1/T2/W1/W2)
+        tx0, ty0, tx1, ty1 = yx0 + ypad, yy0 + ypad, yx1 - ypad, yy1 - ypad
+        tw, th = max(tx1 - tx0, 1.0), max(ty1 - ty0, 1.0)
+        raw_draw_cnt = min(raw_cnt, 2)
+        tank_items: list[tuple[float, float, float, float, float, str]] = []
+        tank_h_buf = min(5.2, gh_e * 0.82)
+        tank_h_raw = min(4.3, gh_e * 0.68)
+
+        def _push_tank(cx_t: float, cy_t: float, cell_w: float, cell_h: float, dia_m: float, h_m: float, code: str) -> None:
+            r_real = dia_m * 0.5
+            r_max = max(0.9, min(cell_w, cell_h) * 0.38)
+            r_draw = min(r_real, r_max) if r_real > r_max else max(r_real, min(cell_w, cell_h) * 0.18)
+            tank_items.append((cx_t * cam[0] + cy_t * cam[1], cx_t, cy_t, r_draw, h_m, code))
+
+        if (tw / max(th, 0.1)) < 0.6:
+            v_list = [("T1", comb_dia_m, tank_h_buf)] if buf_cfg == "combined" else [("T1", cold_dia_m, tank_h_buf), ("T2", hot_dia_m, tank_h_buf)]
+            for ri in range(raw_draw_cnt):
+                v_list.append((f"W{ri + 1}", raw_dia_m, tank_h_raw))
+            slot_h = th / float(len(v_list))
+            for idx_t, (code, dm, hm_v) in enumerate(v_list):
+                _push_tank(tx0 + tw * 0.5, ty1 - slot_h * (idx_t + 0.5), tw, slot_h, dm, hm_v, code)
+        elif buf_cfg == "combined":
+            if tw >= th:
+                cw = tw * 0.5
+                _push_tank(tx0 + cw * 0.5, ty0 + th * 0.5, cw, th, comb_dia_m, tank_h_buf, "T1")
+                sh = th / float(raw_draw_cnt)
+                for ri in range(raw_draw_cnt):
+                    _push_tank(tx0 + cw * 1.5, ty1 - sh * (ri + 0.5), cw, sh, raw_dia_m, tank_h_raw, f"W{ri + 1}")
+            else:
+                hh = th * 0.5
+                _push_tank(tx0 + tw * 0.5, ty0 + hh * 1.5, tw, hh, comb_dia_m, tank_h_buf, "T1")
+                sw = tw / float(raw_draw_cnt)
+                for ri in range(raw_draw_cnt):
+                    _push_tank(tx0 + sw * (ri + 0.5), ty0 + hh * 0.5, sw, hh, raw_dia_m, tank_h_raw, f"W{ri + 1}")
+        elif tw >= th:
+            cw = tw / 3.0
+            _push_tank(tx0 + cw * 0.5, ty0 + th * 0.5, cw, th, cold_dia_m, tank_h_buf, "T1")
+            _push_tank(tx0 + cw * 1.5, ty0 + th * 0.5, cw, th, hot_dia_m, tank_h_buf, "T2")
+            sh = th / float(raw_draw_cnt)
+            for ri in range(raw_draw_cnt):
+                _push_tank(tx0 + cw * 2.5, ty1 - sh * (ri + 0.5), cw, sh, raw_dia_m, tank_h_raw, f"W{ri + 1}")
+        else:
+            hh, hw = th * 0.5, tw * 0.5
+            _push_tank(tx0 + hw * 0.5, ty0 + hh * 1.5, hw, hh, cold_dia_m, tank_h_buf, "T1")
+            _push_tank(tx0 + hw * 1.5, ty0 + hh * 1.5, hw, hh, hot_dia_m, tank_h_buf, "T2")
+            sw = tw / float(raw_draw_cnt)
+            for ri in range(raw_draw_cnt):
+                _push_tank(tx0 + sw * (ri + 0.5), ty0 + hh * 0.5, sw, hh, raw_dia_m, tank_h_raw, f"W{ri + 1}")
+
+        tank_items.sort(key=lambda t: t[0])
+        for _dt, tcx, tcy, trad, th_m, code in tank_items:
+            _draw_cylinder_tank(tcx, tcy, trad, th_m, code)
+
+    # 정렬된 원→근 순서대로 모든 3D 볼륨 렌더링
+    for _depth_v, v_key, v_rect in volumes:
+        if v_key in ("zone_a", "zone_b"):
+            _draw_greenhouse_zone(v_key, v_rect)
+        elif v_key == "corridor":
+            _draw_corridor_box(v_rect)
+        elif v_key == "mgmt":
+            _draw_management_building(v_rect)
+        elif v_key == "yard":
+            _draw_outdoor_yard(v_rect)
+
+    # 3) CAD 치수 보조선 (A-000 기준 부지 폭·관리동 폭·길이·높이)
+    dim_z = 0.02
+    dim_off_y = by0 - pad * 0.45 if cam[1] < 0.0 else by1 + pad * 0.45
+
+    def _draw_dim_span(p0: tuple[float, float, float], p1: tuple[float, float, float], label_txt: str, v_shift: float = -3.0) -> None:
+        u0, v0 = _proj(p0)
+        u1, v1 = _proj(p1)
+        ax.annotate(
+            "",
+            xy=(u1, v1),
+            xytext=(u0, v0),
+            arrowprops=dict(arrowstyle="<->", color="#475569", lw=0.85, shrinkA=0, shrinkB=0),
+            zorder=_next_z(0.1),
+        )
+        um, vm = (u0 + u1) * 0.5, (v0 + v1) * 0.5 + v_shift
+        all_u.append(um)
+        all_v.append(vm)
+        ax.text(
+            um, vm, label_txt,
+            ha="center", va="top" if v_shift < 0 else "bottom",
+            fontsize=7.2, fontweight="bold", color="#334155",
+            bbox=dict(boxstyle="round,pad=0.14", facecolor="#ffffff", edgecolor="#cbd5e1", lw=0.55, alpha=0.92),
+            zorder=_next_z(0.1),
+        )
+
+    _draw_dim_span((0.0, dim_off_y, dim_z), (w, dim_off_y, dim_z), f"{_ascii_safe_label('재배동', has_korean_font)} {w:.1f}m", v_shift=-2.8)
+    if cfg.mgmt_side in ("east", "west"):
+        _draw_dim_span((mx0, dim_off_y, dim_z), (mx1, dim_off_y, dim_z), f"{mx1 - mx0:.1f}m", v_shift=-2.8)
+    side_dim_x = bx1 + pad * 0.42 if cam[0] >= 0.0 else bx0 - pad * 0.42
+    _draw_dim_span((side_dim_x, 0.0, dim_z), (side_dim_x, l, dim_z), f"L={l:.1f}m", v_shift=-2.6)
+
+    # 4) 지면 진북 방위표 (N ↑) — 전면 외곽 모서리에 깔끔하게 배치
     nx_u, ny_u = _north_unit_local(cfg.axis_deg)
-    arr_len = max(dx_tot, dy_tot) * 0.11
-    n_ox = all_x0 + dx_tot * 0.04 if cfg.mgmt_side == "east" else all_x1 - dx_tot * 0.06
-    n_oy = all_y0 - pad * 0.15
-    ax.plot(
-        [n_ox, n_ox + nx_u * arr_len],
-        [n_oy, n_oy + ny_u * arr_len],
-        [0.18, 0.18],
-        color="#0f172a",
-        linewidth=2.4,
-        zorder=12,
+    arr_len = max(dx_tot, dy_tot) * 0.105
+    if cfg.mgmt_side == "west":
+        n_ox, n_oy = all_x1 - dx_tot * 0.05, by0 + pad * 0.18
+    elif cfg.mgmt_side == "north":
+        n_ox, n_oy = all_x0 + dx_tot * 0.05, by1 - pad * 0.18
+    else:
+        n_ox, n_oy = all_x0 + dx_tot * 0.02, by0 + pad * 0.15
+    u_n0, v_n0 = _proj((n_ox, n_oy, 0.12))
+    u_n1, v_n1 = _proj((n_ox + nx_u * arr_len, n_oy + ny_u * arr_len, 0.12))
+    ax.annotate(
+        "",
+        xy=(u_n1, v_n1),
+        xytext=(u_n0, v_n0),
+        arrowprops=dict(arrowstyle="-|>", color="#0f172a", lw=2.1, mutation_scale=12),
+        zorder=_next_z(0.2),
     )
-    ax.scatter([n_ox + nx_u * arr_len], [n_oy + ny_u * arr_len], [0.18], color="#0f172a", s=28, marker="^", zorder=13)
     ax.text(
-        n_ox + nx_u * (arr_len * 0.55),
-        n_oy + ny_u * (arr_len * 0.55),
-        max_h * 0.25,
+        u_n0, v_n0 - 3.0,
         f"N↑ ({cfg.axis_deg:.0f}°)",
-        fontsize=7.6,
-        fontweight="bold",
-        color="#0f172a",
-        ha="center",
-        va="bottom",
-        bbox=dict(boxstyle="round,pad=0.14", facecolor="#f8fafc", edgecolor="#94a3b8", linewidth=0.65, alpha=0.94),
+        ha="center", va="top", fontsize=7.4, fontweight="bold", color="#0f172a",
+        bbox=dict(boxstyle="round,pad=0.16", facecolor="#f8fafc", edgecolor="#94a3b8", lw=0.7, alpha=0.96),
+        zorder=_next_z(0.2),
     )
 
-    # 6) 구역별 엇갈린 3D 라벨 배지 (에메랄드 A · 오렌지 B · 딥네이비 관리동 통일)
+    # 5) 최상단 플로팅 콜아웃 배지 (겹침·가림 0% · 에메랄드 A / 오렌지 B / 딥네이비 관리동 통일)
+    def _draw_callout(
+        anchor_3d: tuple[float, float, float],
+        lift_v: float,
+        shift_u: float,
+        text_str: str,
+        fg_col: str,
+        bg_col: str,
+        bd_col: str,
+        fsize: float = 7.5,
+    ) -> None:
+        ua, va = _proj(anchor_3d)
+        ut, vt = ua + shift_u, va + lift_v
+        all_u.extend([ua, ut])
+        all_v.extend([va, vt + 6.0])
+        ax.plot([ua, ut], [va, vt], color=bd_col, lw=0.95, ls=":", zorder=_next_z(0.1))
+        ax.scatter([ua], [va], s=18, color=bd_col, edgecolor="#ffffff", linewidth=0.6, zorder=_next_z(0.1))
+        ax.text(
+            ut, vt, text_str,
+            ha="center", va="bottom", fontsize=fsize, fontweight="bold", color=fg_col,
+            bbox=dict(boxstyle="round,pad=0.26", facecolor=bg_col, edgecolor=bd_col, lw=0.95, alpha=0.97),
+            zorder=_next_z(0.2),
+        )
+
     za_x0, za_y0, za_x1, za_y1 = geom["zone_a"]
     zb_x0, zb_y0, zb_x1, zb_y1 = geom["zone_b"]
-    for z_rect, x_frac, y_frac, z_h_mul, z_lbl, area_key, z_col in (
-        ((za_x0, za_y0, za_x1, za_y1), 0.36, 0.42, 0.18, _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#059669"),
-        ((zb_x0, zb_y0, zb_x1, zb_y1), 0.62, 0.60, 0.38, _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#ea580c"),
-    ):
-        x0, y0, x1, y1 = z_rect
-        zw, zl = x1 - x0, y1 - y0
-        lx = x0 + zw * x_frac
-        ly = y0 + zl * y_frac
-        z_top_lbl = gh_r + max_h * z_h_mul
-        ax.plot([lx, lx], [ly, ly], [gh_r, z_top_lbl - max_h * 0.04], color=z_col, linewidth=0.8, linestyle=":")
-        ax.text(
-            lx, ly, z_top_lbl,
-            f"{z_lbl}\n{zw:.1f}×{zl:.1f}m ({geom[area_key]:,.0f}㎡)",
-            ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=z_col,
-            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor=z_col, linewidth=0.85, alpha=0.95),
+    span_v_est = max(all_v) - min(all_v) if len(all_v) >= 2 else 100.0
+    lift_unit = max(12.0, span_v_est * 0.14)
+
+    _draw_callout(
+        (za_x0 + (za_x1 - za_x0) * 0.36, za_y0 + (za_y1 - za_y0) * 0.35, gh_r),
+        lift_v=lift_unit * 1.10,
+        shift_u=-span_v_est * 0.08,
+        text_str=f"{_ascii_safe_label('재배구역 A (하부)', has_korean_font)}\n{za_x1 - za_x0:.1f}×{za_y1 - za_y0:.1f}m ({geom['area_a']:,.0f}㎡)",
+        fg_col="#047857",
+        bg_col="#ffffff",
+        bd_col="#059669",
+    )
+    _draw_callout(
+        (zb_x0 + (zb_x1 - zb_x0) * 0.60, zb_y0 + (zb_y1 - zb_y0) * 0.65, gh_r),
+        lift_v=lift_unit * 1.38,
+        shift_u=span_v_est * 0.04,
+        text_str=f"{_ascii_safe_label('재배구역 B (상부)', has_korean_font)}\n{zb_x1 - zb_x0:.1f}×{zb_y1 - zb_y0:.1f}m ({geom['area_b']:,.0f}㎡)",
+        fg_col="#c2410c",
+        bg_col="#ffffff",
+        bd_col="#ea580c",
+    )
+    if geom["corridor"] is not None:
+        cx0, cy0, cx1, cy1 = geom["corridor"]
+        _draw_callout(
+            (cx0 + (cx1 - cx0) * 0.10, (cy0 + cy1) * 0.5, gh_e * 0.86),
+            lift_v=lift_unit * 0.72,
+            shift_u=-span_v_est * 0.14,
+            text_str=f"{_ascii_safe_label('중앙 복도', has_korean_font)} {cfg.corridor_w_m:.1f}m",
+            fg_col="#334155",
+            bg_col="#f8fafc",
+            bd_col="#64748b",
+            fsize=6.9,
         )
 
     mw_box, ml_box = mx1 - mx0, my1 - my0
-    mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
-    m_lbl_z = mr + max_h * 0.32
-    ax.plot([mcx, mcx], [mcy, mcy], [mr, m_lbl_z - max_h * 0.04], color="#0f172a", linewidth=0.9, linestyle=":")
-    ax.text(
-        mcx, mcy, m_lbl_z,
-        f"{_ascii_safe_label('관리동', has_korean_font)} ({mw_box:.1f}×{ml_box:.1f}m)\nH={me:.1f}~{mr:.1f}m",
-        ha="center", va="bottom", fontsize=7.7, fontweight="bold", color="#ffffff",
-        bbox=dict(boxstyle="round,pad=0.24", facecolor="#0f172a", edgecolor="#334155", linewidth=0.85, alpha=0.96),
+    _draw_callout(
+        ((mx0 + mx1) * 0.5, (my0 + my1) * 0.5, mr),
+        lift_v=lift_unit * 1.12,
+        shift_u=span_v_est * 0.04,
+        text_str=f"{_ascii_safe_label('관리동', has_korean_font)} ({mw_box:.1f}×{ml_box:.1f}m)\nH={me:.1f}~{mr:.1f}m",
+        fg_col="#ffffff",
+        bg_col="#0f172a",
+        bd_col="#334155",
     )
-
-    if geom["corridor"] is not None:
-        cx0, cy0, cx1, cy1 = geom["corridor"]
-        ax.text(
-            cx0 + (cx1 - cx0) * 0.14,
-            (cy0 + cy1) * 0.5,
-            gh_e + max_h * 0.05,
-            f"{_ascii_safe_label('중앙 복도', has_korean_font)} {cfg.corridor_w_m:.1f}m",
-            ha="center", va="bottom", fontsize=6.9, fontweight="bold", color="#334155",
-            bbox=dict(boxstyle="round,pad=0.16", facecolor="#f8fafc", edgecolor="#64748b", linewidth=0.65, alpha=0.92),
+    if yard_rect is not None:
+        yx0, yy0, yx1, yy1 = yard_rect
+        _draw_callout(
+            ((yx0 + yx1) * 0.5, (yy0 + yy1) * 0.5, min(5.2, gh_e * 0.82)),
+            lift_v=lift_unit * 0.82,
+            shift_u=span_v_est * 0.10,
+            text_str=f"{_ascii_safe_label('옥외 탱크 야드', has_korean_font)}\n({yx1 - yx0:.0f}×{yy1 - yy0:.0f}m)",
+            fg_col="#0f172a",
+            bg_col="#f1f5f9",
+            bd_col="#475569",
+            fsize=6.9,
         )
 
-    # 7) 확대 프레이밍(zoom=1.58) · 3D 입체 비율(X:Y=1:1, Z 강조) · 관리동 위치별 최적 조감 각도
-    ax.set_xlim(bx0, bx1)
-    ax.set_ylim(by0, by1)
-    ax.set_zlim(0.0, max_h * 1.52)
-    xy_max = max(dx_tot, dy_tot, 1.0)
-    box_aspect = (dx_tot / xy_max, dy_tot / xy_max, 0.27)
-    try:
-        ax.set_box_aspect(box_aspect, zoom=1.58)
-    except TypeError:
-        ax.set_box_aspect(box_aspect)
-        ax.dist = 6.2
+    # 6) 정확한 2D 투영 경계 기준 자동 확대 프레이밍 (여백 최소화 · 잘림 방지)
+    u_min, u_max = min(all_u), max(all_u)
+    v_min, v_max = min(all_v), max(all_v)
+    u_span = max(u_max - u_min, 10.0)
+    v_span = max(v_max - v_min, 10.0)
+    ax.set_xlim(u_min - u_span * 0.065, u_max + u_span * 0.075)
+    ax.set_ylim(v_min - v_span * 0.095, v_max + v_span * 0.135)
 
-    view_azim = -58
-    if cfg.mgmt_side == "west":
-        view_azim = -122
-    elif cfg.mgmt_side == "south":
-        view_azim = 56
-    ax.view_init(elev=27, azim=view_azim)
-
-    for pane in (ax.xaxis.pane, ax.yaxis.pane, ax.zaxis.pane):
-        pane.set_facecolor((0.968, 0.980, 1.0, 1.0))
-        pane.set_edgecolor("#e2e8f0")
-    ax.grid(True, linestyle="--", alpha=0.32, color="#94a3b8")
-    ax.set_xlabel(_ascii_safe_label("X (폭, m)", has_korean_font), fontsize=7.8, color="#334155", labelpad=3)
-    ax.set_ylabel(_ascii_safe_label("Y (길이, m)", has_korean_font), fontsize=7.8, color="#334155", labelpad=3)
-    ax.set_zlabel(_ascii_safe_label("Z (m)", has_korean_font), fontsize=7.4, color="#334155", labelpad=1)
-    ax.tick_params(axis="both", labelsize=7.2, colors="#475569", pad=1)
-    ax.tick_params(axis="z", labelsize=6.8, colors="#475569", pad=1)
-    ax.set_zticks([0, round(gh_e, 1), round(mr, 1)])
-    fig.subplots_adjust(left=-0.08, right=1.06, top=1.06, bottom=-0.08)
+    fig.subplots_adjust(left=0.0, right=1.0, top=1.0, bottom=0.0)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=190, bbox_inches="tight", pad_inches=0.05, facecolor="#ffffff")
+    fig.savefig(buf, format="png", dpi=195, bbox_inches="tight", pad_inches=0.04, facecolor="#ffffff")
     plt.close(fig)
-    trimmed_png = _trim_white_png_bytes(buf.getvalue(), pad_px=10, white_thresh=252)
+    trimmed_png = _trim_white_png_bytes(buf.getvalue(), pad_px=8, white_thresh=252)
     return base64.b64encode(trimmed_png).decode("ascii")
 
 
@@ -3623,11 +4238,12 @@ def build_solar_html_report_bytes(
     has_korean_font: bool = True,
     selected_date: date | None = None,
     selected_time_str: str | None = None,
+    plan_meta: dict[str, Any] | None = None,
 ) -> bytes:
     """
     브라우저 전용 인터랙티브 3D 뷰어(.no-print) + A4 3쪽 가로 인쇄/PDF 대응 리포트 HTML 바이트를 생성합니다.
     - 화면 전용: Plotly 3D 온실·관리동·태양 궤적·실시간 그림자 뷰어 (마우스 회전·확대·호버·태양 드래그·시각 슬라이더)
-    - Page 1 (01/03): 온실 배치와 재배면적 요약 (배치 평면도 N↑ + 면적 KPI 카드 + 구역 비교표 + 배치 요약)
+    - Page 1 (01/03): 온실 배치와 재배면적 요약 (A-000 DXF 연동 3D 입체 배치도 N↑ + 면적 KPI 카드 + 구역 비교표 + 배치 요약)
     - Page 2 (02/03): 절기별 누적 음영과 최대 음영 시각 (공통 0~180분+ 범례 + 2×2 0.5m 히트맵 + A/B 최대 음영 + 90% 시간대 요약)
     - Page 3 (03/03): 시간대별 음영률 그래프(A/B 구분·핵심 라벨) + 연간 비교(09~15시) + 입력 기준과 계산 방법 2열 그리드
     """
@@ -3650,20 +4266,72 @@ def build_solar_html_report_bytes(
         except Exception:
             init_min = 600.0
 
-    # 0) 브라우저 전용 3D 인터랙티브 뷰어 페이로드 (10분 간격 스냅샷 + 태양 드래그/클릭 이동 지원)
-    viewer_payload = compute_cached_solar_3d_day_payload(
-        cfg.cache_key(), cfg, chart_date.isoformat(), step_min=10, height_px=520
+    # 0) 브라우저 전용 3D 인터랙티브 뷰어 페이로드 (4대 절기 춘분·하지·추분·동지 + 선택일 즉시 전환 지원)
+    viewer_day_datasets: dict[str, Any] = {}
+    viewer_day_buttons: list[tuple[str, str]] = []
+    init_day_key: str | None = None
+    viewer_payload: dict[str, Any] | None = None
+
+    for s_key, s_lbl, mo, dy in SEASON_PRESETS:
+        dt_s = date(cfg.analysis_year, mo, dy)
+        p_s = compute_cached_solar_3d_day_payload(
+            cfg.cache_key(), cfg, dt_s.isoformat(), step_min=10, height_px=520
+        )
+        viewer_day_datasets[s_key] = {
+            "key": s_key,
+            "label": s_lbl,
+            "date_iso": dt_s.isoformat(),
+            "sunrise_str": p_s["sunrise_str"],
+            "noon_str": p_s["noon_str"],
+            "sunset_str": p_s["sunset_str"],
+            "solar_arc": p_s["solar_arc"],
+            "snapshots": p_s["snapshots"],
+        }
+        viewer_day_buttons.append((s_key, s_lbl))
+        if dt_s == chart_date:
+            init_day_key = s_key
+            viewer_payload = p_s
+
+    if init_day_key is None or viewer_payload is None:
+        init_day_key = "custom"
+        viewer_payload = compute_cached_solar_3d_day_payload(
+            cfg.cache_key(), cfg, chart_date.isoformat(), step_min=10, height_px=520
+        )
+        custom_lbl = f"선택일 ({chart_date.strftime('%m-%d')})"
+        viewer_day_datasets[init_day_key] = {
+            "key": init_day_key,
+            "label": custom_lbl,
+            "date_iso": chart_date.isoformat(),
+            "sunrise_str": viewer_payload["sunrise_str"],
+            "noon_str": viewer_payload["noon_str"],
+            "sunset_str": viewer_payload["sunset_str"],
+            "solar_arc": viewer_payload["solar_arc"],
+            "snapshots": viewer_payload["snapshots"],
+        }
+        viewer_day_buttons.append((init_day_key, custom_lbl))
+
+    season_preset_btns_html = "".join(
+        f'<button type="button" class="season-preset-btn{" is-active" if dk == init_day_key else ""}" '
+        f'data-day-key="{html.escape(dk)}" aria-pressed="{"true" if dk == init_day_key else "false"}">'
+        f'{html.escape(dlbl)}</button>'
+        for dk, dlbl in viewer_day_buttons
     )
+
     init_snap_idx = _find_nearest_snapshot_index(viewer_payload["snapshots"], init_min)
     init_snap = viewer_payload["snapshots"][init_snap_idx]
     max_snap_idx = max(0, len(viewer_payload["snapshots"]) - 1)
     viewer_script_js = _build_solar_3d_interactive_script_js(
-        viewer_payload, init_snap_idx, viewer_dom_id="solar-3d-viewer"
+        viewer_payload,
+        init_snap_idx,
+        viewer_dom_id="solar-3d-viewer",
+        day_datasets=viewer_day_datasets,
+        init_day_key=init_day_key,
     )
     viewer_legend_html = _build_solar_3d_legend_html(cfg, chart_date.isoformat())
 
-    # 1) Page 1 배치 평면도 PNG & 면적/연간 구역 통계
-    layout_b64 = _render_report_layout_png_b64(cfg, geom, has_korean_font)
+    # 1) Page 1 A-000 DXF 참조 3D 입체 배치도 PNG & 면적/연간 구역 통계
+    layout_b64 = _render_report_layout_png_b64(cfg, geom, has_korean_font, plan_meta=plan_meta)
+    layout_badge_txt = "A-000 DXF 연동 3D 조감" if isinstance(plan_meta, dict) and bool(plan_meta) else "3D 입체 조감"
     ak = annual_data["annual_kpis"]
     gh_total_m2 = float(cfg.w_site * cfg.l_site)
     area_a_m2 = float(geom["area_a"])
@@ -3983,6 +4651,51 @@ def build_solar_html_report_bytes(
     }}
     .cam-btn.sun-btn:hover {{
       background: #ffedd5;
+    }}
+    .season-preset-bar {{
+      display: grid;
+      grid-template-columns: repeat({len(viewer_day_buttons)}, minmax(0, 1fr)) auto;
+      gap: 8px;
+      align-items: center;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 9px;
+      margin-bottom: 10px;
+    }}
+    .season-preset-btn {{
+      padding: 7px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--navy);
+      font-size: 11.6px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }}
+    .season-preset-btn:hover {{
+      background: #f1f5f9;
+      border-color: #64748b;
+    }}
+    .season-preset-btn.is-active {{
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #ffffff;
+      border-color: #0f172a;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22);
+    }}
+    .season-date-chip {{
+      padding: 7px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--text-sub);
+      font-size: 11.4px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }}
     .viewer-action-row {{
       display: flex;
@@ -4819,8 +5532,8 @@ def build_solar_html_report_bytes(
         <div>
           <div class="viewer-heading">인터랙티브 3D 일영 뷰어 (브라우저 전용 · 마우스 회전 · 확대 · 호버 · 태양 드래그)</div>
           <div class="viewer-sub">
-            기준일: <strong>{chart_date.isoformat()} ({html.escape(chart_date_label)})</strong> ·
-            일출 {html.escape(viewer_payload['sunrise_str'])} / 남중 {html.escape(viewer_payload['noon_str'])} / 일몰 {html.escape(viewer_payload['sunset_str'])} ·
+            기준일: <strong id="viewer-date-label">{chart_date.isoformat()} ({html.escape(chart_date_label)})</strong> ·
+            <span id="viewer-eph-label">일출 {html.escape(viewer_payload['sunrise_str'])} / 남중 {html.escape(viewer_payload['noon_str'])} / 일몰 {html.escape(viewer_payload['sunset_str'])}</span> ·
             관리동 {html.escape(side_kr)} ({cfg.mgmt_width_m:.1f}×{cfg.mgmt_length_m:.1f}m, H={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m)
           </div>
         </div>
@@ -4832,6 +5545,11 @@ def build_solar_html_report_bytes(
           <button type="button" class="cam-btn" onclick="setSolarCam(0.0, -1.38, 0.36, -0.04)">남측 정면</button>
           <button type="button" class="cam-btn" onclick="setSolarCam(1.38, 0.0, 0.36, -0.04)">동측 측면</button>
         </div>
+      </div>
+
+      <div class="season-preset-bar" role="group" aria-label="절기별 태양 궤적 선택">
+        {season_preset_btns_html}
+        <span class="season-date-chip" id="viewer-date-chip">{chart_date.strftime('%Y / %m / %d')}</span>
       </div>
 
       <div class="viewer-action-row">
@@ -4894,7 +5612,7 @@ def build_solar_html_report_bytes(
             <div class="plan-card">
               <div class="card-cap">
                 <span>부지 전체 3D 입체 배치도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
-                <span style="color:#64748b;font-weight:600;font-size:9.6px;">3D 입체 조감</span>
+                <span style="color:#64748b;font-weight:600;font-size:9.6px;">{html.escape(layout_badge_txt)}</span>
               </div>
               <div class="plan-img-wrap">
                 <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />

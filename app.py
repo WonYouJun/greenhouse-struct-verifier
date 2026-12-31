@@ -13265,12 +13265,20 @@ def _render_solar_shadow_tab() -> None:
         if has_kr_font:
             _configure_matplotlib_korean_font()
 
+        a000_layout_sig = (
+            bool(plan_meta.get("north_is_urethane", False)),
+            str(plan_meta.get("tank_location", "auto")),
+            str(plan_meta.get("tank_yard_side", "adjacent")),
+            float(plan_meta.get("yard_width_m", 0.0) or 0.0),
+            str(plan_meta.get("buffer_tank_config", "split")),
+        )
         solar_report_cache_key = (
             cfg.cache_key(),
             selected_date.isoformat(),
             str(solar_rep_title).strip(),
             str(a000_source_name),
             has_kr_font,
+            a000_layout_sig,
         )
         cached_solar_rep = st.session_state.get("_solar_html_report_cache")
         if isinstance(cached_solar_rep, dict) and cached_solar_rep.get("key") == solar_report_cache_key:
@@ -13285,6 +13293,7 @@ def _render_solar_shadow_tab() -> None:
                 has_korean_font=has_kr_font,
                 selected_date=selected_date,
                 selected_time_str=str(st.session_state.get("solar_selected_time_str", "10:00")),
+                plan_meta=plan_meta,
             )
             st.session_state["_solar_html_report_cache"] = {
                 "key": solar_report_cache_key,
