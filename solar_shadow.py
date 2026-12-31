@@ -26,10 +26,16 @@ import plotly.graph_objects as go
 import streamlit as st
 
 try:
+    from PIL import Image as _PilImage
+except Exception:
+    _PilImage = None  # type: ignore[assignment]
+
+try:
     import matplotlib
 
     matplotlib.use("Agg")
     from matplotlib.colors import LinearSegmentedColormap
+    import matplotlib.image as _mpl_image
     import matplotlib.pyplot as plt
     from matplotlib.patches import Polygon as MplPolygon
     from matplotlib.patches import Rectangle as MplRectangle
@@ -39,6 +45,7 @@ try:
     MPL_SOLAR_AVAILABLE = True
 except Exception:
     LinearSegmentedColormap = None  # type: ignore[assignment]
+    _mpl_image = None  # type: ignore[assignment]
     plt = None  # type: ignore[assignment]
     MplPolygon = None  # type: ignore[assignment]
     MplRectangle = None  # type: ignore[assignment]
@@ -1404,6 +1411,11 @@ def _mesh_polygon_xy(poly: list[tuple[float, float]], z: float = 0.05) -> tuple[
     return xs, ys, zs, ii, jj, kk
 
 
+def _solar_arc_radius(cfg: SolarSiteConfig) -> float:
+    """3D 태양 궤적 반경을 온실 부지 크기에 맞춰 콤팩트하게 산출합니다."""
+    return max(float(cfg.w_site), float(cfg.l_site)) * 0.52 + 6.0
+
+
 def _compute_solar_3d_scene_bounds(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
@@ -1415,17 +1427,16 @@ def _compute_solar_3d_scene_bounds(
     w, l = float(cfg.w_site), float(cfg.l_site)
     mx0, my0, mx1, my1 = geom["mgmt_rect"]
     cx_site, cy_site = w * 0.5, l * 0.5
-    arc_r = max(w, l) * 0.72 + 12.0
-    pad_xy = max(w, l) * 0.12
-    n_len = max(w, l) * 0.14
-    n_ox = min(0.0, mx0) - max(w, l) * 0.08
+    arc_r = _solar_arc_radius(cfg)
+    n_len = max(w, l) * 0.12
+    n_ox = min(0.0, mx0) - max(w, l) * 0.06
     n_oy = max(l, my1) - n_len * 0.5
 
-    x_min = min(0.0, mx0, n_ox - n_len, cx_site - arc_r) - pad_xy * 0.30
-    x_max = max(w, mx1, n_ox + n_len, cx_site + arc_r) + pad_xy * 0.30
-    y_min = min(0.0, my0, n_oy - n_len, cy_site - arc_r) - pad_xy * 0.30
-    y_max = max(l, my1, n_oy + n_len, cy_site + arc_r) + pad_xy * 0.30
-    z_max = max(arc_r * 1.04, float(cfg.mgmt_ridge_h_m) + 20.0, 40.0)
+    x_min = min(0.0, mx0, n_ox - n_len, cx_site - arc_r) - 4.0
+    x_max = max(w, mx1, n_ox + n_len, cx_site + arc_r) + 4.0
+    y_min = min(0.0, my0, n_oy - n_len, cy_site - arc_r) - 4.0
+    y_max = max(l, my1, n_oy + n_len, cy_site + arc_r) + 4.0
+    z_max = max(arc_r * 1.02, float(cfg.mgmt_ridge_h_m) + 18.0, 36.0)
 
     dx = max(x_max - x_min, 1.0)
     dy = max(y_max - y_min, 1.0)
@@ -1437,9 +1448,9 @@ def _compute_solar_3d_scene_bounds(
         "z_range": [0.0, round(z_max, 2)],
         "clip_rect": (x_min, y_min, x_max, y_max),
         "aspectratio": dict(
-            x=round(dx / ref_span, 4),
-            y=round(dy / ref_span, 4),
-            z=round(dz / ref_span, 4),
+            x=round((dx / ref_span) * 1.08, 4),
+            y=round((dy / ref_span) * 1.08, 4),
+            z=round((dz / ref_span) * 0.94, 4),
         ),
     }
 
@@ -1618,7 +1629,7 @@ def build_solar_3d_figure(
     # 5) 태양 궤적 아크 (캐시된 61포인트 일출~일몰 궤적 재사용) & 현재 태양 위치
     cx_site = w * 0.5
     cy_site = l * 0.5
-    arc_r = max(w, l) * 0.72 + 12.0
+    arc_r = _solar_arc_radius(cfg)
     eph = day_eph if isinstance(day_eph, dict) else compute_cached_day_ephemeris(
         target_date.isoformat(), cfg.lat, cfg.lon, cfg.tz_offset
     )
@@ -1665,7 +1676,7 @@ def build_solar_3d_figure(
         go.Scatter3d(
             x=sun_pt_x, y=sun_pt_y, z=sun_pt_z,
             mode="markers+text",
-            marker=dict(size=9.5, color="#f59e0b", line=dict(color="#b45309", width=2.0)),
+            marker=dict(size=8.5, color="#f59e0b", line=dict(color="#b45309", width=2.0)),
             text=sun_pt_txt,
             textposition="top center",
             textfont=dict(size=11.5, color="#b45309"),
@@ -1730,7 +1741,10 @@ def build_solar_3d_figure(
             aspectmode="manual",
             aspectratio=scene_bounds["aspectratio"],
             bgcolor="#f8fafc",
-            camera=dict(eye=dict(x=1.45, y=-1.55, z=1.05)),
+            camera=dict(
+                eye=dict(x=0.94, y=-1.00, z=0.66),
+                center=dict(x=0.0, y=0.0, z=-0.05),
+            ),
         ),
     )
     return fig
@@ -2205,7 +2219,7 @@ def compute_cached_solar_3d_day_payload(
     )
     w, l = cfg.w_site, cfg.l_site
     cx_site, cy_site = w * 0.5, l * 0.5
-    arc_r = max(w, l) * 0.72 + 12.0
+    arc_r = _solar_arc_radius(cfg)
     mx0, my0, mx1, my1 = geom["mgmt_rect"]
     mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
     mr = cfg.mgmt_ridge_h_m
@@ -2282,7 +2296,7 @@ def compute_cached_solar_3d_day_payload(
     fig_3d = build_solar_3d_figure(cfg, geom, viewer_date, mid_m, mid_sh, mid_el, mid_az, day_eph=eph)
     fig_3d.update_layout(
         height=height_px,
-        margin=dict(l=0, r=0, t=4, b=4),
+        margin=dict(l=0, r=0, t=8, b=0),
         showlegend=False,
         title=None,
     )
@@ -2486,15 +2500,15 @@ def _build_solar_3d_interactive_script_js(
           }} catch (_e) {{}}
         }}
         if (sc && sc.camera && sc.camera.eye) return sc.camera;
-        return {{ eye: {{x:1.45, y:-1.55, z:1.05}}, center: {{x:0, y:0, z:0}}, up: {{x:0, y:0, z:1}} }};
+        return {{ eye: {{x:0.94, y:-1.00, z:0.66}}, center: {{x:0, y:0, z:-0.05}}, up: {{x:0, y:0, z:1}} }};
       }}
 
       function projectAllSunPointsToScreen() {{
         var fl = viewerEl._fullLayout;
         var sc = fl && fl.scene ? fl.scene : null;
         var cam = getLiveSceneCamera(sc);
-        var eye = cam.eye || {{x:1.45, y:-1.55, z:1.05}};
-        var ctr = cam.center || {{x:0, y:0, z:0}};
+        var eye = cam.eye || {{x:0.94, y:-1.00, z:0.66}};
+        var ctr = cam.center || {{x:0, y:0, z:-0.05}};
         var up = cam.up || {{x:0, y:0, z:1}};
 
         var xr = (sc && sc.xaxis && sc.xaxis.range) ? sc.xaxis.range : [-100, 300];
@@ -2767,9 +2781,13 @@ def _build_solar_3d_interactive_script_js(
         window.addEventListener("blur", endSunDrag);
       }});
 
-      window.setSolarCam = function(x, y, z) {{
+      window.setSolarCam = function(x, y, z, cz) {{
+        var centerZ = (typeof cz === "number" && isFinite(cz)) ? cz : -0.05;
         Plotly.relayout(viewerEl, {{
-          "scene.camera": {{ eye: {{ x: x, y: y, z: z }} }}
+          "scene.camera": {{
+            eye: {{ x: x, y: y, z: z }},
+            center: {{ x: 0, y: 0, z: centerZ }}
+          }}
         }});
       }};
 
@@ -2942,10 +2960,10 @@ def build_embedded_solar_3d_html(
       <div class="btn-group">
         <button type="button" class="ctrl-btn sun-btn" id="btn-sun-drag-mode">☀ 태양 궤적 드래그 모드</button>
         <button type="button" class="ctrl-btn" id="btn-sun-play">▶ 재생</button>
-        <button type="button" class="ctrl-btn" onclick="setSolarCam(1.45, -1.55, 1.05)">등각</button>
-        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.01, -0.01, 2.45)">평면</button>
-        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.0, -2.35, 0.55)">남측</button>
-        <button type="button" class="ctrl-btn" onclick="setSolarCam(2.35, 0.0, 0.55)">동측</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.94, -1.00, 0.66, -0.05)">등각</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.01, -0.01, 1.85, 0.0)">평면</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.0, -1.38, 0.36, -0.04)">남측</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(1.38, 0.0, 0.36, -0.04)">동측</button>
       </div>
     </div>
     <div class="hud-bar">
@@ -2970,16 +2988,67 @@ def build_embedded_solar_3d_html(
 """
 
 
+def _trim_white_png_bytes(
+    png_bytes: bytes,
+    pad_px: int = 10,
+    white_thresh: int = 252,
+) -> bytes:
+    """Matplotlib 3D 축 바깥의 불필요한 순백 여백을 픽셀 단위로 자동 크롭합니다."""
+    if not png_bytes:
+        return png_bytes
+    try:
+        if _PilImage is not None:
+            with _PilImage.open(io.BytesIO(png_bytes)) as img:
+                rgb = img.convert("RGB")
+                arr = np.asarray(rgb)
+                non_white = (
+                    (arr[:, :, 0] < white_thresh)
+                    | (arr[:, :, 1] < white_thresh)
+                    | (arr[:, :, 2] < white_thresh)
+                )
+                if not bool(np.any(non_white)):
+                    return png_bytes
+                ys, xs = np.where(non_white)
+                h, w = arr.shape[:2]
+                y0 = max(0, int(ys.min()) - pad_px)
+                y1 = min(h, int(ys.max()) + 1 + pad_px)
+                x0 = max(0, int(xs.min()) - pad_px)
+                x1 = min(w, int(xs.max()) + 1 + pad_px)
+                cropped = img.crop((x0, y0, x1, y1))
+                out = io.BytesIO()
+                cropped.save(out, format="PNG", optimize=True)
+                return out.getvalue()
+        if _mpl_image is not None:
+            arr_f = _mpl_image.imread(io.BytesIO(png_bytes), format="png")
+            rgb_f = arr_f[:, :, :3]
+            thr = float(white_thresh) / 255.0
+            non_white = np.any(rgb_f < thr, axis=-1)
+            if not bool(np.any(non_white)):
+                return png_bytes
+            ys, xs = np.where(non_white)
+            h, w = arr_f.shape[:2]
+            y0 = max(0, int(ys.min()) - pad_px)
+            y1 = min(h, int(ys.max()) + 1 + pad_px)
+            x0 = max(0, int(xs.min()) - pad_px)
+            x1 = min(w, int(xs.max()) + 1 + pad_px)
+            out = io.BytesIO()
+            _mpl_image.imsave(out, arr_f[y0:y1, x0:x1], format="png")
+            return out.getvalue()
+    except Exception:
+        return png_bytes
+    return png_bytes
+
+
 def _render_report_layout_png_b64(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
     has_korean_font: bool,
 ) -> str:
-    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 3D 입체 배치도(등각 투시) PNG(base64)를 생성합니다."""
+    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 3D 입체 배치도(확대 등각 투시) PNG(base64)를 생성합니다."""
     if not MPL_SOLAR_AVAILABLE or Poly3DCollection is None:
         return ""
 
-    fig = plt.figure(figsize=(7.0, 4.55))
+    fig = plt.figure(figsize=(7.8, 4.35))
     fig.patch.set_facecolor("#ffffff")
     ax = fig.add_subplot(111, projection="3d")
     ax.set_facecolor("#ffffff")
@@ -2996,18 +3065,18 @@ def _render_report_layout_png_b64(
     all_y0, all_y1 = min(0.0, my0), max(l, my1)
     dx_tot = max(all_x1 - all_x0, 20.0)
     dy_tot = max(all_y1 - all_y0, 20.0)
-    pad = max(dx_tot, dy_tot) * 0.09
+    pad = max(dx_tot, dy_tot) * 0.035
     max_h = max(gh_r, mr, 6.0)
 
     # 1) 부지 바닥 대지 패드 (z=0)
-    bx0, bx1 = all_x0 - pad * 0.45, all_x1 + pad * 0.45
-    by0, by1 = all_y0 - pad * 0.45, all_y1 + pad * 0.45
+    bx0, bx1 = all_x0 - pad * 0.55, all_x1 + pad * 0.55
+    by0, by1 = all_y0 - pad * 0.55, all_y1 + pad * 0.55
     base_poly = [[(bx0, by0, 0.0), (bx1, by0, 0.0), (bx1, by1, 0.0), (bx0, by1, 0.0)]]
     ax.add_collection3d(
-        Poly3DCollection(base_poly, facecolors="#f1f5f9", edgecolors="#cbd5e1", linewidths=0.7, alpha=0.85)
+        Poly3DCollection(base_poly, facecolors="#f1f5f9", edgecolors="#cbd5e1", linewidths=0.75, alpha=0.85)
     )
 
-    # 2) 재배구역 A(하부) · B(상부) 3D 유리온실 볼륨 (바닥 + 반투명 측벽 + 연질 Venlo 박공 지붕)
+    # 2) 재배구역 A(하부) · B(상부) 3D 유리온실 볼륨 (바닥 + 반투명 측벽 + 다연동 Venlo 박공 지붕)
     n_spans_real = max(1, int(round(w / max(cfg.arch_span_m, 2.0))))
     n_spans_draw = min(n_spans_real, 12)
     span_w_draw = w / float(n_spans_draw)
@@ -3017,14 +3086,12 @@ def _render_report_layout_png_b64(
         ("zone_b", "#a7f3d0", "#dbeafe", "#e0f2fe", "#047857"),
     ):
         x0, y0, x1, y1 = geom[z_key]
-        # 바닥 재배구역 면
         ax.add_collection3d(
             Poly3DCollection(
                 [[(x0, y0, 0.06), (x1, y0, 0.06), (x1, y1, 0.06), (x0, y1, 0.06)]],
-                facecolors=floor_fc, edgecolors=edge_c, linewidths=1.0, alpha=0.92,
+                facecolors=floor_fc, edgecolors=edge_c, linewidths=1.1, alpha=0.92,
             )
         )
-        # 유리온실 외벽 4면
         walls = [
             [(x0, y0, 0.06), (x1, y0, 0.06), (x1, y0, gh_e), (x0, y0, gh_e)],
             [(x1, y0, 0.06), (x1, y1, 0.06), (x1, y1, gh_e), (x1, y0, gh_e)],
@@ -3032,9 +3099,8 @@ def _render_report_layout_png_b64(
             [(x0, y1, 0.06), (x0, y0, 0.06), (x0, y0, gh_e), (x0, y1, gh_e)],
         ]
         ax.add_collection3d(
-            Poly3DCollection(walls, facecolors=wall_fc, edgecolors="#3b82f6", linewidths=0.65, alpha=0.34)
+            Poly3DCollection(walls, facecolors=wall_fc, edgecolors="#3b82f6", linewidths=0.7, alpha=0.36)
         )
-        # 다연동 Venlo 지붕 경사면 + 양단 박공 삼각형
         roof_faces = []
         gable_faces = []
         for s_i in range(n_spans_draw):
@@ -3046,10 +3112,10 @@ def _render_report_layout_png_b64(
             gable_faces.append([(sx0, y0, gh_e), (sx1, y0, gh_e), (sxm, y0, gh_r)])
             gable_faces.append([(sx0, y1, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r)])
         ax.add_collection3d(
-            Poly3DCollection(roof_faces, facecolors=roof_fc, edgecolors="#60a5fa", linewidths=0.45, alpha=0.46)
+            Poly3DCollection(roof_faces, facecolors=roof_fc, edgecolors="#60a5fa", linewidths=0.5, alpha=0.48)
         )
         ax.add_collection3d(
-            Poly3DCollection(gable_faces, facecolors="#bfdbfe", edgecolors="#3b82f6", linewidths=0.4, alpha=0.45)
+            Poly3DCollection(gable_faces, facecolors="#bfdbfe", edgecolors="#3b82f6", linewidths=0.45, alpha=0.46)
         )
 
     # 3) 중앙 복도 3D 연결 통로
@@ -3063,7 +3129,7 @@ def _render_report_layout_png_b64(
             [(cx0, cy1, 0.08), (cx1, cy1, 0.08), (cx1, cy1, corr_h), (cx0, cy1, corr_h)],
         ]
         ax.add_collection3d(
-            Poly3DCollection(corr_faces, facecolors="#cbd5e1", edgecolors="#475569", linewidths=0.6, alpha=0.72)
+            Poly3DCollection(corr_faces, facecolors="#cbd5e1", edgecolors="#475569", linewidths=0.65, alpha=0.76)
         )
 
     # 4) 관리동 3D 솔리드 (벽체 + 박공 지붕 + 용마루 하이라이트)
@@ -3090,113 +3156,126 @@ def _render_report_layout_png_b64(
         mgmt_roof_b = [[v_m[6], v_m[7], v_m[8], v_m[9]]]
 
     ax.add_collection3d(
-        Poly3DCollection(mgmt_wall_s, facecolors="#1e3a8a", edgecolors="#0f172a", linewidths=0.85, alpha=0.95)
+        Poly3DCollection(mgmt_wall_s, facecolors="#1e3a8a", edgecolors="#0f172a", linewidths=0.9, alpha=0.95)
     )
     ax.add_collection3d(
-        Poly3DCollection(mgmt_wall_ew, facecolors="#172554", edgecolors="#0f172a", linewidths=0.85, alpha=0.95)
+        Poly3DCollection(mgmt_wall_ew, facecolors="#172554", edgecolors="#0f172a", linewidths=0.9, alpha=0.95)
     )
     ax.add_collection3d(
-        Poly3DCollection(mgmt_gables, facecolors="#1e40af", edgecolors="#0f172a", linewidths=0.75, alpha=0.96)
+        Poly3DCollection(mgmt_gables, facecolors="#1e40af", edgecolors="#0f172a", linewidths=0.8, alpha=0.96)
     )
     ax.add_collection3d(
-        Poly3DCollection(mgmt_roof_a, facecolors="#2563eb", edgecolors="#0f172a", linewidths=0.8, alpha=0.96)
+        Poly3DCollection(mgmt_roof_a, facecolors="#2563eb", edgecolors="#0f172a", linewidths=0.85, alpha=0.96)
     )
     ax.add_collection3d(
-        Poly3DCollection(mgmt_roof_b, facecolors="#3b82f6", edgecolors="#0f172a", linewidths=0.8, alpha=0.96)
+        Poly3DCollection(mgmt_roof_b, facecolors="#3b82f6", edgecolors="#0f172a", linewidths=0.85, alpha=0.96)
     )
-    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], [r0[2] + 0.08, r1[2] + 0.08], color="#e0f2fe", linewidth=1.6, zorder=10)
+    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], [r0[2] + 0.08, r1[2] + 0.08], color="#e0f2fe", linewidth=1.8, zorder=10)
 
-    # 5) 지면 진북 방위표 (N ↑)
+    # 5) 지면 진북 방위표 (N ↑) — 온실 라벨과 겹치지 않는 전면 좌측 모서리 배치
     nx_u, ny_u = _north_unit_local(cfg.axis_deg)
-    arr_len = max(dx_tot, dy_tot) * 0.13
-    n_ox = all_x0 - pad * 0.25 if cfg.mgmt_side == "east" else all_x1 + pad * 0.18
-    n_oy = all_y1 - arr_len * 0.65
+    arr_len = max(dx_tot, dy_tot) * 0.11
+    n_ox = all_x0 + dx_tot * 0.04 if cfg.mgmt_side == "east" else all_x1 - dx_tot * 0.06
+    n_oy = all_y0 - pad * 0.15
     ax.plot(
         [n_ox, n_ox + nx_u * arr_len],
         [n_oy, n_oy + ny_u * arr_len],
-        [0.15, 0.15],
+        [0.18, 0.18],
         color="#1e3a8a",
         linewidth=2.4,
         zorder=12,
     )
-    ax.scatter([n_ox + nx_u * arr_len], [n_oy + ny_u * arr_len], [0.15], color="#1e3a8a", s=26, marker="^", zorder=13)
+    ax.scatter([n_ox + nx_u * arr_len], [n_oy + ny_u * arr_len], [0.18], color="#1e3a8a", s=28, marker="^", zorder=13)
     ax.text(
-        n_ox + nx_u * (arr_len * 1.25),
-        n_oy + ny_u * (arr_len * 1.25),
-        max_h * 0.22,
-        f"N↑ (Axis {cfg.axis_deg:.0f}°)",
+        n_ox + nx_u * (arr_len * 0.55),
+        n_oy + ny_u * (arr_len * 0.55),
+        max_h * 0.25,
+        f"N↑ ({cfg.axis_deg:.0f}°)",
         fontsize=7.6,
         fontweight="bold",
         color="#1e3a8a",
         ha="center",
         va="bottom",
+        bbox=dict(boxstyle="round,pad=0.14", facecolor="#eff6ff", edgecolor="#93c5fd", linewidth=0.6, alpha=0.92),
     )
 
-    # 6) 구역별 깔끔한 3D 라벨 배지 (지붕 상단 리더선)
-    for z_key, z_lbl, area_key, z_col in (
-        ("zone_a", _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#14532d"),
-        ("zone_b", _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#065f46"),
+    # 6) 구역별 엇갈린 3D 라벨 배지 (서로 겹치지 않도록 X·Y·Z 분산 배치)
+    za_x0, za_y0, za_x1, za_y1 = geom["zone_a"]
+    zb_x0, zb_y0, zb_x1, zb_y1 = geom["zone_b"]
+    for z_rect, x_frac, y_frac, z_h_mul, z_lbl, area_key, z_col in (
+        ((za_x0, za_y0, za_x1, za_y1), 0.36, 0.42, 0.18, _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#14532d"),
+        ((zb_x0, zb_y0, zb_x1, zb_y1), 0.62, 0.60, 0.38, _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#065f46"),
     ):
-        x0, y0, x1, y1 = geom[z_key]
+        x0, y0, x1, y1 = z_rect
         zw, zl = x1 - x0, y1 - y0
-        cx_z, cy_z = (x0 + x1) * 0.5, (y0 + y1) * 0.5
-        z_top_lbl = gh_r + max_h * 0.42
-        ax.plot([cx_z, cx_z], [cy_z, cy_z], [gh_r, z_top_lbl - max_h * 0.06], color=z_col, linewidth=0.75, linestyle=":")
+        lx = x0 + zw * x_frac
+        ly = y0 + zl * y_frac
+        z_top_lbl = gh_r + max_h * z_h_mul
+        ax.plot([lx, lx], [ly, ly], [gh_r, z_top_lbl - max_h * 0.04], color=z_col, linewidth=0.75, linestyle=":")
         ax.text(
-            cx_z, cy_z, z_top_lbl,
+            lx, ly, z_top_lbl,
             f"{z_lbl}\n{zw:.1f}×{zl:.1f}m ({geom[area_key]:,.0f}㎡)",
-            ha="center", va="bottom", fontsize=7.2, fontweight="bold", color=z_col,
-            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor=z_col, linewidth=0.75, alpha=0.92),
+            ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=z_col,
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor=z_col, linewidth=0.8, alpha=0.94),
         )
 
     mw_box, ml_box = mx1 - mx0, my1 - my0
     mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
-    m_lbl_z = mr + max_h * 0.58
-    ax.plot([mcx, mcx], [mcy, mcy], [mr, m_lbl_z - max_h * 0.06], color="#1e3a8a", linewidth=0.9, linestyle=":")
+    m_lbl_z = mr + max_h * 0.32
+    ax.plot([mcx, mcx], [mcy, mcy], [mr, m_lbl_z - max_h * 0.04], color="#1e3a8a", linewidth=0.9, linestyle=":")
     ax.text(
         mcx, mcy, m_lbl_z,
         f"{_ascii_safe_label('관리동', has_korean_font)} ({mw_box:.1f}×{ml_box:.1f}m)\nH={me:.1f}~{mr:.1f}m",
-        ha="center", va="bottom", fontsize=7.3, fontweight="bold", color="#ffffff",
-        bbox=dict(boxstyle="round,pad=0.24", facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=0.8, alpha=0.95),
+        ha="center", va="bottom", fontsize=7.7, fontweight="bold", color="#ffffff",
+        bbox=dict(boxstyle="round,pad=0.24", facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=0.85, alpha=0.96),
     )
 
     if geom["corridor"] is not None:
         cx0, cy0, cx1, cy1 = geom["corridor"]
         ax.text(
-            cx0 + (cx1 - cx0) * 0.18,
+            cx0 + (cx1 - cx0) * 0.14,
             (cy0 + cy1) * 0.5,
-            gh_e + max_h * 0.10,
+            gh_e + max_h * 0.05,
             f"{_ascii_safe_label('중앙 복도', has_korean_font)} {cfg.corridor_w_m:.1f}m",
-            ha="center", va="bottom", fontsize=6.6, fontweight="bold", color="#334155",
-            bbox=dict(boxstyle="round,pad=0.16", facecolor="#f8fafc", edgecolor="#64748b", linewidth=0.65, alpha=0.90),
+            ha="center", va="bottom", fontsize=6.9, fontweight="bold", color="#334155",
+            bbox=dict(boxstyle="round,pad=0.16", facecolor="#f8fafc", edgecolor="#64748b", linewidth=0.65, alpha=0.92),
         )
 
-    # 7) 축 범위 · 3D 입체 비율(X:Y=1:1, Z 강조) · 관리동 위치별 최적 조감 각도
-    ax.set_xlim(bx0 - pad * 0.25, bx1 + pad * 0.25)
-    ax.set_ylim(by0 - pad * 0.25, by1 + pad * 0.25)
-    ax.set_zlim(0.0, max_h * 2.15)
+    # 7) 확대 프레이밍(zoom=1.58) · 3D 입체 비율(X:Y=1:1, Z 강조) · 관리동 위치별 최적 조감 각도
+    ax.set_xlim(bx0, bx1)
+    ax.set_ylim(by0, by1)
+    ax.set_zlim(0.0, max_h * 1.52)
     xy_max = max(dx_tot, dy_tot, 1.0)
-    ax.set_box_aspect((dx_tot / xy_max, dy_tot / xy_max, 0.27))
+    box_aspect = (dx_tot / xy_max, dy_tot / xy_max, 0.27)
+    try:
+        ax.set_box_aspect(box_aspect, zoom=1.58)
+    except TypeError:
+        ax.set_box_aspect(box_aspect)
+        ax.dist = 6.2
 
     view_azim = -58
     if cfg.mgmt_side == "west":
         view_azim = -122
     elif cfg.mgmt_side == "south":
         view_azim = 56
-    ax.view_init(elev=30, azim=view_azim)
+    ax.view_init(elev=27, azim=view_azim)
 
     for pane in (ax.xaxis.pane, ax.yaxis.pane, ax.zaxis.pane):
-        pane.set_facecolor((0.975, 0.985, 1.0, 1.0))
+        pane.set_facecolor((0.968, 0.980, 1.0, 1.0))
         pane.set_edgecolor("#e2e8f0")
     ax.grid(True, linestyle="--", alpha=0.32, color="#94a3b8")
-    ax.set_xlabel(_ascii_safe_label("X (폭, m)", has_korean_font), fontsize=7.6, color="#334155", labelpad=4)
-    ax.set_ylabel(_ascii_safe_label("Y (길이, m)", has_korean_font), fontsize=7.6, color="#334155", labelpad=4)
-    ax.set_zlabel(_ascii_safe_label("Z (m)", has_korean_font), fontsize=7.2, color="#334155", labelpad=1)
-    ax.tick_params(axis="both", labelsize=7.0, colors="#475569", pad=1)
-    ax.tick_params(axis="z", labelsize=6.6, colors="#475569", pad=1)
+    ax.set_xlabel(_ascii_safe_label("X (폭, m)", has_korean_font), fontsize=7.8, color="#334155", labelpad=3)
+    ax.set_ylabel(_ascii_safe_label("Y (길이, m)", has_korean_font), fontsize=7.8, color="#334155", labelpad=3)
+    ax.set_zlabel(_ascii_safe_label("Z (m)", has_korean_font), fontsize=7.4, color="#334155", labelpad=1)
+    ax.tick_params(axis="both", labelsize=7.2, colors="#475569", pad=1)
+    ax.tick_params(axis="z", labelsize=6.8, colors="#475569", pad=1)
     ax.set_zticks([0, round(gh_e, 1), round(mr, 1)])
-    fig.subplots_adjust(left=0.0, right=0.98, top=0.98, bottom=0.03)
-    return _fig_to_b64_png(fig, dpi=165)
+    fig.subplots_adjust(left=-0.08, right=1.06, top=1.06, bottom=-0.08)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=190, bbox_inches="tight", pad_inches=0.05, facecolor="#ffffff")
+    plt.close(fig)
+    trimmed_png = _trim_white_png_bytes(buf.getvalue(), pad_px=10, white_thresh=252)
+    return base64.b64encode(trimmed_png).decode("ascii")
 
 
 def _render_single_season_heatmap_png_b64(
@@ -3965,11 +4044,10 @@ def build_solar_html_report_bytes(
     .plan-card {{
       border: 1px solid #dbe4f0;
       border-radius: 6px;
-      padding: 7px 9px;
+      padding: 6px 8px;
       background: #ffffff;
       display: flex;
       flex-direction: column;
-      justify-content: center;
     }}
     .card-cap {{
       font-size: 10.4px;
@@ -3978,10 +4056,21 @@ def build_solar_html_report_bytes(
       margin-bottom: 4px;
       display: flex;
       justify-content: space-between;
+      flex: 0 0 auto;
+    }}
+    .plan-img-wrap {{
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
     }}
     .plan-card img {{
       width: 100%;
-      max-height: 295px;
+      height: 100%;
+      max-height: 340px;
       object-fit: contain;
       display: block;
       margin: 0 auto;
@@ -4310,7 +4399,7 @@ def build_solar_html_report_bytes(
         background: transparent !important;
         box-shadow: none !important;
       }}
-      .plan-card img {{ max-height: 82mm; }}
+      .plan-card img {{ width: 100%; height: 100%; max-height: 92mm; object-fit: contain; }}
       .season-img-wrap img {{ max-height: 44mm; }}
       .chart-box img {{ max-height: 66mm; }}
     }}
@@ -4341,10 +4430,10 @@ def build_solar_html_report_bytes(
         <div class="cam-btns">
           <button type="button" class="cam-btn sun-btn" id="btn-sun-drag-mode">☀ 태양 궤적 드래그 모드</button>
           <button type="button" class="cam-btn" id="btn-sun-play">▶ 재생</button>
-          <button type="button" class="cam-btn" onclick="setSolarCam(1.45, -1.55, 1.05)">등각 뷰</button>
-          <button type="button" class="cam-btn" onclick="setSolarCam(0.01, -0.01, 2.45)">상단 평면</button>
-          <button type="button" class="cam-btn" onclick="setSolarCam(0.0, -2.35, 0.55)">남측 정면</button>
-          <button type="button" class="cam-btn" onclick="setSolarCam(2.35, 0.0, 0.55)">동측 측면</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(0.94, -1.00, 0.66, -0.05)">등각 뷰</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(0.01, -0.01, 1.85, 0.0)">상단 평면</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(0.0, -1.38, 0.36, -0.04)">남측 정면</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(1.38, 0.0, 0.36, -0.04)">동측 측면</button>
         </div>
       </div>
 
@@ -4398,7 +4487,9 @@ def build_solar_html_report_bytes(
                 <span>부지 전체 3D 입체 배치도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
                 <span style="color:#64748b;font-weight:600;">3D 입체 조감</span>
               </div>
-              <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />
+              <div class="plan-img-wrap">
+                <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />
+              </div>
             </div>
 
             <div class="kpi-stack">
