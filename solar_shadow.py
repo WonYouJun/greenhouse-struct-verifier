@@ -33,6 +33,8 @@ try:
     import matplotlib.pyplot as plt
     from matplotlib.patches import Polygon as MplPolygon
     from matplotlib.patches import Rectangle as MplRectangle
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     MPL_SOLAR_AVAILABLE = True
 except Exception:
@@ -40,6 +42,7 @@ except Exception:
     plt = None  # type: ignore[assignment]
     MplPolygon = None  # type: ignore[assignment]
     MplRectangle = None  # type: ignore[assignment]
+    Poly3DCollection = None  # type: ignore[assignment]
     MPL_SOLAR_AVAILABLE = False
 
 
@@ -1578,8 +1581,8 @@ def build_solar_3d_figure(
         go.Scatter3d(
             x=ax_pts, y=ay_pts, z=az_pts,
             mode="lines+markers",
-            line=dict(color="#f59e0b", width=4.2),
-            marker=dict(size=3.2, color="#fbbf24", opacity=0.78),
+            line=dict(color="#f59e0b", width=3.6),
+            marker=dict(size=1.8, color="#fbbf24", opacity=0.55),
             customdata=arc_mins,
             text=arc_txt, hoverinfo="text",
             name=f"태양 궤적 ({target_date.isoformat()})",
@@ -1606,11 +1609,11 @@ def build_solar_3d_figure(
         go.Scatter3d(
             x=sun_pt_x, y=sun_pt_y, z=sun_pt_z,
             mode="markers+text",
-            marker=dict(size=13, color="#f59e0b", line=dict(color="#b45309", width=2.5)),
+            marker=dict(size=9.5, color="#f59e0b", line=dict(color="#b45309", width=2.0)),
             text=sun_pt_txt,
             textposition="top center",
             textfont=dict(size=11.5, color="#b45309"),
-            name="현재 태양 위치 (드래그 가능)",
+            name="현재 태양 위치 (드래그)",
             hoverinfo="text",
             visible=has_sun, showlegend=has_sun,
         )
@@ -1647,7 +1650,7 @@ def build_solar_3d_figure(
 
     fig.update_layout(
         height=600,
-        margin=dict(l=0, r=0, t=36, b=0),
+        margin=dict(l=0, r=155, t=36, b=0),
         paper_bgcolor="#ffffff",
         uirevision=f"solar3d_{cfg.cache_key()}_{target_date.isoformat()}",
         title=dict(
@@ -1659,9 +1662,10 @@ def build_solar_3d_figure(
             x=0.02,
         ),
         legend=dict(
-            orientation="h", yanchor="bottom", y=0.01, xanchor="left", x=0.01,
-            bgcolor="rgba(255,255,255,0.86)", bordercolor="#cbd5e1", borderwidth=1,
-            font=dict(size=11),
+            orientation="v", yanchor="top", y=0.98, xanchor="left", x=1.01,
+            bgcolor="rgba(255,255,255,0.92)", bordercolor="#cbd5e1", borderwidth=1,
+            font=dict(size=10.5),
+            tracegroupgap=2,
         ),
         scene=dict(
             xaxis_title="X (폭, m)",
@@ -2216,7 +2220,12 @@ def compute_cached_solar_3d_day_payload(
     mid_az = float(mid_pos["az_deg"][0])
     mid_sh = compute_instant_shadow(cfg, geom, mid_el, mid_az)
     fig_3d = build_solar_3d_figure(cfg, geom, viewer_date, mid_m, mid_sh, mid_el, mid_az, day_eph=eph)
-    fig_3d.update_layout(height=height_px, margin=dict(l=0, r=0, t=36, b=0))
+    fig_3d.update_layout(
+        height=height_px,
+        margin=dict(l=0, r=0, t=4, b=4),
+        showlegend=False,
+        title=None,
+    )
 
     base_idx = 5 if geom["corridor"] is not None else 4
     trace_indices = {
@@ -2243,6 +2252,27 @@ def _find_nearest_snapshot_index(snapshots: list[dict[str, Any]], target_minute:
     return min(range(len(snapshots)), key=lambda i: abs(float(snapshots[i]["minute"]) - float(target_minute)))
 
 
+def _build_solar_3d_legend_html(cfg: SolarSiteConfig, target_date_iso: str) -> str:
+    """3D 뷰어 하단용 겹침 없는 HTML 범례 바를 생성합니다."""
+    items = [
+        ('<span class="lg-line" style="background:#3b82f6;"></span>', f"유리온실 골조 (측고 {cfg.arch_eave_h_m:.1f}m)"),
+        ('<span class="lg-box" style="background:#1e3a8a;"></span>', f"관리동 (처마 {cfg.mgmt_eave_h_m:.1f}m / 최고 {cfg.mgmt_ridge_h_m:.1f}m)"),
+    ]
+    if cfg.corridor_w_m > 0:
+        items.append(('<span class="lg-box" style="background:#cbd5e1;border-color:#94a3b8;"></span>', f"중앙 복도 ({cfg.corridor_w_m:.1f}m)"))
+    items.extend([
+        ('<span class="lg-box" style="background:rgba(30,41,59,0.48);"></span>', "전체 그림자"),
+        ('<span class="lg-box" style="background:rgba(220,38,38,0.68);"></span>', "재배구역 A 음영"),
+        ('<span class="lg-box" style="background:rgba(234,88,12,0.68);"></span>', "재배구역 B 음영"),
+        ('<span class="lg-line" style="background:#f59e0b;height:3px;"></span>', f"태양 궤적 ({target_date_iso})"),
+        ('<span class="lg-dot" style="background:#f59e0b;border-color:#b45309;"></span>', "현재 태양 (☀ 드래그 가능)"),
+        ('<span class="lg-dash"></span>', "태양 광선"),
+        ('<span class="lg-line" style="background:#1e3a8a;height:3px;"></span>', "진북 (N↑)"),
+    ])
+    inner = "".join(f'<span class="lg-item">{sw}{html.escape(lbl)}</span>' for sw, lbl in items)
+    return f'<div class="solar-legend-bar">{inner}</div>'
+
+
 def _build_solar_3d_interactive_script_js(
     viewer_payload: dict[str, Any],
     init_idx: int,
@@ -2250,9 +2280,11 @@ def _build_solar_3d_interactive_script_js(
 ) -> str:
     """
     Plotly 3D 태양·음영 뷰어에서:
-    1) 마우스로 태양(☀)을 직접 선택·드래그하여 태양 궤적을 따라 실시간 이동
-    2) 황금색 태양 궤적 아크의 임의 지점을 클릭하여 즉시 이동
-    3) '태양 드래그 모드' 토글 / 시각 슬라이더 / 자동 재생(▶) / 카메라 프리셋 지원
+    1) 마우스로 태양(☀)을 몇 번이든 반복해서 직접 선택·드래그해 태양 궤적을 따라 실시간 이동
+       (실시간 카메라 투영 기반 직접 히트 테스트 + pointer/mouse 캡처 차단으로 재선택 실패 원천 차단)
+    2) 황금색 태양 궤적 아크의 임의 지점을 클릭·드래그하여 즉시 이동
+    3) 직렬화된 단일 Plotly.restyle 큐로 WebGL 충돌/지연 없는 60fps 갱신
+    4) '태양 드래그 모드' 토글 / 시각 슬라이더 / 자동 재생(▶) / 카메라 프리셋 지원
     을 구현하는 공용 JavaScript 코드를 반환합니다.
     """
     fig_json_safe = _safe_json_for_script(viewer_payload["fig_json"])
@@ -2281,7 +2313,8 @@ def _build_solar_3d_interactive_script_js(
           if (!spec.data[idx]) return;
           spec.data[idx].x = m.x; spec.data[idx].y = m.y; spec.data[idx].z = m.z;
           spec.data[idx].i = m.i; spec.data[idx].j = m.j; spec.data[idx].k = m.k;
-          spec.data[idx].visible = m.visible; spec.data[idx].showlegend = m.visible;
+          spec.data[idx].visible = m.visible;
+          spec.data[idx].showlegend = false;
         }}
         applyMesh(tIdx.shadow_full, s.shadow_full);
         applyMesh(tIdx.shadow_a, s.shadow_a);
@@ -2289,18 +2322,20 @@ def _build_solar_3d_interactive_script_js(
         if (spec.data[tIdx.sun_pt]) {{
           spec.data[tIdx.sun_pt].x = s.sun_pt.x; spec.data[tIdx.sun_pt].y = s.sun_pt.y; spec.data[tIdx.sun_pt].z = s.sun_pt.z;
           spec.data[tIdx.sun_pt].text = s.sun_pt.text;
-          spec.data[tIdx.sun_pt].visible = s.sun_pt.visible; spec.data[tIdx.sun_pt].showlegend = s.sun_pt.visible;
+          spec.data[tIdx.sun_pt].visible = s.sun_pt.visible;
+          spec.data[tIdx.sun_pt].showlegend = false;
         }}
         if (spec.data[tIdx.sun_ray]) {{
           spec.data[tIdx.sun_ray].x = s.sun_ray.x; spec.data[tIdx.sun_ray].y = s.sun_ray.y; spec.data[tIdx.sun_ray].z = s.sun_ray.z;
-          spec.data[tIdx.sun_ray].visible = s.sun_ray.visible; spec.data[tIdx.sun_ray].showlegend = s.sun_ray.visible;
+          spec.data[tIdx.sun_ray].visible = s.sun_ray.visible;
+          spec.data[tIdx.sun_ray].showlegend = false;
         }}
-        if (spec.layout && spec.layout.title) spec.layout.title.text = s.title;
       }}
       syncSpecToSnapshot(figSpec, snapshots[curIdx]);
 
       var rangeEl = document.getElementById("solar-time-range");
       var lblTime = document.getElementById("lbl-cur-time");
+      var titleEl = document.getElementById("solar-viewer-title");
       var mSun = document.getElementById("m-sun");
       var mTot = document.getElementById("m-tot");
       var mAb = document.getElementById("m-ab");
@@ -2311,19 +2346,21 @@ def _build_solar_3d_interactive_script_js(
 
       var sunDragModeLocked = false;
       var hoveredSolarTarget = false;
+      var hoveredCurveNum = -1;
+      var nearSolarTarget = false;
       var isDraggingSun = false;
-      var dragStartX = 0;
-      var dragStartY = 0;
-      var dragStartIdx = 0;
+      var activePointerId = null;
       var dragProjectedPts = null;
       var pendingIdx = null;
       var rafScheduled = false;
+      var isUpdatingPlot = false;
       var playTimer = null;
 
       function updateHud(s) {{
         if (!s) return;
         if (rangeEl) rangeEl.value = String(curIdx);
         if (lblTime) lblTime.textContent = s.time_str;
+        if (titleEl) titleEl.textContent = s.title;
         if (mSun) mSun.textContent = s.elev_corr.toFixed(1) + "° / " + s.az_deg.toFixed(1) + "°";
         if (mTot) mTot.textContent = s.area_total.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " ㎡ (" + s.ratio_total.toFixed(2) + "%)";
         if (mAb) mAb.textContent = s.area_a.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " / " + s.area_b.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " ㎡";
@@ -2332,6 +2369,7 @@ def _build_solar_3d_interactive_script_js(
 
       function flushSnapshot() {{
         rafScheduled = false;
+        if (isUpdatingPlot) return;
         if (pendingIdx === null) return;
         var idx = pendingIdx;
         pendingIdx = null;
@@ -2339,44 +2377,62 @@ def _build_solar_3d_interactive_script_js(
         curIdx = idx;
         var s = snapshots[curIdx];
         updateHud(s);
+        isUpdatingPlot = true;
 
-        Plotly.restyle(viewerEl, {{
+        var p1 = Plotly.restyle(viewerEl, {{
           x: [s.shadow_full.x, s.shadow_a.x, s.shadow_b.x],
           y: [s.shadow_full.y, s.shadow_a.y, s.shadow_b.y],
           z: [s.shadow_full.z, s.shadow_a.z, s.shadow_b.z],
           i: [s.shadow_full.i, s.shadow_a.i, s.shadow_b.i],
           j: [s.shadow_full.j, s.shadow_a.j, s.shadow_b.j],
           k: [s.shadow_full.k, s.shadow_a.k, s.shadow_b.k],
-          visible: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible],
-          showlegend: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible]
+          visible: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible]
         }}, [tIdx.shadow_full, tIdx.shadow_a, tIdx.shadow_b]);
 
-        Plotly.restyle(viewerEl, {{
-          x: [s.sun_pt.x, s.sun_ray.x],
-          y: [s.sun_pt.y, s.sun_ray.y],
-          z: [s.sun_pt.z, s.sun_ray.z],
-          text: [s.sun_pt.text, []],
-          visible: [s.sun_pt.visible, s.sun_ray.visible],
-          showlegend: [s.sun_pt.visible, s.sun_ray.visible]
-        }}, [tIdx.sun_pt, tIdx.sun_ray]);
-
-        Plotly.relayout(viewerEl, {{ "title.text": s.title }});
+        Promise.resolve(p1).then(function() {{
+          return Plotly.restyle(viewerEl, {{
+            x: [s.sun_pt.x, s.sun_ray.x],
+            y: [s.sun_pt.y, s.sun_ray.y],
+            z: [s.sun_pt.z, s.sun_ray.z],
+            text: [s.sun_pt.text, []],
+            visible: [s.sun_pt.visible, s.sun_ray.visible]
+          }}, [tIdx.sun_pt, tIdx.sun_ray]);
+        }}).then(function() {{
+          isUpdatingPlot = false;
+          if (pendingIdx !== null && pendingIdx !== curIdx && !rafScheduled) {{
+            rafScheduled = true;
+            requestAnimationFrame(flushSnapshot);
+          }}
+        }}, function() {{
+          isUpdatingPlot = false;
+        }});
       }}
 
       function requestSnapshot(idx) {{
         idx = Math.max(0, Math.min(snapshots.length - 1, idx));
         if (idx === curIdx && pendingIdx === null) return;
         pendingIdx = idx;
-        if (!rafScheduled) {{
+        if (!rafScheduled && !isUpdatingPlot) {{
           rafScheduled = true;
           requestAnimationFrame(flushSnapshot);
         }}
       }}
 
-      function computeProjectedArcScreenCoords(startClientX, startClientY, startIndex) {{
+      function getLiveSceneCamera(sc) {{
+        if (sc && sc._scene && typeof sc._scene.getCamera === "function") {{
+          try {{
+            var liveC = sc._scene.getCamera();
+            if (liveC && liveC.eye) return liveC;
+          }} catch (_e) {{}}
+        }}
+        if (sc && sc.camera && sc.camera.eye) return sc.camera;
+        return {{ eye: {{x:1.45, y:-1.55, z:1.05}}, center: {{x:0, y:0, z:0}}, up: {{x:0, y:0, z:1}} }};
+      }}
+
+      function projectAllSunPointsToScreen() {{
         var fl = viewerEl._fullLayout;
         var sc = fl && fl.scene ? fl.scene : null;
-        var cam = (sc && sc.camera) ? sc.camera : {{ eye: {{x:1.45, y:-1.55, z:1.05}}, center: {{x:0, y:0, z:0}}, up: {{x:0, y:0, z:1}} }};
+        var cam = getLiveSceneCamera(sc);
         var eye = cam.eye || {{x:1.45, y:-1.55, z:1.05}};
         var ctr = cam.center || {{x:0, y:0, z:0}};
         var up = cam.up || {{x:0, y:0, z:1}};
@@ -2384,10 +2440,13 @@ def _build_solar_3d_interactive_script_js(
         var xr = (sc && sc.xaxis && sc.xaxis.range) ? sc.xaxis.range : [-100, 300];
         var yr = (sc && sc.yaxis && sc.yaxis.range) ? sc.yaxis.range : [-100, 300];
         var zr = (sc && sc.zaxis && sc.zaxis.range) ? sc.zaxis.range : [0, 200];
-        var cx = (xr[0] + xr[1]) * 0.5;
-        var cy = (yr[0] + yr[1]) * 0.5;
-        var cz = (zr[0] + zr[1]) * 0.5;
-        var span = Math.max(Math.abs(xr[1] - xr[0]), Math.abs(yr[1] - yr[0]), Math.abs(zr[1] - zr[0]), 1.0) * 0.5;
+        var ar = (sc && sc.aspectratio) ? sc.aspectratio : {{x:1, y:1, z:1}};
+        var ax = Number(ar.x) || 1.0;
+        var ay = Number(ar.y) || 1.0;
+        var az = Number(ar.z) || 1.0;
+        var dxR = (xr[1] - xr[0]) || 1.0;
+        var dyR = (yr[1] - yr[0]) || 1.0;
+        var dzR = (zr[1] - zr[0]) || 1.0;
 
         function sub(a, b) {{ return [a[0]-b[0], a[1]-b[1], a[2]-b[2]]; }}
         function dot(a, b) {{ return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }}
@@ -2397,34 +2456,62 @@ def _build_solar_3d_interactive_script_js(
           return [a[0]/l, a[1]/l, a[2]/l];
         }}
 
-        var eyeV = [eye.x, eye.y, eye.z];
-        var ctrV = [ctr.x, ctr.y, ctr.z];
-        var upV = [up.x, up.y, up.z];
+        var eyeV = [Number(eye.x) || 0, Number(eye.y) || 0, Number(eye.z) || 0];
+        var ctrV = [Number(ctr.x) || 0, Number(ctr.y) || 0, Number(ctr.z) || 0];
+        var upV = [Number(up.x) || 0, Number(up.y) || 0, Number(up.z) || 1];
         var fwd = norm(sub(ctrV, eyeV));
         var right = norm(cross(fwd, upV));
         if (Math.hypot(right[0], right[1], right[2]) < 1e-4) right = [1, 0, 0];
         var camUp = norm(cross(right, fwd));
 
-        var rect = viewerEl.getBoundingClientRect();
-        var pxScale = Math.min(rect.width, rect.height) * 0.62;
+        var canvasEl = viewerEl.querySelector("canvas") || viewerEl;
+        var rect = canvasEl.getBoundingClientRect();
+        var aspect = rect.width / Math.max(1.0, rect.height);
+        var tanHalf = Math.tan(Math.PI / 8.0); // Plotly gl3d default 45deg vertical FOV
 
-        function projUV(xyz) {{
-          var p = [(xyz[0] - cx) / span, (xyz[1] - cy) / span, (xyz[2] - cz) / span];
-          var rel = sub(p, eyeV);
-          var depth = Math.max(0.25, dot(rel, fwd));
-          return [dot(rel, right) / depth, dot(rel, camUp) / depth];
-        }}
-
-        var uv0 = projUV(snapshots[startIndex].sun_xyz);
         var pts = [];
         for (var i = 0; i < snapshots.length; i++) {{
-          var uvi = projUV(snapshots[i].sun_xyz);
+          var xyz = snapshots[i].sun_xyz;
+          var p = [
+            ((xyz[0] - xr[0]) / dxR - 0.5) * ax,
+            ((xyz[1] - yr[0]) / dyR - 0.5) * ay,
+            ((xyz[2] - zr[0]) / dzR - 0.5) * az
+          ];
+          var rel = sub(p, eyeV);
+          var zCam = Math.max(0.08, dot(rel, fwd));
+          var ndcX = dot(rel, right) / (zCam * tanHalf * aspect);
+          var ndcY = dot(rel, camUp) / (zCam * tanHalf);
           pts.push([
-            startClientX + (uvi[0] - uv0[0]) * pxScale,
-            startClientY - (uvi[1] - uv0[1]) * pxScale
+            rect.left + (ndcX * 0.5 + 0.5) * rect.width,
+            rect.top + (0.5 - ndcY * 0.5) * rect.height
           ]);
         }}
         return pts;
+      }}
+
+      function hitTestSunOrArc(clientX, clientY) {{
+        var pts = projectAllSunPointsToScreen();
+        if (!pts.length) return {{ hit: false, hitSun: false, nearestIdx: curIdx, pts: pts }};
+        var sunPt = pts[curIdx] || pts[0];
+        var dSun = Math.hypot(clientX - sunPt[0], clientY - sunPt[1]);
+        var bestI = curIdx;
+        var bestD = Infinity;
+        for (var i = 0; i < pts.length; i++) {{
+          var d = Math.hypot(clientX - pts[i][0], clientY - pts[i][1]);
+          if (d < bestD) {{
+            bestD = d;
+            bestI = i;
+          }}
+        }}
+        var hitSun = (dSun <= 38) || (hoveredSolarTarget && hoveredCurveNum === tIdx.sun_pt);
+        var hitArc = (bestD <= 16) || (hoveredSolarTarget && hoveredCurveNum === tIdx.solar_arc);
+        return {{
+          hit: hitSun || hitArc,
+          hitSun: hitSun,
+          hitArc: hitArc,
+          nearestIdx: bestI,
+          pts: pts
+        }};
       }}
 
       function setBadge(text, active) {{
@@ -2436,12 +2523,84 @@ def _build_solar_3d_interactive_script_js(
       }}
 
       function updateCursor() {{
+        var cVal = "";
         if (isDraggingSun) {{
-          viewerEl.style.cursor = "grabbing";
-        }} else if (sunDragModeLocked || hoveredSolarTarget) {{
-          viewerEl.style.cursor = "grab";
+          cVal = "grabbing";
+        }} else if (sunDragModeLocked || hoveredSolarTarget || nearSolarTarget) {{
+          cVal = "grab";
+        }}
+        viewerEl.style.cursor = cVal;
+        var canvasEl = viewerEl.querySelector("canvas");
+        if (canvasEl) canvasEl.style.cursor = cVal;
+      }}
+
+      function beginSunDrag(clientX, clientY, pointerId) {{
+        var ht = hitTestSunOrArc(clientX, clientY);
+        if (!(sunDragModeLocked || ht.hit)) return false;
+
+        if (playTimer) {{
+          clearInterval(playTimer);
+          playTimer = null;
+          if (playBtn) playBtn.textContent = "▶ 재생";
+        }}
+
+        isDraggingSun = true;
+        activePointerId = pointerId !== undefined ? pointerId : null;
+        if (activePointerId !== null && typeof viewerEl.setPointerCapture === "function") {{
+          try {{ viewerEl.setPointerCapture(activePointerId); }} catch (_e) {{}}
+        }}
+
+        var rawPts = ht.pts;
+        if (!sunDragModeLocked && !ht.hitSun && ht.hitArc) {{
+          // 궤적 위의 다른 지점을 직접 클릭·드래그한 경우 즉시 해당 시각으로 점프 후 드래그
+          requestSnapshot(ht.nearestIdx);
+          dragProjectedPts = rawPts;
         }} else {{
-          viewerEl.style.cursor = "";
+          // 현재 태양을 잡았거나 드래그 고정 모드인 경우 시작 오프셋을 보정해 점프 없이 부드럽게 이동
+          var anchorPt = rawPts[curIdx] || [clientX, clientY];
+          var offX = clientX - anchorPt[0];
+          var offY = clientY - anchorPt[1];
+          dragProjectedPts = [];
+          for (var i = 0; i < rawPts.length; i++) {{
+            dragProjectedPts.push([rawPts[i][0] + offX, rawPts[i][1] + offY]);
+          }}
+        }}
+        updateCursor();
+        setBadge("☀ 태양 이동 중 — 궤적을 따라 마우스를 움직이세요", true);
+        return true;
+      }}
+
+      function moveSunDrag(clientX, clientY) {{
+        if (!isDraggingSun || !dragProjectedPts || !dragProjectedPts.length) return;
+        var bestI = curIdx;
+        var bestD2 = Infinity;
+        for (var i = 0; i < dragProjectedPts.length; i++) {{
+          var dx = clientX - dragProjectedPts[i][0];
+          var dy = clientY - dragProjectedPts[i][1];
+          var d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) {{
+            bestD2 = d2;
+            bestI = i;
+          }}
+        }}
+        requestSnapshot(bestI);
+      }}
+
+      function endSunDrag() {{
+        if (!isDraggingSun) return;
+        if (activePointerId !== null && typeof viewerEl.releasePointerCapture === "function") {{
+          try {{ viewerEl.releasePointerCapture(activePointerId); }} catch (_e) {{}}
+        }}
+        isDraggingSun = false;
+        activePointerId = null;
+        dragProjectedPts = null;
+        hoveredSolarTarget = false;
+        hoveredCurveNum = -1;
+        updateCursor();
+        if (sunDragModeLocked) {{
+          setBadge("☀ 태양 궤적 드래그 고정 모드 — 화면을 드래그해 태양 이동", true);
+        }} else {{
+          setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
         }}
       }}
 
@@ -2457,6 +2616,7 @@ def _build_solar_3d_interactive_script_js(
           var cn = ev.points[0].curveNumber;
           if (cn === tIdx.sun_pt || cn === tIdx.solar_arc) {{
             hoveredSolarTarget = true;
+            hoveredCurveNum = cn;
             updateCursor();
             if (!isDraggingSun) {{
               setBadge("☀ 태양/궤적 선택됨 — 누른 채 드래그 또는 클릭하여 이동", true);
@@ -2466,13 +2626,14 @@ def _build_solar_3d_interactive_script_js(
 
         viewerEl.on("plotly_unhover", function() {{
           hoveredSolarTarget = false;
-          updateCursor();
-          if (!isDraggingSun && !sunDragModeLocked) {{
-            setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
+          hoveredCurveNum = -1;
+          if (!isDraggingSun) {{
+            updateCursor();
           }}
         }});
 
         viewerEl.on("plotly_click", function(ev) {{
+          if (isDraggingSun) return;
           if (!ev || !ev.points || !ev.points.length) return;
           var pt = ev.points[0];
           if (pt.curveNumber === tIdx.solar_arc && pt.customdata !== undefined) {{
@@ -2486,54 +2647,64 @@ def _build_solar_3d_interactive_script_js(
           }}
         }});
 
+        // 1) pointerdown 캡처: 모드바 버튼 클릭은 통과시키고, 태양/궤적 위에서만 카메라 대신 태양 드래그 개시
         viewerEl.addEventListener("pointerdown", function(e) {{
           if (e.button !== 0) return;
-          if (!(sunDragModeLocked || hoveredSolarTarget)) return;
-          e.stopImmediatePropagation();
-          e.preventDefault();
-          if (playTimer) {{
-            clearInterval(playTimer);
-            playTimer = null;
-            if (playBtn) playBtn.textContent = "▶ 재생";
+          if (e.target && e.target.closest && e.target.closest(".modebar")) return;
+          if (beginSunDrag(e.clientX, e.clientY, e.pointerId)) {{
+            e.stopImmediatePropagation();
+            e.preventDefault();
           }}
-          isDraggingSun = true;
-          dragStartX = e.clientX;
-          dragStartY = e.clientY;
-          dragStartIdx = curIdx;
-          dragProjectedPts = computeProjectedArcScreenCoords(dragStartX, dragStartY, dragStartIdx);
-          updateCursor();
-          setBadge("☀ 태양 이동 중 — 궤적을 따라 마우스를 움직이세요", true);
+        }}, true);
+
+        // 2) mousedown 캡처: Plotly WebGL(mouse-change)이 mousedown으로 카메라 회전을 훔치지 못하게 동시 차단
+        viewerEl.addEventListener("mousedown", function(e) {{
+          if (e.button !== 0) return;
+          if (e.target && e.target.closest && e.target.closest(".modebar")) return;
+          if (isDraggingSun || beginSunDrag(e.clientX, e.clientY, null)) {{
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }}
+        }}, true);
+
+        // 3) 드래그 중에는 viewerEl 내부 mousemove도 차단해 카메라가 절대 회전하지 않게 보장
+        viewerEl.addEventListener("mousemove", function(e) {{
+          if (isDraggingSun) {{
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            moveSunDrag(e.clientX, e.clientY);
+          }}
         }}, true);
 
         window.addEventListener("pointermove", function(e) {{
-          if (!isDraggingSun || !dragProjectedPts) return;
-          var mx = e.clientX;
-          var my = e.clientY;
-          var bestI = curIdx;
-          var bestD2 = Infinity;
-          for (var i = 0; i < dragProjectedPts.length; i++) {{
-            var dx = mx - dragProjectedPts[i][0];
-            var dy = my - dragProjectedPts[i][1];
-            var d2 = dx * dx + dy * dy;
-            if (d2 < bestD2) {{
-              bestD2 = d2;
-              bestI = i;
-            }}
+          if (isDraggingSun) {{
+            moveSunDrag(e.clientX, e.clientY);
+            return;
           }}
-          requestSnapshot(bestI);
+          var rect = viewerEl.getBoundingClientRect();
+          if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {{
+            var ht = hitTestSunOrArc(e.clientX, e.clientY);
+            if (ht.hit !== nearSolarTarget) {{
+              nearSolarTarget = ht.hit;
+              updateCursor();
+              if (!sunDragModeLocked) {{
+                if (nearSolarTarget) {{
+                  setBadge("☀ 태양/궤적 선택 가능 — 누른 채 드래그하여 이동", true);
+                }} else if (!hoveredSolarTarget) {{
+                  setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
+                }}
+              }}
+            }}
+          }} else if (nearSolarTarget) {{
+            nearSolarTarget = false;
+            updateCursor();
+          }}
         }});
 
-        window.addEventListener("pointerup", function() {{
-          if (!isDraggingSun) return;
-          isDraggingSun = false;
-          dragProjectedPts = null;
-          updateCursor();
-          if (sunDragModeLocked) {{
-            setBadge("☀ 태양 궤적 드래그 고정 모드 — 화면을 드래그해 태양 이동", true);
-          }} else {{
-            setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
-          }}
-        }});
+        window.addEventListener("pointerup", endSunDrag);
+        window.addEventListener("pointercancel", endSunDrag);
+        window.addEventListener("mouseup", endSunDrag);
+        window.addEventListener("blur", endSunDrag);
       }});
 
       window.setSolarCam = function(x, y, z) {{
@@ -2600,8 +2771,8 @@ def build_embedded_solar_3d_html(
 ) -> str:
     """
     Streamlit Tab 3 전용 인터랙티브 3D 태양·음영 뷰어 HTML을 생성합니다.
-    - 마우스로 태양(☀)을 직접 선택·드래그하거나 태양 궤적을 클릭해 60fps로 실시간 이동 가능
-    - 일출~일몰 5분 간격 스냅샷을 캐시 재사용하여 슬라이더 연동 및 렌더링 지연 최소화
+    - 마우스로 태양(☀)을 몇 번이든 직접 선택·드래그하거나 태양 궤적을 클릭해 실시간 이동 가능
+    - 일출~일몰 5분 간격 스냅샷을 캐시 재사용하며 겹침 없는 HTML 범례 바 제공
     """
     payload = compute_cached_solar_3d_day_payload(
         cfg.cache_key(), cfg, target_date.isoformat(), step_min=5, height_px=height_px
@@ -2610,6 +2781,7 @@ def build_embedded_solar_3d_html(
     init_snap = payload["snapshots"][init_idx]
     max_idx = max(0, len(payload["snapshots"]) - 1)
     viewer_js = _build_solar_3d_interactive_script_js(payload, init_idx, viewer_dom_id="solar-3d-viewer")
+    legend_html = _build_solar_3d_legend_html(cfg, target_date.isoformat())
 
     return f"""<!DOCTYPE html>
 <html lang="ko">
@@ -2651,7 +2823,7 @@ def build_embedded_solar_3d_html(
       display: flex; align-items: center; justify-content: space-between;
       gap: 12px; flex-wrap: wrap;
       background: #f8fbff; border: 1px solid #dbeafe; border-radius: 7px;
-      padding: 6px 10px; margin-bottom: 6px;
+      padding: 6px 10px; margin-bottom: 5px;
     }}
     .slider-box {{
       flex: 1 1 260px; display: flex; align-items: center; gap: 8px;
@@ -2668,9 +2840,38 @@ def build_embedded_solar_3d_html(
       font-variant-numeric: tabular-nums;
     }}
     .hud-metrics strong {{ color: #1e3a8a; }}
+    .viewer-live-title {{
+      font-size: 12.2px; font-weight: 700; color: #0f172a;
+      padding: 2px 4px 4px 4px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
     #solar-3d-viewer {{
       width: 100%; height: {height_px}px;
       border: 1px solid #e2e8f0; border-radius: 7px; background: #f8fafc;
+      touch-action: none;
+    }}
+    .solar-legend-bar {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+      margin-top: 6px; padding: 6px 10px;
+      background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
+      font-size: 10.8px; color: #334155; line-height: 1.3;
+    }}
+    .lg-item {{
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    }}
+    .lg-box {{
+      width: 11px; height: 9px; border-radius: 2px; border: 1px solid rgba(15,23,42,0.22);
+      display: inline-block; flex-shrink: 0;
+    }}
+    .lg-line {{
+      width: 15px; height: 2.5px; border-radius: 2px; display: inline-block; flex-shrink: 0;
+    }}
+    .lg-dash {{
+      width: 15px; height: 0; border-top: 2px dashed #f59e0b; display: inline-block; flex-shrink: 0;
+    }}
+    .lg-dot {{
+      width: 10px; height: 10px; border-radius: 50%; border: 2px solid #b45309;
+      display: inline-block; flex-shrink: 0;
     }}
   </style>
 </head>
@@ -2699,7 +2900,9 @@ def build_embedded_solar_3d_html(
         <span>도달 <strong id="m-reach">{init_snap['max_reach']:.1f} m</strong></span>
       </div>
     </div>
+    <div class="viewer-live-title" id="solar-viewer-title">{html.escape(init_snap['title'])}</div>
     <div id="solar-3d-viewer"></div>
+    {legend_html}
   </div>
   <script>{viewer_js}</script>
 </body>
@@ -2712,109 +2915,228 @@ def _render_report_layout_png_b64(
     geom: dict[str, Any],
     has_korean_font: bool,
 ) -> str:
-    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 배치 평면도 PNG(base64)를 생성합니다."""
-    if not MPL_SOLAR_AVAILABLE:
+    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 3D 입체 배치도(등각 투시) PNG(base64)를 생성합니다."""
+    if not MPL_SOLAR_AVAILABLE or Poly3DCollection is None:
         return ""
-    fig, ax = plt.subplots(figsize=(6.8, 4.4))
-    fig.patch.set_facecolor("#ffffff")
-    ax.set_facecolor("#f8fafc")
 
-    for z_key, lbl, area_key, fc, ec in (
-        ("zone_a", _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#dcfce7", "#15803d"),
-        ("zone_b", _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#d1fae5", "#047857"),
+    fig = plt.figure(figsize=(7.0, 4.55))
+    fig.patch.set_facecolor("#ffffff")
+    ax = fig.add_subplot(111, projection="3d")
+    ax.set_facecolor("#ffffff")
+
+    w, l = float(cfg.w_site), float(cfg.l_site)
+    gh_e = float(cfg.arch_eave_h_m)
+    gh_r = float(cfg.arch_eave_h_m + cfg.arch_roof_h_m)
+    mx0, my0, mx1, my1 = geom["mgmt_rect"]
+    me = float(cfg.mgmt_eave_h_m)
+    mr = float(cfg.mgmt_ridge_h_m)
+    r0, r1 = geom["ridge_pts"]
+
+    all_x0, all_x1 = min(0.0, mx0), max(w, mx1)
+    all_y0, all_y1 = min(0.0, my0), max(l, my1)
+    dx_tot = max(all_x1 - all_x0, 20.0)
+    dy_tot = max(all_y1 - all_y0, 20.0)
+    pad = max(dx_tot, dy_tot) * 0.09
+    max_h = max(gh_r, mr, 6.0)
+
+    # 1) 부지 바닥 대지 패드 (z=0)
+    bx0, bx1 = all_x0 - pad * 0.45, all_x1 + pad * 0.45
+    by0, by1 = all_y0 - pad * 0.45, all_y1 + pad * 0.45
+    base_poly = [[(bx0, by0, 0.0), (bx1, by0, 0.0), (bx1, by1, 0.0), (bx0, by1, 0.0)]]
+    ax.add_collection3d(
+        Poly3DCollection(base_poly, facecolors="#f1f5f9", edgecolors="#cbd5e1", linewidths=0.7, alpha=0.85)
+    )
+
+    # 2) 재배구역 A(하부) · B(상부) 3D 유리온실 볼륨 (바닥 + 반투명 측벽 + 연질 Venlo 박공 지붕)
+    n_spans_real = max(1, int(round(w / max(cfg.arch_span_m, 2.0))))
+    n_spans_draw = min(n_spans_real, 12)
+    span_w_draw = w / float(n_spans_draw)
+
+    for z_key, floor_fc, wall_fc, roof_fc, edge_c in (
+        ("zone_a", "#bbf7d0", "#dbeafe", "#e0f2fe", "#15803d"),
+        ("zone_b", "#a7f3d0", "#dbeafe", "#e0f2fe", "#047857"),
     ):
         x0, y0, x1, y1 = geom[z_key]
-        zw, zl = x1 - x0, y1 - y0
-        ax.add_patch(MplRectangle((x0, y0), zw, zl, facecolor=fc, edgecolor=ec, linewidth=1.3))
-        ax.text(
-            (x0 + x1) * 0.5,
-            (y0 + y1) * 0.5,
-            f"{lbl}\n{zw:.1f} × {zl:.1f} m ({geom[area_key]:,.0f} m²)",
-            ha="center",
-            va="center",
-            fontsize=8.6,
-            color="#14532d",
-            fontweight="bold",
+        # 바닥 재배구역 면
+        ax.add_collection3d(
+            Poly3DCollection(
+                [[(x0, y0, 0.06), (x1, y0, 0.06), (x1, y1, 0.06), (x0, y1, 0.06)]],
+                facecolors=floor_fc, edgecolors=edge_c, linewidths=1.0, alpha=0.92,
+            )
+        )
+        # 유리온실 외벽 4면
+        walls = [
+            [(x0, y0, 0.06), (x1, y0, 0.06), (x1, y0, gh_e), (x0, y0, gh_e)],
+            [(x1, y0, 0.06), (x1, y1, 0.06), (x1, y1, gh_e), (x1, y0, gh_e)],
+            [(x1, y1, 0.06), (x0, y1, 0.06), (x0, y1, gh_e), (x1, y1, gh_e)],
+            [(x0, y1, 0.06), (x0, y0, 0.06), (x0, y0, gh_e), (x0, y1, gh_e)],
+        ]
+        ax.add_collection3d(
+            Poly3DCollection(walls, facecolors=wall_fc, edgecolors="#3b82f6", linewidths=0.65, alpha=0.34)
+        )
+        # 다연동 Venlo 지붕 경사면 + 양단 박공 삼각형
+        roof_faces = []
+        gable_faces = []
+        for s_i in range(n_spans_draw):
+            sx0 = x0 + s_i * span_w_draw
+            sx1 = x0 + (s_i + 1) * span_w_draw
+            sxm = (sx0 + sx1) * 0.5
+            roof_faces.append([(sx0, y0, gh_e), (sxm, y0, gh_r), (sxm, y1, gh_r), (sx0, y1, gh_e)])
+            roof_faces.append([(sxm, y0, gh_r), (sx1, y0, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r)])
+            gable_faces.append([(sx0, y0, gh_e), (sx1, y0, gh_e), (sxm, y0, gh_r)])
+            gable_faces.append([(sx0, y1, gh_e), (sx1, y1, gh_e), (sxm, y1, gh_r)])
+        ax.add_collection3d(
+            Poly3DCollection(roof_faces, facecolors=roof_fc, edgecolors="#60a5fa", linewidths=0.45, alpha=0.46)
+        )
+        ax.add_collection3d(
+            Poly3DCollection(gable_faces, facecolors="#bfdbfe", edgecolors="#3b82f6", linewidths=0.4, alpha=0.45)
         )
 
+    # 3) 중앙 복도 3D 연결 통로
     if geom["corridor"] is not None:
         cx0, cy0, cx1, cy1 = geom["corridor"]
-        ax.add_patch(
-            MplRectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#cbd5e1", edgecolor="#475569", linewidth=0.9)
-        )
-        ax.text(
-            (cx0 + cx1) * 0.5,
-            (cy0 + cy1) * 0.5,
-            f"{_ascii_safe_label('중앙 복도', has_korean_font)} (W={cfg.corridor_w_m:.1f}m)",
-            ha="center",
-            va="center",
-            fontsize=7.6,
-            color="#1e293b",
-            fontweight="bold",
+        corr_h = gh_e * 0.92
+        corr_faces = [
+            [(cx0, cy0, 0.08), (cx1, cy0, 0.08), (cx1, cy1, 0.08), (cx0, cy1, 0.08)],
+            [(cx0, cy0, corr_h), (cx1, cy0, corr_h), (cx1, cy1, corr_h), (cx0, cy1, corr_h)],
+            [(cx0, cy0, 0.08), (cx1, cy0, 0.08), (cx1, cy0, corr_h), (cx0, cy0, corr_h)],
+            [(cx0, cy1, 0.08), (cx1, cy1, 0.08), (cx1, cy1, corr_h), (cx0, cy1, corr_h)],
+        ]
+        ax.add_collection3d(
+            Poly3DCollection(corr_faces, facecolors="#cbd5e1", edgecolors="#475569", linewidths=0.6, alpha=0.72)
         )
 
-    mx0, my0, mx1, my1 = geom["mgmt_rect"]
-    mw_box, ml_box = mx1 - mx0, my1 - my0
-    ax.add_patch(
-        MplRectangle((mx0, my0), mw_box, ml_box, facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=1.5, alpha=0.94)
-    )
-    r0, r1 = geom["ridge_pts"]
-    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], color="#93c5fd", linestyle="--", linewidth=1.1)
-    ax.text(
-        (mx0 + mx1) * 0.5,
-        (my0 + my1) * 0.5,
-        f"{_ascii_safe_label('관리동', has_korean_font)}\n{mw_box:.1f}×{ml_box:.1f}m\nH={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m",
-        ha="center",
-        va="center",
-        fontsize=7.8,
-        color="#ffffff",
-        fontweight="bold",
-    )
+    # 4) 관리동 3D 솔리드 (벽체 + 박공 지붕 + 용마루 하이라이트)
+    v_m = [
+        (mx0, my0, 0.06), (mx1, my0, 0.06), (mx1, my1, 0.06), (mx0, my1, 0.06),
+        (mx0, my0, me), (mx1, my0, me), (mx1, my1, me), (mx0, my1, me),
+        r0, r1,
+    ]
+    mgmt_wall_s = [
+        [v_m[0], v_m[1], v_m[5], v_m[4]],
+        [v_m[2], v_m[3], v_m[7], v_m[6]],
+    ]
+    mgmt_wall_ew = [
+        [v_m[1], v_m[2], v_m[6], v_m[5]],
+        [v_m[3], v_m[0], v_m[4], v_m[7]],
+    ]
+    if cfg.mgmt_side in ("east", "west"):
+        mgmt_gables = [[v_m[4], v_m[5], v_m[8]], [v_m[6], v_m[7], v_m[9]]]
+        mgmt_roof_a = [[v_m[4], v_m[8], v_m[9], v_m[7]]]
+        mgmt_roof_b = [[v_m[5], v_m[6], v_m[9], v_m[8]]]
+    else:
+        mgmt_gables = [[v_m[4], v_m[7], v_m[8]], [v_m[5], v_m[6], v_m[9]]]
+        mgmt_roof_a = [[v_m[4], v_m[5], v_m[9], v_m[8]]]
+        mgmt_roof_b = [[v_m[6], v_m[7], v_m[8], v_m[9]]]
 
+    ax.add_collection3d(
+        Poly3DCollection(mgmt_wall_s, facecolors="#1e3a8a", edgecolors="#0f172a", linewidths=0.85, alpha=0.95)
+    )
+    ax.add_collection3d(
+        Poly3DCollection(mgmt_wall_ew, facecolors="#172554", edgecolors="#0f172a", linewidths=0.85, alpha=0.95)
+    )
+    ax.add_collection3d(
+        Poly3DCollection(mgmt_gables, facecolors="#1e40af", edgecolors="#0f172a", linewidths=0.75, alpha=0.96)
+    )
+    ax.add_collection3d(
+        Poly3DCollection(mgmt_roof_a, facecolors="#2563eb", edgecolors="#0f172a", linewidths=0.8, alpha=0.96)
+    )
+    ax.add_collection3d(
+        Poly3DCollection(mgmt_roof_b, facecolors="#3b82f6", edgecolors="#0f172a", linewidths=0.8, alpha=0.96)
+    )
+    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], [r0[2] + 0.08, r1[2] + 0.08], color="#e0f2fe", linewidth=1.6, zorder=10)
+
+    # 5) 지면 진북 방위표 (N ↑)
     nx_u, ny_u = _north_unit_local(cfg.axis_deg)
-    all_x0, all_x1 = min(0.0, mx0), max(cfg.w_site, mx1)
-    all_y0, all_y1 = min(0.0, my0), max(cfg.l_site, my1)
-    span_ref = max(all_x1 - all_x0, all_y1 - all_y0, 20.0)
-    pad = span_ref * 0.11
-    nbx = all_x1 + pad * 0.55
-    nby = all_y1 - pad * 0.70
-    arr_len = pad * 0.78
-    ax.annotate(
-        "",
-        xy=(nbx + nx_u * arr_len, nby + ny_u * arr_len),
-        xytext=(nbx, nby),
-        arrowprops=dict(arrowstyle="-|>", color="#1e3a8a", lw=2.2, mutation_scale=13),
+    arr_len = max(dx_tot, dy_tot) * 0.13
+    n_ox = all_x0 - pad * 0.25 if cfg.mgmt_side == "east" else all_x1 + pad * 0.18
+    n_oy = all_y1 - arr_len * 0.65
+    ax.plot(
+        [n_ox, n_ox + nx_u * arr_len],
+        [n_oy, n_oy + ny_u * arr_len],
+        [0.15, 0.15],
+        color="#1e3a8a",
+        linewidth=2.4,
+        zorder=12,
     )
+    ax.scatter([n_ox + nx_u * arr_len], [n_oy + ny_u * arr_len], [0.15], color="#1e3a8a", s=26, marker="^", zorder=13)
     ax.text(
-        nbx + nx_u * (arr_len + pad * 0.22),
-        nby + ny_u * (arr_len + pad * 0.22),
-        "N",
-        fontsize=10.5,
+        n_ox + nx_u * (arr_len * 1.25),
+        n_oy + ny_u * (arr_len * 1.25),
+        max_h * 0.22,
+        f"N↑ (Axis {cfg.axis_deg:.0f}°)",
+        fontsize=7.6,
         fontweight="bold",
         color="#1e3a8a",
         ha="center",
-        va="center",
-    )
-    ax.text(
-        nbx,
-        nby - pad * 0.28,
-        f"Axis {cfg.axis_deg:.0f}°",
-        fontsize=7.2,
-        color="#475569",
-        ha="center",
-        va="top",
+        va="bottom",
     )
 
-    ax.set_xlim(all_x0 - pad * 0.45, all_x1 + pad * 1.25)
-    ax.set_ylim(all_y0 - pad * 0.45, all_y1 + pad * 0.55)
-    ax.set_aspect("equal", adjustable="box")
-    ax.set_xlabel(_ascii_safe_label("X 방향 (폭, m)", has_korean_font), fontsize=8.2, color="#334155")
-    ax.set_ylabel(_ascii_safe_label("Y 방향 (길이, m)", has_korean_font), fontsize=8.2, color="#334155")
-    ax.grid(True, linestyle="--", alpha=0.35, color="#94a3b8")
-    ax.tick_params(labelsize=7.5, colors="#334155")
-    for sp_name in ("top", "right"):
-        ax.spines[sp_name].set_color("#cbd5e1")
-    return _fig_to_b64_png(fig, dpi=150)
+    # 6) 구역별 깔끔한 3D 라벨 배지 (지붕 상단 리더선)
+    for z_key, z_lbl, area_key, z_col in (
+        ("zone_a", _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#14532d"),
+        ("zone_b", _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#065f46"),
+    ):
+        x0, y0, x1, y1 = geom[z_key]
+        zw, zl = x1 - x0, y1 - y0
+        cx_z, cy_z = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        z_top_lbl = gh_r + max_h * 0.42
+        ax.plot([cx_z, cx_z], [cy_z, cy_z], [gh_r, z_top_lbl - max_h * 0.06], color=z_col, linewidth=0.75, linestyle=":")
+        ax.text(
+            cx_z, cy_z, z_top_lbl,
+            f"{z_lbl}\n{zw:.1f}×{zl:.1f}m ({geom[area_key]:,.0f}㎡)",
+            ha="center", va="bottom", fontsize=7.2, fontweight="bold", color=z_col,
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor=z_col, linewidth=0.75, alpha=0.92),
+        )
+
+    mw_box, ml_box = mx1 - mx0, my1 - my0
+    mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
+    m_lbl_z = mr + max_h * 0.58
+    ax.plot([mcx, mcx], [mcy, mcy], [mr, m_lbl_z - max_h * 0.06], color="#1e3a8a", linewidth=0.9, linestyle=":")
+    ax.text(
+        mcx, mcy, m_lbl_z,
+        f"{_ascii_safe_label('관리동', has_korean_font)} ({mw_box:.1f}×{ml_box:.1f}m)\nH={me:.1f}~{mr:.1f}m",
+        ha="center", va="bottom", fontsize=7.3, fontweight="bold", color="#ffffff",
+        bbox=dict(boxstyle="round,pad=0.24", facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=0.8, alpha=0.95),
+    )
+
+    if geom["corridor"] is not None:
+        cx0, cy0, cx1, cy1 = geom["corridor"]
+        ax.text(
+            cx0 + (cx1 - cx0) * 0.18,
+            (cy0 + cy1) * 0.5,
+            gh_e + max_h * 0.10,
+            f"{_ascii_safe_label('중앙 복도', has_korean_font)} {cfg.corridor_w_m:.1f}m",
+            ha="center", va="bottom", fontsize=6.6, fontweight="bold", color="#334155",
+            bbox=dict(boxstyle="round,pad=0.16", facecolor="#f8fafc", edgecolor="#64748b", linewidth=0.65, alpha=0.90),
+        )
+
+    # 7) 축 범위 · 3D 입체 비율(X:Y=1:1, Z 강조) · 관리동 위치별 최적 조감 각도
+    ax.set_xlim(bx0 - pad * 0.25, bx1 + pad * 0.25)
+    ax.set_ylim(by0 - pad * 0.25, by1 + pad * 0.25)
+    ax.set_zlim(0.0, max_h * 2.15)
+    xy_max = max(dx_tot, dy_tot, 1.0)
+    ax.set_box_aspect((dx_tot / xy_max, dy_tot / xy_max, 0.27))
+
+    view_azim = -58
+    if cfg.mgmt_side == "west":
+        view_azim = -122
+    elif cfg.mgmt_side == "south":
+        view_azim = 56
+    ax.view_init(elev=30, azim=view_azim)
+
+    for pane in (ax.xaxis.pane, ax.yaxis.pane, ax.zaxis.pane):
+        pane.set_facecolor((0.975, 0.985, 1.0, 1.0))
+        pane.set_edgecolor("#e2e8f0")
+    ax.grid(True, linestyle="--", alpha=0.32, color="#94a3b8")
+    ax.set_xlabel(_ascii_safe_label("X (폭, m)", has_korean_font), fontsize=7.6, color="#334155", labelpad=4)
+    ax.set_ylabel(_ascii_safe_label("Y (길이, m)", has_korean_font), fontsize=7.6, color="#334155", labelpad=4)
+    ax.set_zlabel(_ascii_safe_label("Z (m)", has_korean_font), fontsize=7.2, color="#334155", labelpad=1)
+    ax.tick_params(axis="both", labelsize=7.0, colors="#475569", pad=1)
+    ax.tick_params(axis="z", labelsize=6.6, colors="#475569", pad=1)
+    ax.set_zticks([0, round(gh_e, 1), round(mr, 1)])
+    fig.subplots_adjust(left=0.0, right=0.98, top=0.98, bottom=0.03)
+    return _fig_to_b64_png(fig, dpi=165)
 
 
 def _render_single_season_heatmap_png_b64(
@@ -2914,7 +3236,9 @@ def _render_report_hourly_ab_png_b64(
     ra = [float(r["ratio_a_pct"]) for r in rows]
     rb = [float(r["ratio_b_pct"]) for r in rows]
     max_y = max(max(ra, default=0.0), max(rb, default=0.0))
-    y_top = max(5.0, max_y * 1.32)
+    y_top = max(5.0, max_y * 1.38)
+    x_min = max(4.0, math.floor(min(hrs) - 0.5))
+    x_max = min(21.0, math.ceil(max(hrs) + 0.5))
 
     lbl_a = _ascii_safe_label("A 구역 (하부)", has_korean_font)
     lbl_b = _ascii_safe_label("B 구역 (상부)", has_korean_font)
@@ -2937,47 +3261,76 @@ def _render_report_hourly_ab_png_b64(
 
     annotated_xs: list[float] = []
 
-    def _place_callout(x_pt: float, y_pt: float, txt: str, col: str, y_off_pts: float) -> None:
+    def _place_callout(
+        x_pt: float,
+        y_pt: float,
+        txt: str,
+        col: str,
+        y_off_pts: float,
+        x_off_pts: float = 0.0,
+        ha_align: str = "center",
+    ) -> None:
         ax.scatter([x_pt], [y_pt], color=col, s=30, zorder=5, edgecolors="#ffffff", linewidths=0.9)
         ax.annotate(
             txt,
             xy=(x_pt, y_pt),
-            xytext=(0, y_off_pts),
+            xytext=(x_off_pts, y_off_pts),
             textcoords="offset points",
-            ha="center",
+            ha=ha_align,
             va="bottom" if y_off_pts >= 0 else "top",
             fontsize=7.3,
             fontweight="bold",
             color=col,
-            bbox=dict(boxstyle="round,pad=0.2", facecolor="#ffffff", edgecolor=col, linewidth=0.8, alpha=0.94),
+            bbox=dict(boxstyle="round,pad=0.2", facecolor="#ffffff", edgecolor=col, linewidth=0.8, alpha=0.95),
             arrowprops=dict(arrowstyle="-", color=col, lw=0.8),
             zorder=6,
         )
 
+    def _edge_x_offset(x_pt: float) -> tuple[float, str]:
+        if x_pt - x_min < 2.1:
+            return (10.0, "left")
+        if x_max - x_pt < 2.1:
+            return (-10.0, "right")
+        return (0.0, "center")
+
     if max_y > 1e-3:
         idx_pa = max(range(len(rows)), key=lambda i: ra[i])
         idx_pb = max(range(len(rows)), key=lambda i: rb[i])
+        same_peak_x = abs(hrs[idx_pa] - hrs[idx_pb]) < 1.2
         if ra[idx_pa] > 1e-3:
+            xa_off, xa_ha = _edge_x_offset(hrs[idx_pa])
+            ya_off = 14.0 if (not same_peak_x or ra[idx_pa] >= rb[idx_pb]) else 4.0
+            if same_peak_x and ra[idx_pa] < rb[idx_pb]:
+                xa_off = 22.0 if hrs[idx_pa] < 12.0 else -22.0
+                xa_ha = "left" if xa_off > 0 else "right"
             _place_callout(
                 hrs[idx_pa],
                 ra[idx_pa],
                 f"{_ascii_safe_label('A 최대', has_korean_font)} {rows[idx_pa]['time_str']} ({ra[idx_pa]:.1f}%)",
                 "#1d4ed8",
-                16,
+                ya_off,
+                x_off_pts=xa_off,
+                ha_align=xa_ha,
             )
             annotated_xs.append(hrs[idx_pa])
         if rb[idx_pb] > 1e-3:
-            y_off_b = (
-                34
-                if (annotated_xs and abs(hrs[idx_pb] - annotated_xs[0]) < 1.1 and abs(rb[idx_pb] - ra[idx_pa]) < y_top * 0.22)
-                else 16
-            )
+            xb_off, xb_ha = _edge_x_offset(hrs[idx_pb])
+            yb_off = 14.0
+            if same_peak_x and ra[idx_pa] > 1e-3:
+                if rb[idx_pb] >= ra[idx_pa]:
+                    yb_off = 16.0
+                else:
+                    yb_off = 2.0
+                    xb_off = 22.0 if hrs[idx_pb] < 12.0 else -22.0
+                    xb_ha = "left" if xb_off > 0 else "right"
             _place_callout(
                 hrs[idx_pb],
                 rb[idx_pb],
                 f"{_ascii_safe_label('B 최대', has_korean_font)} {rows[idx_pb]['time_str']} ({rb[idx_pb]:.1f}%)",
                 "#ea580c",
-                y_off_b,
+                yb_off,
+                x_off_pts=xb_off,
+                ha_align=xb_ha,
             )
             annotated_xs.append(hrs[idx_pb])
 
@@ -2985,17 +3338,20 @@ def _render_report_hourly_ab_png_b64(
             nearest_i = min(range(len(rows)), key=lambda i: abs(hrs[i] - ref_h))
             if abs(hrs[nearest_i] - ref_h) > 0.35:
                 continue
-            if any(abs(hrs[nearest_i] - ax_x) < 0.65 for ax_x in annotated_xs):
+            if any(abs(hrs[nearest_i] - ax_x) < 0.85 for ax_x in annotated_xs):
                 continue
             va, vb = ra[nearest_i], rb[nearest_i]
             top_v = max(va, vb)
             if ref_h in (6.0, 9.0) or top_v >= 0.5:
+                xr_off, xr_ha = _edge_x_offset(hrs[nearest_i])
                 _place_callout(
                     hrs[nearest_i],
                     top_v,
                     f"{ref_lbl}\nA {va:.1f}% / B {vb:.1f}%",
                     "#334155",
-                    13,
+                    13.0,
+                    x_off_pts=xr_off,
+                    ha_align=xr_ha,
                 )
                 annotated_xs.append(hrs[nearest_i])
     else:
@@ -3012,8 +3368,6 @@ def _render_report_hourly_ab_png_b64(
             bbox=dict(boxstyle="round,pad=0.35", facecolor="#f0fdf4", edgecolor="#86efac"),
         )
 
-    x_min = max(4.0, math.floor(min(hrs) - 0.5))
-    x_max = min(21.0, math.ceil(max(hrs) + 0.5))
     ax.set_xlim(x_min, x_max)
     ax.set_ylim(0.0, y_top)
     tick_hours = [h for h in range(int(x_min), int(x_max) + 1) if h % 2 == 0 or h in (6, 9, 12, 15, 18)]
@@ -3026,10 +3380,19 @@ def _render_report_hourly_ab_png_b64(
         fontsize=9.8,
         fontweight="bold",
         color="#0f172a",
-        pad=8,
+        pad=10,
     )
     ax.grid(True, linestyle="--", alpha=0.35, color="#cbd5e1")
-    ax.legend(loc="upper left", fontsize=8.2, frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1")
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(1.015, 1.0),
+        ncol=1,
+        fontsize=8.3,
+        frameon=True,
+        facecolor="#ffffff",
+        edgecolor="#cbd5e1",
+        borderaxespad=0.0,
+    )
     ax.tick_params(labelsize=8.0, colors="#334155")
     for sp_name in ("top", "right"):
         ax.spines[sp_name].set_color("#cbd5e1")
@@ -3082,6 +3445,7 @@ def build_solar_html_report_bytes(
     viewer_script_js = _build_solar_3d_interactive_script_js(
         viewer_payload, init_snap_idx, viewer_dom_id="solar-3d-viewer"
     )
+    viewer_legend_html = _build_solar_3d_legend_html(cfg, chart_date.isoformat())
 
     # 1) Page 1 배치 평면도 PNG & 면적/연간 구역 통계
     layout_b64 = _render_report_layout_png_b64(cfg, geom, has_korean_font)
@@ -3378,12 +3742,72 @@ def build_solar_html_report_bytes(
       font-variant-numeric: tabular-nums;
     }}
     .live-metrics strong {{ color: #1e3a8a; }}
+    .viewer-live-title {{
+      font-size: 12.2px;
+      font-weight: 700;
+      color: #0f172a;
+      padding: 2px 2px 5px 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
     #solar-3d-viewer {{
       width: 100%;
       height: 520px;
       border: 1px solid #e2e8f0;
       border-radius: 7px;
       background: #f8fafc;
+      touch-action: none;
+    }}
+    .solar-legend-bar {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+      margin-top: 7px;
+      padding: 6px 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      font-size: 10.8px;
+      color: #334155;
+      line-height: 1.3;
+    }}
+    .lg-item {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }}
+    .lg-box {{
+      width: 11px;
+      height: 9px;
+      border-radius: 2px;
+      border: 1px solid rgba(15,23,42,0.22);
+      display: inline-block;
+      flex-shrink: 0;
+    }}
+    .lg-line {{
+      width: 15px;
+      height: 2.5px;
+      border-radius: 2px;
+      display: inline-block;
+      flex-shrink: 0;
+    }}
+    .lg-dash {{
+      width: 15px;
+      height: 0;
+      border-top: 2px dashed #f59e0b;
+      display: inline-block;
+      flex-shrink: 0;
+    }}
+    .lg-dot {{
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid #b45309;
+      display: inline-block;
+      flex-shrink: 0;
     }}
 
     /* A4 가로 3쪽 정적 리포트 페이지 */
@@ -3879,7 +4303,9 @@ def build_solar_html_report_bytes(
         </div>
       </div>
 
+      <div class="viewer-live-title" id="solar-viewer-title">{html.escape(init_snap['title'])}</div>
       <div id="solar-3d-viewer"></div>
+      {viewer_legend_html}
     </section>
 
     <!-- ================================================================== -->
@@ -3909,10 +4335,10 @@ def build_solar_html_report_bytes(
           <div class="p1-top-grid">
             <div class="plan-card">
               <div class="card-cap">
-                <span>부지 전체 배치 평면도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
-                <span style="color:#64748b;font-weight:600;">1:1 비율</span>
+                <span>부지 전체 3D 입체 배치도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
+                <span style="color:#64748b;font-weight:600;">3D 입체 조감</span>
               </div>
-              <img src="data:image/png;base64,{layout_b64}" alt="온실 배치 평면도" />
+              <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />
             </div>
 
             <div class="kpi-stack">

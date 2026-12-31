@@ -12920,7 +12920,7 @@ def _render_solar_time_interactive_block(
         solar_3d_html = _solar_mod.build_embedded_solar_3d_html(
             cfg, selected_date, selected_minute, height_px=560
         )
-        st_components.html(solar_3d_html, height=685, scrolling=False)
+        st_components.html(solar_3d_html, height=725, scrolling=False)
     elif view_mode == "평면 그림자":
         fig_main = _solar_mod.build_solar_plan_figure(
             cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
