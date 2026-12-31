@@ -12805,7 +12805,7 @@ def _parse_feed_json_for_solar(raw_bytes: bytes) -> dict[str, Any]:
         raw_data = json.loads(raw_bytes.decode("utf-8-sig"))
     except Exception as exc:
         return {"status": "parse_error", "error": str(exc)}
-    if not _validate_a000_feed_json(raw_data):
+    if not is_valid_feed_result_json_for_a000(raw_data):
         return {"status": "invalid_schema"}
     plan_meta = extract_plan_drawing_meta(raw_data, None, None)
     return {
