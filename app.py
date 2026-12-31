@@ -36,7 +36,7 @@ import re
 import sys
 import traceback
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import matplotlib
@@ -89,6 +89,16 @@ except ImportError as exc:
     AnastructSystemElements = None
     ANASTRUCT_AVAILABLE = False
     ANASTRUCT_IMPORT_ERROR = str(exc)
+
+SOLAR_SHADOW_IMPORT_ERROR: str | None = None
+try:
+    import solar_shadow as _solar_mod
+
+    SOLAR_SHADOW_AVAILABLE = True
+except Exception as exc:
+    _solar_mod = None
+    SOLAR_SHADOW_AVAILABLE = False
+    SOLAR_SHADOW_IMPORT_ERROR = str(exc)
 
 # ---------------------------------------------------------------------------
 # PyNite / Pynite 버전 호환 임포트 처리
@@ -8800,8 +8810,34 @@ def extract_plan_drawing_meta(
         prefix = extract_project_prefix(raw)
         project_name = prefix if prefix else "그린하우스 A-000"
 
+    attached_edge_m = length_m if mgmt_side in ("east", "west") else (span_m * frame_spans)
+    mgmt_length_raw = _a000_lookup(
+        [mgmt, env, inputs, m4, layout, geom, raw],
+        ("mgmt_bldg_length_m", "mgmt_length_m", "management_length_m"),
+    )
+    mgmt_length_m = (
+        min(attached_edge_m, _a000_to_float(mgmt_length_raw, default=attached_edge_m, min_val=4.0))
+        if mgmt_length_raw is not None
+        else attached_edge_m
+    )
+    mgmt_align_raw = str(
+        _a000_lookup(
+            [mgmt, env, inputs, m4, layout, geom, raw],
+            ("mgmt_bldg_align", "mgmt_align", "align", "management_align"),
+        )
+        or "center"
+    ).strip().lower()
+    if mgmt_align_raw in ("start", "south", "west", "left", "bottom", "min", "남", "남측", "서", "서측", "좌", "하단", "시작"):
+        mgmt_align = "start"
+    elif mgmt_align_raw in ("end", "north", "east", "right", "top", "max", "북", "북측", "동", "동측", "우", "상단", "끝"):
+        mgmt_align = "end"
+    else:
+        mgmt_align = "center"
+
     return {
         "project_name": project_name,
+        "W_site": round(span_m * frame_spans, 3),
+        "L_site": round(length_m, 3),
         "span_m": round(span_m, 3),
         "frame_spans": int(frame_spans),
         "section_bay_m": round(section_bay_m, 3),
@@ -8813,6 +8849,8 @@ def extract_plan_drawing_meta(
         "corridor_w_m": round(corridor_w_m, 3),
         "mgmt_side": mgmt_side,
         "mgmt_width_m": round(mgmt_width_m, 3),
+        "mgmt_length_m": round(mgmt_length_m, 3),
+        "mgmt_align": mgmt_align,
         "north_is_urethane": bool(north_is_urethane),
         "buffer_tank_config": buffer_tank_config,
         "tank_location": tank_location,
@@ -12754,8 +12792,488 @@ def _render_a000_drawing_tab() -> None:
                 st.code(a000_preview_err, language="text")
 
 
+SOLAR_UPLOAD_GUIDE_MSG = (
+    "FEED 계산기에서 '④ FEED 결과 (JSON) DN'으로 저장한 결과 JSON 파일을 "
+    "'A-000 도면 미리보기 / DXF' 탭에서 먼저 업로드해 주세요."
+)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _parse_feed_json_for_solar(raw_bytes: bytes) -> dict[str, Any]:
+    """2번 탭의 `④ FEED 결과 (JSON)` 바이트를 파싱·검증하고 `extract_plan_drawing_meta()` 결과를 반환합니다."""
+    try:
+        raw_data = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        return {"status": "parse_error", "error": str(exc)}
+    if not _validate_a000_feed_json(raw_data):
+        return {"status": "invalid_schema"}
+    plan_meta = extract_plan_drawing_meta(raw_data, None, None)
+    return {
+        "status": "ok",
+        "raw_data": raw_data,
+        "plan_meta": plan_meta,
+    }
+
+
+def _render_solar_shadow_tab() -> None:
+    """세 번째 탭 `3D 일영 분석`을 렌더링합니다 (2번 탭 `④ FEED 결과 JSON` 상태 공유)."""
+    if not SOLAR_SHADOW_AVAILABLE or _solar_mod is None:
+        st.error(f"3D 일영 분석 모듈(`solar_shadow.py`)을 불러오지 못했습니다: {SOLAR_SHADOW_IMPORT_ERROR}")
+        return
+
+    a000_raw_bytes = st.session_state.get("a000_uploaded_bytes")
+    a000_source_name = st.session_state.get("a000_uploaded_name")
+
+    if not a000_raw_bytes or not a000_source_name:
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div class="wb-title">3D 일영 분석 (NOAA/SPA 태양 궤도 · 관리동 음영 시뮬레이션)</div>
+                <div class="wb-meta">2번 탭(<strong>A-000 도면 미리보기 / DXF</strong>)에 업로드된 <strong>④ FEED 결과 (JSON)</strong>의 부지·온실·관리동 제원을 그대로 연동해 3D/평면/0.5m 격자 누적 음영 및 연간 365일 일영을 정량 분석합니다.</div>
+                """,
+                unsafe_allow_html=True,
+            )
+        st.info(SOLAR_UPLOAD_GUIDE_MSG)
+        return
+
+    parsed = _parse_feed_json_for_solar(a000_raw_bytes)
+    if parsed.get("status") != "ok":
+        st.warning(SOLAR_UPLOAD_GUIDE_MSG)
+        return
+
+    raw_data: dict[str, Any] = parsed["raw_data"]
+    plan_meta: dict[str, Any] = parsed["plan_meta"]
+    defaults = _solar_mod.extract_solar_site_defaults(raw_data, plan_meta)
+    feed_hash = hashlib.sha256(a000_raw_bytes).hexdigest()[:16]
+
+    # 새 ④ JSON 업로드 시 입력 기본값 자동 동기화
+    if st.session_state.get("solar_synced_hash") != feed_hash:
+        st.session_state["solar_synced_hash"] = feed_hash
+        st.session_state["solar_lat"] = float(defaults["lat"])
+        st.session_state["solar_lon"] = float(defaults["lon"])
+        st.session_state["solar_tz_offset"] = float(defaults["tz_offset"])
+        st.session_state["solar_axis_deg"] = float(defaults["axis_deg"])
+        st.session_state["solar_limit_deg"] = 5.0
+        st.session_state["solar_mgmt_eave_h"] = float(defaults["mgmt_eave_h_m"])
+        st.session_state["solar_mgmt_ridge_h"] = float(defaults["mgmt_ridge_h_m"])
+        st.session_state["solar_analysis_year"] = 2027
+        st.session_state["solar_selected_date"] = date(2027, 12, 22)
+        st.session_state["solar_selected_time_str"] = "10:00"
+        st.session_state["solar_report_title"] = f"{defaults['project_name']} 3D 일영 분석 리포트"
+
+    # 상단 연동 요약 헤더
+    side_kr = _solar_mod.MGMT_SIDE_KR.get(defaults["mgmt_side"], defaults["mgmt_side"])
+    align_kr = _solar_mod.MGMT_ALIGN_KR.get(defaults["mgmt_align"], defaults["mgmt_align"])
+    with st.container(border=True):
+        st.markdown(
+            f"""
+            <div class="wb-title">3D 일영 분석 · {html.escape(str(defaults['project_name']))}</div>
+            <div class="wb-meta">
+                연동 파일: {html.escape(str(a000_source_name))} &nbsp;·&nbsp;
+                온실 부지: W={defaults['w_site']:.1f}m × L={defaults['l_site']:.1f}m (스팬 {defaults['arch_span_m']:.1f}m · 측고 {defaults['arch_eave_h_m']:.2f}m / 지붕고 {defaults['arch_roof_h_m']:.2f}m · 중앙 복도 {defaults['corridor_w_m']:.1f}m) &nbsp;·&nbsp;
+                관리동: {html.escape(side_kr)} {defaults['mgmt_width_m']:.1f}×{defaults['mgmt_length_m']:.1f}m ({html.escape(align_kr)}) &nbsp;·&nbsp;
+                좌표 출처: {html.escape(str(defaults['coord_source']))}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # 1. 일영 분석 입력 파라미터 패널 (상단 bordered 패널)
+    def _auto_adjust_tz() -> None:
+        lon_now = float(st.session_state.get("solar_lon", 127.5))
+        lat_now = float(st.session_state.get("solar_lat", 36.5))
+        if 124.0 <= lon_now <= 132.0 and 33.0 <= lat_now <= 39.0:
+            st.session_state["solar_tz_offset"] = 9.0
+        else:
+            st.session_state["solar_tz_offset"] = float(max(-12.0, min(14.0, round(lon_now / 15.0))))
+
+    with st.container(border=True):
+        st.markdown(
+            '<div style="font-size:0.9rem;font-weight:700;color:#1e3a8a;margin-bottom:6px;">일영 분석 입력 파라미터 (좌표 · 방위 · 관리동 높이 · 분석 연도)</div>',
+            unsafe_allow_html=True,
+        )
+        p1, p2, p3, p4, p5 = st.columns([1.05, 1.05, 1.25, 1.05, 1.1])
+        with p1:
+            lat_val = st.number_input(
+                "위도 (lat, °)",
+                min_value=-66.5,
+                max_value=66.5,
+                step=0.05,
+                format="%.4f",
+                key="solar_lat",
+                help="북위(+), 남위(-). 예: 안동 36.57, 미국 텍사스 오스틴 30.27",
+            )
+        with p2:
+            lon_val = st.number_input(
+                "경도 (lon, °)",
+                min_value=-180.0,
+                max_value=180.0,
+                step=0.05,
+                format="%.4f",
+                key="solar_lon",
+                help="동경(+), 서경(-). 예: 안동 128.73, 미국 텍사스 오스틴 -97.74",
+            )
+        with p3:
+            tz_c1, tz_c2 = st.columns([1.2, 1.0], vertical_alignment="bottom")
+            with tz_c1:
+                tz_val = st.number_input(
+                    "표준시 (UTC±h)",
+                    min_value=-12.0,
+                    max_value=14.0,
+                    step=0.5,
+                    format="%.1f",
+                    key="solar_tz_offset",
+                    help="한국 +9.0, 미국 중부(텍사스 CST) -6.0, 네덜란드 +1.0",
+                )
+            with tz_c2:
+                st.button(
+                    "경도 자동보정",
+                    key="btn_solar_auto_tz",
+                    on_click=_auto_adjust_tz,
+                    width="stretch",
+                    help="입력된 경도(lon)를 기준으로 현지 표준시 오프셋을 자동 계산합니다.",
+                )
+        with p4:
+            axis_val = st.number_input(
+                "장축 방위각 (axis_deg, °)",
+                min_value=0.0,
+                max_value=180.0,
+                step=5.0,
+                format="%.1f",
+                key="solar_axis_deg",
+                help="부지 +X축(폭 W_site 방향)의 나침반 방위각. 기본 90.0° = 동서 배치(상단이 진북 N)",
+            )
+        with p5:
+            limit_val = st.selectbox(
+                "최저 보정 태양 고도 (°)",
+                options=[0.0, 5.0, 10.0, 15.0],
+                format_func=lambda v: f"{v:.0f}°",
+                key="solar_limit_deg",
+                help="설정한 보정 태양 고도 미만 구간은 극저고도 그림자 왜곡을 막기 위해 음영 집계에서 제외합니다.",
+            )
+
+        q1, q2, q3, q4 = st.columns([1.15, 1.15, 1.0, 2.2])
+        with q1:
+            mgmt_eave_h = st.number_input(
+                "관리동 처마 높이 (m)",
+                min_value=2.0,
+                max_value=30.0,
+                step=0.2,
+                format="%.2f",
+                key="solar_mgmt_eave_h",
+            )
+        with q2:
+            if float(st.session_state.get("solar_mgmt_ridge_h", mgmt_eave_h)) < mgmt_eave_h:
+                st.session_state["solar_mgmt_ridge_h"] = float(mgmt_eave_h)
+            mgmt_ridge_h = st.number_input(
+                "관리동 최고점 높이 (m)",
+                min_value=float(mgmt_eave_h),
+                max_value=35.0,
+                step=0.2,
+                format="%.2f",
+                key="solar_mgmt_ridge_h",
+            )
+        with q3:
+            analysis_year = int(
+                st.number_input(
+                    "분석 연도",
+                    min_value=2020,
+                    max_value=2050,
+                    step=1,
+                    key="solar_analysis_year",
+                )
+            )
+        with q4:
+            st.markdown(
+                f'<div style="font-size:0.79rem;color:#475569;padding-top:1.55rem;line-height:1.45;">'
+                f'자동 연동: 재배동 <strong>{defaults["w_site"]:.1f}×{defaults["l_site"]:.1f}m</strong> · '
+                f'중앙 복도 <strong>{defaults["corridor_w_m"]:.1f}m</strong> 제외 → 구역 A·B 분할 · '
+                f'관리동 <strong>{html.escape(side_kr)}</strong> ({defaults["mgmt_width_m"]:.1f}×{defaults["mgmt_length_m"]:.1f}m)'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    cfg = _solar_mod.SolarSiteConfig(
+        project_name=str(defaults["project_name"]),
+        w_site=float(defaults["w_site"]),
+        l_site=float(defaults["l_site"]),
+        arch_span_m=float(defaults["arch_span_m"]),
+        arch_eave_h_m=float(defaults["arch_eave_h_m"]),
+        arch_roof_h_m=float(defaults["arch_roof_h_m"]),
+        corridor_w_m=float(defaults["corridor_w_m"]),
+        mgmt_side=str(defaults["mgmt_side"]),
+        mgmt_width_m=float(defaults["mgmt_width_m"]),
+        mgmt_length_m=float(defaults["mgmt_length_m"]),
+        mgmt_align=str(defaults["mgmt_align"]),
+        mgmt_eave_h_m=float(mgmt_eave_h),
+        mgmt_ridge_h_m=float(max(mgmt_ridge_h, mgmt_eave_h)),
+        lat=float(lat_val),
+        lon=float(lon_val),
+        tz_offset=float(tz_val),
+        axis_deg=float(axis_val),
+        limit_deg=float(limit_val),
+        analysis_year=analysis_year,
+    )
+    geom = _solar_mod.compute_site_rectangles(cfg)
+
+    # 분석 연도가 변경된 경우 선택 날짜의 연도 동기화
+    cur_dt_state = st.session_state.get("solar_selected_date")
+    if isinstance(cur_dt_state, date) and cur_dt_state.year != analysis_year:
+        safe_day = min(cur_dt_state.day, 28) if cur_dt_state.month == 2 else cur_dt_state.day
+        st.session_state["solar_selected_date"] = date(analysis_year, cur_dt_state.month, safe_day)
+
+    # 2. 비교일 프리셋 · 날짜 선택 · 일출~일몰 시각 슬라이더 · 표시 모드 전환
+    with st.container(border=True):
+        pr_cols = st.columns([1.0, 1.0, 1.0, 1.0, 1.45])
+        for idx, (s_key, s_label, mo, dy) in enumerate(_solar_mod.SEASON_PRESETS):
+            with pr_cols[idx]:
+                if st.button(s_label, key=f"btn_solar_preset_{s_key}", width="stretch"):
+                    st.session_state["solar_selected_date"] = date(analysis_year, mo, dy)
+        with pr_cols[4]:
+            selected_date = st.date_input(
+                "분석 날짜 선택",
+                min_value=date(analysis_year, 1, 1),
+                max_value=date(analysis_year, 12, 31),
+                key="solar_selected_date",
+                label_visibility="collapsed",
+            )
+
+        day_eph = _solar_mod.compute_day_ephemeris(selected_date, cfg.lat, cfg.lon, cfg.tz_offset)
+        sr_min = day_eph["sunrise_min"] if day_eph["sunrise_min"] is not None else 360.0
+        ss_min = day_eph["sunset_min"] if day_eph["sunset_min"] is not None else 1080.0
+        t_start = max(0, int(math.ceil(sr_min / 5.0) * 5))
+        t_end = min(1435, int(math.floor(ss_min / 5.0) * 5))
+        if t_end <= t_start:
+            t_start, t_end = 360, 1080
+        time_mins_opts = list(range(t_start, t_end + 1, 5))
+        time_str_opts = [_solar_mod.minutes_to_hhmm(float(m)) for m in time_mins_opts]
+
+        cur_t_str = str(st.session_state.get("solar_selected_time_str", "10:00"))
+        if cur_t_str not in time_str_opts:
+            # 가장 가까운 5분 시각으로 자동 클램프
+            try:
+                hh_c, mm_c = map(int, cur_t_str.split(":"))
+                target_m = hh_c * 60 + mm_c
+            except Exception:
+                target_m = int(round(day_eph["noon_min"]))
+            nearest_m = min(time_mins_opts, key=lambda m: abs(m - target_m))
+            st.session_state["solar_selected_time_str"] = _solar_mod.minutes_to_hhmm(float(nearest_m))
+
+        t_col, m_col = st.columns([2.2, 2.0], vertical_alignment="center")
+        with t_col:
+            selected_time_str = st.select_slider(
+                f"일출~일몰 시각 슬라이더 (일출 {day_eph['sunrise_str']} · 남중 {day_eph['noon_str']} · 일몰 {day_eph['sunset_str']})",
+                options=time_str_opts,
+                key="solar_selected_time_str",
+            )
+        with m_col:
+            view_mode = st.radio(
+                "시각화 표시 모드",
+                options=[
+                    "3D (태양 궤적 + 그림자)",
+                    "평면 그림자",
+                    "하루 누적 음영 히트맵 (0.5m 격자)",
+                ],
+                horizontal=True,
+                key="solar_view_mode",
+            )
+
+    hh_sel, mm_sel = map(int, str(selected_time_str).split(":"))
+    selected_minute = float(hh_sel * 60 + mm_sel)
+    pos_now = _solar_mod.compute_solar_positions(
+        selected_date,
+        np.array([selected_minute], dtype=np.float64),
+        cfg.lat,
+        cfg.lon,
+        cfg.tz_offset,
+    )
+    elev_geom_now = float(pos_now["elev_geom"][0])
+    elev_corr_now = float(pos_now["elev_corr"][0])
+    az_now = float(pos_now["az_deg"][0])
+
+    instant_shadow = _solar_mod.compute_instant_shadow(cfg, geom, elev_corr_now, az_now)
+    day_series = _solar_mod.compute_cached_day_series(cfg.cache_key(), cfg, selected_date.isoformat(), step_min=10)
+
+    # 3. 실시간 핵심 KPI 카드 4개
+    st.write("")
+    sk1, sk2, sk3, sk4 = st.columns(4)
+    with sk1:
+        render_kpi_card(
+            f"태양 고도 · 방위각 ({selected_time_str})",
+            f"{elev_corr_now:.1f}° / {az_now:.1f}°",
+            f"기하 {elev_geom_now:.1f}° · 일출 {day_eph['sunrise_str']} · 일몰 {day_eph['sunset_str']}",
+        )
+    with sk2:
+        render_kpi_card(
+            "실시간 음영 면적 / 음영률",
+            f"{instant_shadow['area_total_m2']:,.1f} ㎡ ({instant_shadow['ratio_total_pct']:.2f}%)",
+            f"구역 A {instant_shadow['area_a_m2']:,.1f}㎡ ({instant_shadow['ratio_a_pct']:.1f}%) · 구역 B {instant_shadow['area_b_m2']:,.1f}㎡ ({instant_shadow['ratio_b_pct']:.1f}%)",
+        )
+    with sk3:
+        render_kpi_card(
+            "실시간 최대 도달 거리",
+            f"{instant_shadow['max_reach_m']:.1f} m",
+            f"선택일 최대 도달 {day_series['max_reach_m']:.1f} m · 최저고도 기준 ≥ {cfg.limit_deg:.0f}°",
+        )
+    with sk4:
+        render_kpi_card(
+            f"{selected_date.isoformat()} 일일 음영 요약",
+            f"{day_series['avg_shadow_min_per_day']:.1f} 분/일",
+            f"전일 평균 {day_series['daylight_avg_ratio_pct']:.2f}% · 09–15시 {day_series['core_09_15_avg_ratio_pct']:.2f}%",
+        )
+
+    st.write("")
+
+    # 4. 선택 표시 모드 메인 시각화 (3종 전환)
+    if view_mode == "3D (태양 궤적 + 그림자)":
+        fig_main = _solar_mod.build_solar_3d_figure(
+            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
+        )
+        st.plotly_chart(fig_main, width="stretch")
+    elif view_mode == "평면 그림자":
+        fig_main = _solar_mod.build_solar_plan_figure(
+            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
+        )
+        st.plotly_chart(fig_main, width="stretch")
+    else:
+        with st.spinner("0.5m 정밀 격자 하루 누적 음영 히트맵을 계산하고 있습니다..."):
+            heatmap_data = _solar_mod.compute_daily_heatmap_grid(
+                cfg.cache_key(), cfg, selected_date.isoformat(), grid_step_m=0.5, time_step_min=5
+            )
+        fig_main = _solar_mod.build_solar_heatmap_figure(cfg, geom, selected_date, heatmap_data)
+        st.plotly_chart(fig_main, width="stretch")
+        st.caption(
+            f"0.5m 격자({heatmap_data['nx']}×{heatmap_data['ny']}셀 · 중앙 복도 제외) 분석 결과: "
+            f"음영 영향 면적 **{heatmap_data['affected_area_m2']:,.0f} ㎡** ({heatmap_data['affected_ratio_pct']:.1f}%) · "
+            f"1시간 이상 음영 **{heatmap_data['over_60m_area_m2']:,.0f} ㎡** · "
+            f"2시간 이상 음영 **{heatmap_data['over_120m_area_m2']:,.0f} ㎡** · "
+            f"최대 누적 **{heatmap_data['max_shadow_min']:.0f} 분/일** · 전체 평균 **{heatmap_data['mean_shadow_min']:.1f} 분/일**"
+        )
+
+    # 5. 시간별 음영 면적·음영률 그래프
+    st.markdown(
+        '<div class="section-heading">1. 시간별 음영 면적 및 음영률 변화</div>'
+        '<div class="section-sub">중앙 복도를 제외한 재배구역 A(하부)·B(상부) 및 전체 순작물 면적 기준 실시간 음영 곡선입니다.</div>',
+        unsafe_allow_html=True,
+    )
+    fig_hourly = _solar_mod.build_hourly_shadow_chart(day_series, selected_date, selected_minute)
+    st.plotly_chart(fig_hourly, width="stretch")
+
+    # 6. 절기별(춘분·하지·추분·동지) 비교표 & 연간 365일 분석
+    with st.spinner(f"{cfg.analysis_year}년 절기별 및 연간 365일 일영 분석을 계산하고 있습니다..."):
+        seasonal_data = _solar_mod.compute_seasonal_summary(cfg.cache_key(), cfg)
+        annual_data = _solar_mod.compute_annual_365_summary(cfg.cache_key(), cfg)
+
+    st.markdown(
+        f'<div class="section-heading">2. 절기별(춘분·하지·추분·동지) 평균 음영 시간 및 음영률 비교 ({cfg.analysis_year}년)</div>'
+        '<div class="section-sub">4대 절기의 일출·남중·일몰, 평균 음영 시간(분/일), 하루 평균 및 09–15시 평균 음영률(%) 비교표입니다.</div>',
+        unsafe_allow_html=True,
+    )
+    st.dataframe(seasonal_data["table_df"], width="stretch", hide_index=True)
+
+    ak = annual_data["annual_kpis"]
+    st.markdown(
+        f'<div class="section-heading">3. 연간 {ak["n_days"]}일 일영 정량 요약 ({cfg.analysis_year}년)</div>'
+        '<div class="section-sub">일출~일몰 전체 시간대 평균 음영률과 핵심 광합성 시간대(09–15시) 평균 음영률을 월별·일별로 집계합니다.</div>',
+        unsafe_allow_html=True,
+    )
+    ak1, ak2, ak3, ak4 = st.columns(4)
+    with ak1:
+        render_kpi_card("연간 일출~일몰 평균 음영률", f"{ak['annual_daylight_avg_ratio_pct']:.2f} %", f"{ak['n_days']}일 전체 평균")
+    with ak2:
+        render_kpi_card("연간 09–15시 평균 음영률", f"{ak['annual_core_09_15_avg_ratio_pct']:.2f} %", "핵심 일조 구간 기준")
+    with ak3:
+        render_kpi_card("연간 일평균 음영 시간", f"{ak['annual_avg_shadow_min_per_day']:.1f} 분/일", f"최대 음영일 {ak['annual_max_ratio_day']}")
+    with ak4:
+        render_kpi_card("연간 최대 도달 거리", f"{ak['annual_max_reach_m']:.1f} m", f"최대 일평균 음영률 {ak['annual_max_daylight_ratio_pct']:.2f}%")
+
+    monthly_disp_df = annual_data["monthly_df"].drop(columns=["월번호"], errors="ignore")
+    st.dataframe(monthly_disp_df, width="stretch", hide_index=True)
+
+    with st.expander(f"연간 {ak['n_days']}일 일별 상세 표 보기 (일출 · 남중 · 일몰 · 음영률)", expanded=False):
+        st.dataframe(annual_data["daily_df"].drop(columns=["월"], errors="ignore"), width="stretch", hide_index=True)
+
+    # 7. 내보내기 (CSV 2종 + A4 3쪽 인쇄/PDF 대응 HTML 리포트)
+    st.markdown(
+        '<div class="section-heading">4. 일영 분석 데이터 및 인쇄용 리포트 내보내기</div>'
+        '<div class="section-sub">시간별 음영 CSV(UTF-8 BOM), 연간 365일 일출·남중·일몰 CSV(UTF-8 BOM), 그리고 A4 3쪽 인쇄/PDF 대응 HTML 리포트를 다운로드합니다.</div>',
+        unsafe_allow_html=True,
+    )
+
+    hourly_csv_bytes = _solar_mod.build_hourly_shadow_csv_bytes(cfg, selected_date, day_series)
+    annual_csv_bytes = _solar_mod.build_annual_ephemeris_csv_bytes(annual_data)
+    safe_proj_prefix = sanitize_filename_prefix(cfg.project_name) or "greenhouse"
+
+    with st.container(border=True):
+        r_title_col, r_btn_col = st.columns([2.5, 1.5], vertical_alignment="bottom")
+        with r_title_col:
+            solar_rep_title = st.text_input(
+                "일영 리포트 제목 (HTML · PDF 1쪽 헤더에 반영)",
+                key="solar_report_title",
+                placeholder="예: 텍사스 딸기 스마트팜 1만평 3D 일영 분석 리포트",
+            )
+        has_kr_font = _find_korean_ttf_font()[0] is not None
+        if has_kr_font:
+            _configure_matplotlib_korean_font()
+
+        solar_report_cache_key = (
+            cfg.cache_key(),
+            str(solar_rep_title).strip(),
+            str(a000_source_name),
+            has_kr_font,
+        )
+        cached_solar_rep = st.session_state.get("_solar_html_report_cache")
+        if isinstance(cached_solar_rep, dict) and cached_solar_rep.get("key") == solar_report_cache_key:
+            solar_html_bytes = cached_solar_rep["bytes"]
+        else:
+            solar_html_bytes = _solar_mod.build_solar_html_report_bytes(
+                cfg=cfg,
+                report_title=solar_rep_title,
+                source_name=str(a000_source_name),
+                seasonal_data=seasonal_data,
+                annual_data=annual_data,
+                has_korean_font=has_kr_font,
+            )
+            st.session_state["_solar_html_report_cache"] = {
+                "key": solar_report_cache_key,
+                "bytes": solar_html_bytes,
+            }
+
+        with r_btn_col:
+            st.download_button(
+                label="일영 분석 리포트 HTML 다운로드",
+                data=solar_html_bytes,
+                file_name=f"{safe_proj_prefix}_solar_shadow_report_{cfg.analysis_year}.html",
+                mime="text/html; charset=utf-8",
+                type="primary",
+                width="stretch",
+                key="btn_solar_html_report_download",
+                help="A4 3쪽 인쇄/PDF 대응 리포트 (1쪽 배치·면적·연간 요약, 2쪽 절기별 누적 음영도 4장, 3쪽 시간대별 음영률 그래프·계산 기준)",
+            )
+
+        c_exp1, c_exp2 = st.columns(2)
+        with c_exp1:
+            st.download_button(
+                label=f"시간별 음영 CSV 다운로드 ({selected_date.isoformat()})",
+                data=hourly_csv_bytes,
+                file_name=f"{safe_proj_prefix}_hourly_shadow_{selected_date.isoformat()}.csv",
+                mime="text/csv; charset=utf-8",
+                width="stretch",
+                key="btn_solar_hourly_csv_download",
+            )
+        with c_exp2:
+            st.download_button(
+                label=f"연간 일출·남중·일몰 CSV 다운로드 ({cfg.analysis_year}년)",
+                data=annual_csv_bytes,
+                file_name=f"{safe_proj_prefix}_annual_ephemeris_shadow_{cfg.analysis_year}.csv",
+                mime="text/csv; charset=utf-8",
+                width="stretch",
+                key="btn_solar_annual_csv_download",
+            )
+
+
 def run_pynite_3d_app(embedded: bool = False) -> None:
-    """PyNiteFEA 3D 입체 프레임 교차 검증기 및 A-000 도면 미리보기/DXF 분리 탭 UI를 실행합니다."""
+    """PyNiteFEA 3D 입체 프레임 교차 검증기, A-000 도면 미리보기/DXF 및 3D 일영 분석 3개 탭 UI를 실행합니다."""
     _ = embedded
     inject_workbench_theme()
 
@@ -12769,14 +13287,17 @@ def run_pynite_3d_app(embedded: bool = False) -> None:
         unsafe_allow_html=True,
     )
 
-    tab_3d_verify, tab_a000_draw = st.tabs([
+    tab_3d_verify, tab_a000_draw, tab_solar_3d = st.tabs([
         "3D 구조해석 교차 검증",
         "A-000 도면 미리보기 / DXF",
+        "3D 일영 분석",
     ])
     with tab_3d_verify:
         _render_3d_verification_tab()
     with tab_a000_draw:
         _render_a000_drawing_tab()
+    with tab_solar_3d:
+        _render_solar_shadow_tab()
 
 
 def _resolve_admin_password() -> tuple[str | None, str]:
