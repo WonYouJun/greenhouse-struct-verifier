@@ -12995,24 +12995,49 @@ def _render_solar_shadow_tab() -> None:
         st.session_state["solar_analysis_year"] = 2027
         st.session_state["solar_selected_date"] = date(2027, 6, 21)
         st.session_state["solar_selected_time_str"] = "10:00"
+        st.session_state["solar_project_name"] = str(defaults["project_name"])
+        st.session_state["_solar_prev_project_name"] = str(defaults["project_name"])
         st.session_state["solar_report_title"] = f"{defaults['project_name']} 3D 일영 분석 리포트"
 
-    # 상단 연동 요약 헤더
+    if "solar_project_name" not in st.session_state:
+        st.session_state["solar_project_name"] = str(defaults["project_name"])
+        st.session_state["_solar_prev_project_name"] = str(defaults["project_name"])
+
+    def _sync_solar_project_title() -> None:
+        new_name = str(st.session_state.get("solar_project_name", "")).strip() or str(defaults["project_name"])
+        prev_name = str(st.session_state.get("_solar_prev_project_name", defaults["project_name"]))
+        cur_rep = str(st.session_state.get("solar_report_title", "")).strip()
+        if not cur_rep or cur_rep == f"{prev_name} 3D 일영 분석 리포트" or cur_rep == prev_name:
+            st.session_state["solar_report_title"] = f"{new_name} 3D 일영 분석 리포트"
+        st.session_state["_solar_prev_project_name"] = new_name
+
+    # 상단 연동 요약 헤더 (프로젝트·분석 제목 직접 수정 가능)
     side_kr = _solar_mod.MGMT_SIDE_KR.get(defaults["mgmt_side"], defaults["mgmt_side"])
     align_kr = _solar_mod.MGMT_ALIGN_KR.get(defaults["mgmt_align"], defaults["mgmt_align"])
     with st.container(border=True):
-        st.markdown(
-            f"""
-            <div class="wb-title">3D 일영 분석 · {html.escape(str(defaults['project_name']))}</div>
-            <div class="wb-meta">
-                연동 파일: {html.escape(str(a000_source_name))} &nbsp;·&nbsp;
-                온실 부지: W={defaults['w_site']:.1f}m × L={defaults['l_site']:.1f}m (스팬 {defaults['arch_span_m']:.1f}m · 측고 {defaults['arch_eave_h_m']:.2f}m / 지붕고 {defaults['arch_roof_h_m']:.2f}m · 중앙 복도 {defaults['corridor_w_m']:.1f}m) &nbsp;·&nbsp;
-                관리동: {html.escape(side_kr)} {defaults['mgmt_width_m']:.1f}×{defaults['mgmt_length_m']:.1f}m ({html.escape(align_kr)}) &nbsp;·&nbsp;
-                좌표 출처: {html.escape(str(defaults['coord_source']))}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        hdr_l, hdr_r = st.columns([2.35, 1.45], vertical_alignment="bottom")
+        with hdr_r:
+            edited_proj_name = st.text_input(
+                "분석 제목 (프로젝트명 수정)",
+                key="solar_project_name",
+                on_change=_sync_solar_project_title,
+                placeholder="예: 예산 유리온실 3D 일영 분석",
+                help="수정한 제목이 상단 헤더, HTML 리포트 프로젝트명·제목, 다운로드 파일명에 함께 반영됩니다.",
+            )
+        active_project_name = str(edited_proj_name or "").strip() or str(defaults["project_name"])
+        with hdr_l:
+            st.markdown(
+                f"""
+                <div class="wb-title">3D 일영 분석 · {html.escape(active_project_name)}</div>
+                <div class="wb-meta">
+                    연동 파일: {html.escape(str(a000_source_name))} &nbsp;·&nbsp;
+                    온실 부지: W={defaults['w_site']:.1f}m × L={defaults['l_site']:.1f}m (스팬 {defaults['arch_span_m']:.1f}m · 측고 {defaults['arch_eave_h_m']:.2f}m / 지붕고 {defaults['arch_roof_h_m']:.2f}m · 중앙 복도 {defaults['corridor_w_m']:.1f}m) &nbsp;·&nbsp;
+                    관리동: {html.escape(side_kr)} {defaults['mgmt_width_m']:.1f}×{defaults['mgmt_length_m']:.1f}m ({html.escape(align_kr)}) &nbsp;·&nbsp;
+                    좌표 출처: {html.escape(str(defaults['coord_source']))}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
     # 1. 일영 분석 입력 파라미터 패널 (상단 bordered 패널)
     def _auto_adjust_tz() -> None:
@@ -13130,7 +13155,7 @@ def _render_solar_shadow_tab() -> None:
             )
 
     cfg = _solar_mod.SolarSiteConfig(
-        project_name=str(defaults["project_name"]),
+        project_name=active_project_name,
         w_site=float(defaults["w_site"]),
         l_site=float(defaults["l_site"]),
         arch_span_m=float(defaults["arch_span_m"]),

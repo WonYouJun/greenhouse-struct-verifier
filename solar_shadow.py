@@ -1404,6 +1404,56 @@ def _mesh_polygon_xy(poly: list[tuple[float, float]], z: float = 0.05) -> tuple[
     return xs, ys, zs, ii, jj, kk
 
 
+def _compute_solar_3d_scene_bounds(
+    cfg: SolarSiteConfig,
+    geom: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    태양 이동(일출~일몰) 및 절기 변경 시에도 3D 온실·관리동 모델 크기가
+    커졌다 작아졌다 하지 않도록 고정 3D 축 범위(range)와 비율(aspectratio)을 계산합니다.
+    """
+    w, l = float(cfg.w_site), float(cfg.l_site)
+    mx0, my0, mx1, my1 = geom["mgmt_rect"]
+    cx_site, cy_site = w * 0.5, l * 0.5
+    arc_r = max(w, l) * 0.72 + 12.0
+    pad_xy = max(w, l) * 0.12
+    n_len = max(w, l) * 0.14
+    n_ox = min(0.0, mx0) - max(w, l) * 0.08
+    n_oy = max(l, my1) - n_len * 0.5
+
+    x_min = min(0.0, mx0, n_ox - n_len, cx_site - arc_r) - pad_xy * 0.30
+    x_max = max(w, mx1, n_ox + n_len, cx_site + arc_r) + pad_xy * 0.30
+    y_min = min(0.0, my0, n_oy - n_len, cy_site - arc_r) - pad_xy * 0.30
+    y_max = max(l, my1, n_oy + n_len, cy_site + arc_r) + pad_xy * 0.30
+    z_max = max(arc_r * 1.04, float(cfg.mgmt_ridge_h_m) + 20.0, 40.0)
+
+    dx = max(x_max - x_min, 1.0)
+    dy = max(y_max - y_min, 1.0)
+    dz = max(z_max, 1.0)
+    ref_span = max(dx, dy, dz, 1.0)
+    return {
+        "x_range": [round(x_min, 2), round(x_max, 2)],
+        "y_range": [round(y_min, 2), round(y_max, 2)],
+        "z_range": [0.0, round(z_max, 2)],
+        "clip_rect": (x_min, y_min, x_max, y_max),
+        "aspectratio": dict(
+            x=round(dx / ref_span, 4),
+            y=round(dy / ref_span, 4),
+            z=round(dz / ref_span, 4),
+        ),
+    }
+
+
+def _clip_visual_shadow_poly(
+    poly: list[tuple[float, float]],
+    clip_rect: tuple[float, float, float, float],
+) -> list[tuple[float, float]]:
+    """3D 뷰어 표시용 전체 그림자 다각형을 고정 뷰 박스 경계 안으로 깔끔하게 자릅니다."""
+    if len(poly) < 3:
+        return []
+    return clip_polygon_to_rect(poly, clip_rect)
+
+
 def build_solar_3d_figure(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
@@ -1416,6 +1466,7 @@ def build_solar_3d_figure(
 ) -> go.Figure:
     """모드 1: 3D (태양 궤적 + 온실·관리동 + 실시간 그림자) 인터랙티브 Plotly 3D 뷰어를 생성합니다."""
     fig = go.Figure()
+    scene_bounds = _compute_solar_3d_scene_bounds(cfg, geom)
 
     # 1) 재배구역 A (하부) & B (상부) & 중앙 복도 바닥면
     for z_key, z_name, z_col in (
@@ -1526,10 +1577,15 @@ def build_solar_3d_figure(
         )
     )
 
-    # 4) 실시간 그림자 다각형 (고정 트레이스 슬롯 유지 -> 슬라이더 조작 시 Plotly.react WebGL 인플레이스 갱신)
-    has_full_shadow = bool(instant_shadow["active"] and len(instant_shadow["shadow_poly"]) >= 3)
+    # 4) 실시간 그림자 다각형 (고정 뷰 박스로 클리핑해 태양 이동 시 모델 크기 변화 방지)
+    vis_full_poly = (
+        _clip_visual_shadow_poly(instant_shadow["shadow_poly"], scene_bounds["clip_rect"])
+        if instant_shadow["active"]
+        else []
+    )
+    has_full_shadow = len(vis_full_poly) >= 3
     if has_full_shadow:
-        sx_p, sy_p, sz_p, si_p, sj_p, sk_p = _mesh_polygon_xy(instant_shadow["shadow_poly"], z=0.06)
+        sx_p, sy_p, sz_p, si_p, sj_p, sk_p = _mesh_polygon_xy(vis_full_poly, z=0.06)
     else:
         sx_p, sy_p, sz_p, si_p, sj_p, sk_p = [], [], [], [], [], []
     fig.add_trace(
@@ -1668,10 +1724,11 @@ def build_solar_3d_figure(
             tracegroupgap=2,
         ),
         scene=dict(
-            xaxis_title="X (폭, m)",
-            yaxis_title="Y (길이, m)",
-            zaxis_title="Z (높이, m)",
-            aspectmode="data",
+            xaxis=dict(title="X (폭, m)", range=scene_bounds["x_range"], autorange=False),
+            yaxis=dict(title="Y (길이, m)", range=scene_bounds["y_range"], autorange=False),
+            zaxis=dict(title="Z (높이, m)", range=scene_bounds["z_range"], autorange=False),
+            aspectmode="manual",
+            aspectratio=scene_bounds["aspectratio"],
             bgcolor="#f8fafc",
             camera=dict(eye=dict(x=1.45, y=-1.55, z=1.05)),
         ),
@@ -2152,6 +2209,8 @@ def compute_cached_solar_3d_day_payload(
     mx0, my0, mx1, my1 = geom["mgmt_rect"]
     mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
     mr = cfg.mgmt_ridge_h_m
+    scene_bounds = _compute_solar_3d_scene_bounds(cfg, geom)
+    vis_clip_rect = scene_bounds["clip_rect"]
 
     snapshots: list[dict[str, Any]] = []
     for idx, m_val in enumerate(snap_mins):
@@ -2187,6 +2246,7 @@ def compute_cached_solar_3d_day_payload(
             sun_pt = {"x": [], "y": [], "z": [], "text": [], "visible": False}
             sun_ray = {"x": [], "y": [], "z": [], "visible": False}
 
+        vis_shadow_full = _clip_visual_shadow_poly(sh["shadow_poly"], vis_clip_rect) if sh["active"] else []
         snapshots.append(
             {
                 "minute": int(m_val),
@@ -2205,7 +2265,7 @@ def compute_cached_solar_3d_day_payload(
                     f"3D 태양 궤적 및 관리동 음영 ({target_date_iso} {t_str} · "
                     f"보정고도 {el_c:.1f}° · 방위각 {az_v:.1f}°)"
                 ),
-                "shadow_full": _pack_mesh(sh["shadow_poly"], 0.06, bool(sh["active"])),
+                "shadow_full": _pack_mesh(vis_shadow_full, 0.06, bool(sh["active"])),
                 "shadow_a": _pack_mesh(sh["clip_a"], 0.12, bool(sh["active"])),
                 "shadow_b": _pack_mesh(sh["clip_b"], 0.12, bool(sh["active"])),
                 "sun_pt": sun_pt,
