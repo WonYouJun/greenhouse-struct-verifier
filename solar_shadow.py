@@ -4241,7 +4241,7 @@ def build_solar_html_report_bytes(
     plan_meta: dict[str, Any] | None = None,
 ) -> bytes:
     """
-    브라우저 전용 인터랙티브 3D 뷰어(.no-print) + A4 3쪽 가로 인쇄/PDF 대응 리포트 HTML 바이트를 생성합니다.
+    브라우저 전용 인터랙티브 3D 뷰어(.no-print) + A4 세로 3쪽 인쇄/PDF 대응 리포트 HTML 바이트를 생성합니다.
     - 화면 전용: Plotly 3D 온실·관리동·태양 궤적·실시간 그림자 뷰어 (마우스 회전·확대·호버·태양 드래그·시각 슬라이더)
     - Page 1 (01/03): 온실 배치와 재배면적 요약 (A-000 DXF 연동 3D 입체 배치도 N↑ + 면적 KPI 카드 + 구역 비교표 + 배치 요약)
     - Page 2 (02/03): 절기별 누적 음영과 최대 음영 시각 (공통 0~180분+ 범례 + 2×2 0.5m 히트맵 + A/B 최대 음영 + 90% 시간대 요약)
@@ -4521,8 +4521,8 @@ def build_solar_html_report_bytes(
       --text-muted: #64748b;
     }}
     @page {{
-      size: A4 landscape;
-      margin: 8mm 9mm 8mm 9mm;
+      size: A4 portrait;
+      margin: 10mm 10mm 10mm 10mm;
     }}
     * {{ box-sizing: border-box; }}
     body {{
@@ -4586,7 +4586,7 @@ def build_solar_html_report_bytes(
     }}
 
     .doc-container {{
-      max-width: 1148px;
+      max-width: 820px;
       margin: 20px auto 38px auto;
       padding: 0 14px;
       display: flex;
@@ -4763,13 +4763,13 @@ def build_solar_html_report_bytes(
     .live-kpi-card.kpi-ab {{ border-top-color: var(--emerald); background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 62%); }}
     .live-kpi-card.kpi-reach {{ border-top-color: #0284c7; background: linear-gradient(180deg, #f0f9ff 0%, #ffffff 62%); }}
     .lk-label {{
-      font-size: 9.8px;
+      font-size: 9.4px;
       font-weight: 700;
       color: var(--text-muted);
       letter-spacing: -0.01em;
     }}
     .lk-value {{
-      font-size: 13.2px;
+      font-size: 12.1px;
       font-weight: 800;
       color: var(--navy);
       font-variant-numeric: tabular-nums;
@@ -4849,14 +4849,14 @@ def build_solar_html_report_bytes(
       flex-shrink: 0;
     }}
 
-    /* A4 가로 3쪽 정적 리포트 페이지 */
+    /* A4 세로 3쪽 정적 리포트 페이지 */
     .report-page {{
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 18px 22px 14px 22px;
+      padding: 18px 20px 14px 20px;
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px -10px rgba(15, 23, 42, 0.1);
-      min-height: 750px;
+      min-height: 1110px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -4867,27 +4867,27 @@ def build_solar_html_report_bytes(
       background: linear-gradient(135deg, #0f172a 0%, #1e293b 62%, #115e59 100%);
       color: #ffffff;
       border-radius: 10px;
-      padding: 12px 16px;
+      padding: 11px 14px;
       margin-bottom: 10px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
+      gap: 12px;
     }}
     .p1-banner .eyebrow {{
-      font-size: 9.2px;
+      font-size: 8.8px;
       font-weight: 700;
       color: #6ee7b7;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
       margin-bottom: 3px;
     }}
     .p1-banner .report-title {{
       margin: 0;
-      font-size: 18.5px;
+      font-size: 16.4px;
       font-weight: 800;
       letter-spacing: -0.02em;
       color: #ffffff;
-      line-height: 1.22;
+      line-height: 1.24;
       padding: 1px 4px;
       margin-left: -4px;
       border-radius: 5px;
@@ -4901,37 +4901,38 @@ def build_solar_html_report_bytes(
     }}
     .p1-banner .page-sub {{
       margin: 4px 0 0 0;
-      font-size: 10.1px;
+      font-size: 9.4px;
       color: #cbd5e1;
+      line-height: 1.4;
     }}
     .p1-banner .page-sub strong {{ color: #f8fafc; font-weight: 700; }}
     .header-meta-dark {{
       text-align: right;
-      font-size: 9.8px;
+      font-size: 9px;
       color: #e2e8f0;
       background: rgba(255, 255, 255, 0.08);
       border: 1px solid rgba(255, 255, 255, 0.16);
       border-radius: 8px;
-      padding: 6px 11px;
-      line-height: 1.48;
+      padding: 6px 9px;
+      line-height: 1.46;
       white-space: nowrap;
       flex: 0 0 auto;
     }}
-    .header-meta-dark strong {{ color: #ffffff; font-size: 10.2px; }}
+    .header-meta-dark strong {{ color: #ffffff; font-size: 9.6px; }}
 
     /* Page 2 · Page 3 통일된 에디토리얼 헤더 */
     .page-header {{
       border-top: 3px solid var(--navy);
       border-bottom: 1px solid var(--border-strong);
-      padding: 8px 0 8px 0;
+      padding: 7px 0 7px 0;
       margin-bottom: 10px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
-      gap: 14px;
+      gap: 12px;
     }}
     .eyebrow {{
-      font-size: 9.3px;
+      font-size: 8.9px;
       font-weight: 700;
       color: var(--emerald-dark);
       letter-spacing: 0.05em;
@@ -4939,33 +4940,35 @@ def build_solar_html_report_bytes(
     }}
     .page-title {{
       margin: 0;
-      font-size: 16.5px;
+      font-size: 15.6px;
       font-weight: 800;
       letter-spacing: -0.02em;
       color: var(--navy);
-      line-height: 1.22;
+      line-height: 1.24;
     }}
     .page-sub {{
       margin: 3px 0 0 0;
-      font-size: 10.2px;
+      font-size: 9.6px;
       color: var(--text-sub);
+      line-height: 1.38;
     }}
     .header-meta {{
       text-align: right;
-      font-size: 9.8px;
+      font-size: 9.2px;
       color: #334155;
       background: var(--surface-subtle);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 5px 10px;
-      line-height: 1.48;
+      padding: 5px 9px;
+      line-height: 1.46;
       white-space: nowrap;
+      flex: 0 0 auto;
     }}
     .page-body {{
       flex: 1 1 auto;
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 10px;
     }}
     .page-footer {{
       border-top: 1px solid var(--border);
@@ -4974,21 +4977,21 @@ def build_solar_html_report_bytes(
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 9.5px;
+      font-size: 9.2px;
       color: var(--text-muted);
     }}
     .page-num {{
       font-weight: 800;
       color: var(--navy);
-      font-size: 10.5px;
+      font-size: 10.2px;
       font-variant-numeric: tabular-nums;
     }}
 
-    /* Page 1 레이아웃 & 6개 인포그래픽 KPI 카드 */
+    /* Page 1 세로 스택 레이아웃 (상단 3D 배치도 + 중단 3×2 KPI 카드) */
     .p1-top-grid {{
       display: grid;
-      grid-template-columns: 1.26fr 1fr;
-      gap: 12px;
+      grid-template-columns: 1fr;
+      gap: 10px;
       align-items: stretch;
     }}
     .plan-card {{
@@ -5001,13 +5004,14 @@ def build_solar_html_report_bytes(
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }}
     .card-cap {{
-      font-size: 10.4px;
+      font-size: 10.2px;
       font-weight: 800;
       color: var(--navy);
-      margin-bottom: 4px;
+      margin-bottom: 5px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       flex: 0 0 auto;
     }}
     .plan-img-wrap {{
@@ -5021,15 +5025,15 @@ def build_solar_html_report_bytes(
     }}
     .plan-card img {{
       width: 100%;
-      height: 100%;
-      max-height: 340px;
+      height: auto;
+      max-height: 350px;
       object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
     .kpi-stack {{
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 8px;
       align-content: stretch;
     }}
@@ -5071,7 +5075,7 @@ def build_solar_html_report_bytes(
     .tone-emerald .kpi-ico {{ color: var(--emerald); }}
     .tone-orange .kpi-ico {{ color: var(--orange); }}
     .kpi-k {{
-      font-size: 9.6px;
+      font-size: 9.2px;
       color: var(--text-sub);
       font-weight: 700;
       white-space: nowrap;
@@ -5079,7 +5083,7 @@ def build_solar_html_report_bytes(
       text-overflow: ellipsis;
     }}
     .kpi-pct {{
-      font-size: 9.4px;
+      font-size: 9px;
       font-weight: 800;
       color: var(--navy);
       font-variant-numeric: tabular-nums;
@@ -5089,7 +5093,7 @@ def build_solar_html_report_bytes(
     .tone-orange .kpi-pct {{ color: var(--orange-dark); }}
     .tone-teal .kpi-pct {{ color: #0f766e; }}
     .kpi-v {{
-      font-size: 15.2px;
+      font-size: 14.6px;
       font-weight: 800;
       letter-spacing: -0.02em;
       color: var(--navy);
@@ -5099,7 +5103,7 @@ def build_solar_html_report_bytes(
     .tone-emerald .kpi-v {{ color: var(--emerald-dark); }}
     .tone-orange .kpi-v {{ color: var(--orange-dark); }}
     .kpi-s {{
-      font-size: 9.2px;
+      font-size: 8.8px;
       color: var(--text-muted);
       line-height: 1.3;
     }}
@@ -5120,19 +5124,19 @@ def build_solar_html_report_bytes(
       height: 100%;
     }}
 
-    /* Page 1 비교표 + 인라인 가로 막대 */
+    /* Page 1 비교표 + 인라인 가로 막대 (A4 세로 폭 최적화) */
     table.rep-table {{
       width: 100%;
       border-collapse: separate;
       border-spacing: 0;
-      font-size: 10px;
+      font-size: 9.3px;
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
     }}
     table.rep-table th, table.rep-table td {{
       border-bottom: 1px solid var(--border);
-      padding: 5px 8px;
+      padding: 5.5px 6.5px;
       text-align: left;
     }}
     table.rep-table tr:last-child td {{ border-bottom: none; }}
@@ -5141,11 +5145,13 @@ def build_solar_html_report_bytes(
       color: var(--navy);
       font-weight: 800;
       border-bottom: 1.5px solid var(--border-strong);
-      font-size: 9.8px;
+      font-size: 9.1px;
+      white-space: nowrap;
     }}
     table.rep-table td.num, table.rep-table th.num {{
       text-align: right;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }}
     table.rep-table tr.total-row td {{
       background: #f8fafc;
@@ -5163,25 +5169,26 @@ def build_solar_html_report_bytes(
       display: inline-flex;
       align-items: center;
       justify-content: flex-end;
-      gap: 7px;
+      gap: 5px;
       width: 100%;
     }}
     .tbl-bar-track {{
-      width: 68px;
+      width: 44px;
       height: 6px;
       background: #e2e8f0;
       border-radius: 999px;
       overflow: hidden;
-      flex: 0 0 68px;
+      flex: 0 0 44px;
     }}
     .tbl-bar-fill {{
       height: 100%;
       border-radius: 999px;
     }}
     .tbl-bar-val {{
-      min-width: 56px;
+      min-width: 48px;
       text-align: right;
       font-weight: 700;
+      white-space: nowrap;
     }}
 
     .summary-strip {{
@@ -5195,35 +5202,37 @@ def build_solar_html_report_bytes(
     }}
     .summary-strip strong {{ color: var(--navy); }}
 
-    /* Page 2 공통 범례 & 2x2 절기 그리드 */
+    /* Page 2 공통 범례 & 2x2 절기 그리드 (A4 세로 폭 최적화) */
     .legend-bar {{
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 8px 12px;
       flex-wrap: wrap;
       background: var(--surface-subtle);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 7px 13px;
-      font-size: 10px;
+      padding: 6px 11px;
+      font-size: 9.5px;
       color: #334155;
     }}
     .legend-chips {{
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 11px;
+      flex-wrap: wrap;
     }}
     .chip-item {{
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       font-weight: 700;
       color: var(--navy);
+      white-space: nowrap;
     }}
     .chip-swatch {{
-      width: 15px;
-      height: 11px;
+      width: 14px;
+      height: 10px;
       border-radius: 3px;
       border: 1px solid #334155;
       display: inline-block;
@@ -5235,9 +5244,9 @@ def build_solar_html_report_bytes(
     .colorbar-group {{
       display: flex;
       align-items: center;
-      gap: 10px;
-      flex: 1 1 380px;
-      max-width: 530px;
+      gap: 9px;
+      flex: 1 1 280px;
+      min-width: 240px;
     }}
     .colorbar-title {{
       font-weight: 800;
@@ -5251,7 +5260,7 @@ def build_solar_html_report_bytes(
       gap: 2px;
     }}
     .colorbar-grad {{
-      height: 10px;
+      height: 9px;
       border-radius: 999px;
       border: 1px solid #94a3b8;
       background: linear-gradient(90deg, #f8fafc 0%, #ccfbf1 3%, #5eead4 25%, #0d9488 50%, #0369a1 75%, #0f172a 100%);
@@ -5259,7 +5268,7 @@ def build_solar_html_report_bytes(
     .colorbar-ticks {{
       display: flex;
       justify-content: space-between;
-      font-size: 9px;
+      font-size: 8.6px;
       font-weight: 700;
       color: var(--text-sub);
       font-variant-numeric: tabular-nums;
@@ -5274,29 +5283,33 @@ def build_solar_html_report_bytes(
       border: 1px solid var(--border);
       border-radius: 10px;
       background: var(--surface);
-      padding: 7px 9px;
+      padding: 8px 9px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 5px;
+      gap: 6px;
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }}
     .season-head {{
       display: flex;
       justify-content: space-between;
       align-items: baseline;
+      flex-wrap: wrap;
+      gap: 2px 6px;
       border-bottom: 1px solid var(--border);
       padding-bottom: 4px;
     }}
     .season-name {{
-      font-size: 11.2px;
+      font-size: 10.6px;
       font-weight: 800;
       color: var(--navy);
+      white-space: nowrap;
     }}
     .season-eph {{
-      font-size: 9.1px;
+      font-size: 8.3px;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }}
     .season-img-wrap {{
       text-align: center;
@@ -5304,26 +5317,30 @@ def build_solar_html_report_bytes(
       display: flex;
       align-items: center;
       justify-content: center;
+      min-height: 0;
     }}
     .season-img-wrap img {{
+      width: 100%;
       max-width: 100%;
-      max-height: 166px;
+      max-height: 235px;
       height: auto;
+      object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
     .season-chips {{
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
+      gap: 5px;
     }}
     .peak-chip {{
-      border-radius: 8px;
-      padding: 4px 7px;
+      border-radius: 7px;
+      padding: 4px 5.5px;
       display: flex;
       flex-direction: column;
       gap: 2px;
       font-variant-numeric: tabular-nums;
+      min-width: 0;
     }}
     .peak-chip.chip-a {{
       background: var(--emerald-soft);
@@ -5334,9 +5351,10 @@ def build_solar_html_report_bytes(
       border: 1px solid var(--orange-border);
     }}
     .chip-tag {{
-      font-size: 8.6px;
+      font-size: 8px;
       font-weight: 800;
       letter-spacing: 0.01em;
+      white-space: nowrap;
     }}
     .tag-a {{ color: var(--emerald-dark); }}
     .tag-b {{ color: var(--orange-dark); }}
@@ -5344,45 +5362,50 @@ def build_solar_html_report_bytes(
       display: flex;
       align-items: baseline;
       justify-content: space-between;
-      gap: 5px;
-      font-size: 9.4px;
+      gap: 3px;
+      font-size: 8.4px;
       color: var(--navy);
+      white-space: nowrap;
     }}
-    .chip-time {{ font-weight: 800; }}
-    .chip-area {{ color: #334155; font-size: 9.1px; }}
+    .chip-time {{ font-weight: 800; white-space: nowrap; }}
+    .chip-area {{ color: #334155; font-size: 8.1px; white-space: nowrap; }}
     .chip-pct {{
       font-weight: 800;
-      padding: 0 4px;
+      font-size: 8.2px;
+      padding: 0 3px;
       border-radius: 4px;
-      background: rgba(255, 255, 255, 0.8);
+      background: rgba(255, 255, 255, 0.85);
+      white-space: nowrap;
     }}
     .chip-a .chip-pct {{ color: var(--emerald-dark); }}
     .chip-b .chip-pct {{ color: var(--orange-dark); }}
-    .chip-none {{ font-size: 9px; color: var(--text-muted); }}
+    .chip-none {{ font-size: 8.1px; color: var(--text-muted); white-space: nowrap; }}
 
-    /* Page 3 꺾은선 그래프 · 인포그래픽 연간 비교 바 · 2열 기준 그리드 */
+    /* Page 3 꺾은선 그래프 · 인포그래픽 연간 비교 바 · 기준 카드 (A4 세로 최적화) */
     .chart-box {{
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 7px 10px;
+      padding: 8px 10px;
       background: var(--surface);
       text-align: center;
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }}
     .chart-box img {{
+      width: 100%;
       max-width: 100%;
-      max-height: 242px;
+      max-height: 332px;
       height: auto;
+      object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
     .annual-infographic {{
       background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
       border-radius: 10px;
-      padding: 10px 14px;
+      padding: 11px 14px;
       display: grid;
-      grid-template-columns: 1.25fr 1.65fr;
-      gap: 14px;
+      grid-template-columns: 1fr;
+      gap: 9px;
       align-items: center;
       color: #ffffff;
     }}
@@ -5402,12 +5425,12 @@ def build_solar_html_report_bytes(
     .ai-tiles {{
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
+      gap: 9px;
     }}
     .ai-tile {{
       background: #ffffff;
       border-radius: 8px;
-      padding: 7px 10px;
+      padding: 8px 11px;
       display: flex;
       flex-direction: column;
       gap: 3px;
@@ -5417,9 +5440,10 @@ def build_solar_html_report_bytes(
     .ai-tile.tile-b {{ border-top-color: var(--orange); }}
     .ai-tile.tile-tot {{ border-top-color: #0284c7; }}
     .ai-tile-k {{
-      font-size: 9px;
+      font-size: 9.1px;
       font-weight: 700;
       color: var(--text-sub);
+      white-space: nowrap;
     }}
     .ai-tile-v {{
       font-size: 18px;
@@ -5443,13 +5467,13 @@ def build_solar_html_report_bytes(
 
     .method-grid {{
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
+      grid-template-columns: 1fr;
+      gap: 9px;
     }}
     .method-card {{
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 9px 12px;
+      padding: 10px 13px;
       background: var(--surface-subtle);
     }}
     .method-head {{
@@ -5466,14 +5490,20 @@ def build_solar_html_report_bytes(
       list-style: none;
       display: flex;
       flex-direction: column;
-      gap: 3.5px;
+      gap: 4px;
       font-size: 9.5px;
       color: #334155;
+      line-height: 1.42;
+    }}
+    .method-list li {{
+      display: grid;
+      grid-template-columns: 98px minmax(0, 1fr);
+      gap: 6px;
+      align-items: baseline;
     }}
     .method-list li strong {{
       color: var(--navy);
-      display: inline-block;
-      min-width: 96px;
+      white-space: nowrap;
     }}
 
     @media print {{
@@ -5487,11 +5517,11 @@ def build_solar_html_report_bytes(
       }}
       .report-page {{
         width: 100%;
-        height: 193mm;
-        min-height: 193mm;
-        max-height: 193mm;
+        height: 277mm;
+        min-height: 277mm;
+        max-height: 277mm;
         margin: 0;
-        padding: 4mm 5mm 3mm 5mm;
+        padding: 1.5mm 2mm 1.5mm 2mm;
         border: none;
         border-radius: 0;
         box-shadow: none;
@@ -5503,15 +5533,15 @@ def build_solar_html_report_bytes(
         page-break-after: auto;
         break-after: auto;
       }}
-      .p1-banner {{ padding: 9px 13px; margin-bottom: 8px; }}
+      .p1-banner {{ padding: 8px 12px; margin-bottom: 7px; }}
       .p1-banner .report-title[contenteditable="true"] {{
         background: transparent !important;
         box-shadow: none !important;
       }}
       .plan-card, .kpi-card, .season-card, .chart-box {{ box-shadow: none; }}
-      .plan-card img {{ width: 100%; height: 100%; max-height: 88mm; object-fit: contain; }}
-      .season-img-wrap img {{ max-height: 41mm; }}
-      .chart-box img {{ max-height: 62mm; }}
+      .plan-card img {{ width: 100%; height: auto; max-height: 92mm; object-fit: contain; }}
+      .season-img-wrap img {{ width: 100%; height: auto; max-height: 62mm; object-fit: contain; }}
+      .chart-box img {{ width: 100%; height: auto; max-height: 88mm; object-fit: contain; }}
     }}
   </style>
 </head>
@@ -5519,8 +5549,8 @@ def build_solar_html_report_bytes(
   <!-- 화면 전용 상단 툴바 -->
   <div class="screen-toolbar no-print">
     <div class="toolbar-left">
-      <div class="toolbar-title">스마트팜 온실 3D 일영 분석 리포트 · 인터랙티브 3D + A4 3쪽 인쇄/PDF</div>
-      <div class="toolbar-hint">Page 1 배너 제목을 클릭하면 직접 수정할 수 있습니다 · 인쇄(Ctrl+P) 시 3D 뷰어는 자동 제외되고 A4 가로 3쪽 리포트만 출력됩니다.</div>
+      <div class="toolbar-title">스마트팜 온실 3D 일영 분석 리포트 · 인터랙티브 3D + A4 세로 3쪽 인쇄/PDF</div>
+      <div class="toolbar-hint">Page 1 배너 제목을 클릭하면 직접 수정할 수 있습니다 · 인쇄(Ctrl+P) 시 3D 뷰어는 자동 제외되고 A4 세로 3쪽 리포트만 출력됩니다.</div>
     </div>
     <button type="button" class="print-btn" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
   </div>

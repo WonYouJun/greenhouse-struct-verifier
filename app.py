@@ -13309,7 +13309,7 @@ def _render_solar_shadow_tab() -> None:
                 type="primary",
                 width="stretch",
                 key="btn_solar_html_report_download",
-                help="웹 브라우저 전용 인터랙티브 3D 일영 뷰어(태양 드래그·회전·확대) + A4 가로 3쪽 인쇄/PDF 리포트 (1쪽 배치·면적 요약, 2쪽 절기별 누적 음영도 4장, 3쪽 시간대별 음영률·연간 비교·계산 기준)",
+                help="웹 브라우저 전용 인터랙티브 3D 일영 뷰어(태양 드래그·회전·확대·4절기 전환) + A4 세로 3쪽 인쇄/PDF 리포트 (1쪽 배치·면적 요약, 2쪽 절기별 누적 음영도 4장, 3쪽 시간대별 음영률·연간 비교·계산 기준)",
             )
 
         c_exp1, c_exp2 = st.columns(2)
