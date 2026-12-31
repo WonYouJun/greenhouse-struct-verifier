@@ -13273,6 +13273,7 @@ def _render_solar_shadow_tab() -> None:
             str(plan_meta.get("buffer_tank_config", "split")),
         )
         solar_report_cache_key = (
+            getattr(_solar_mod, "REPORT_TEMPLATE_VERSION", "v2"),
             cfg.cache_key(),
             selected_date.isoformat(),
             str(solar_rep_title).strip(),

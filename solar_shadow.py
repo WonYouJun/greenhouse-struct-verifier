@@ -77,6 +77,8 @@ SEASON_PRESETS: list[tuple[str, str, int, int]] = [
     ("winter", "동지 (12-22)", 12, 22),
 ]
 
+REPORT_TEMPLATE_VERSION: str = "2026-12-31-a4-portrait-sfe-v2"
+
 # 주요 국내·해외 스마트팜 부지 좌표 자동 추정 테이블 (키워드, 위도, 경도, UTC 오프셋, 표시명)
 SITE_COORDINATE_HINTS: list[tuple[tuple[str, ...], float, float, float, str]] = [
     (("텍사스", "texas", "austin", "오스틴"), 30.27, -97.74, -6.0, "미국 텍사스 (오스틴 기준)"),
@@ -4586,12 +4588,12 @@ def build_solar_html_report_bytes(
     }}
 
     .doc-container {{
-      max-width: 820px;
-      margin: 20px auto 38px auto;
-      padding: 0 14px;
+      max-width: 794px;
+      margin: 18px auto 38px auto;
+      padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 24px;
+      gap: 22px;
     }}
 
     /* 화면 전용 인터랙티브 3D 섹션 */
@@ -4849,267 +4851,236 @@ def build_solar_html_report_bytes(
       flex-shrink: 0;
     }}
 
-    /* A4 세로 3쪽 정적 리포트 페이지 */
+    /* ================================================================== */
+    /* A4 세로(portrait) 3쪽 엔지니어링 보고서 (SMART FARM ENGINEERING)    */
+    /* ================================================================== */
     .report-page {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 18px 20px 14px 20px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px -10px rgba(15, 23, 42, 0.1);
-      min-height: 1110px;
+      width: 100%;
+      min-height: 277mm;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 14px 16px;
+      box-sizing: border-box;
+      box-shadow: 0 2px 14px rgba(15, 23, 42, 0.08);
       display: flex;
       flex-direction: column;
       justify-content: space-between;
     }}
 
-    /* Page 1 다크 네이비 그라데이션 배너 */
-    .p1-banner {{
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 62%, #115e59 100%);
-      color: #ffffff;
-      border-radius: 10px;
-      padding: 11px 14px;
-      margin-bottom: 10px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-    }}
-    .p1-banner .eyebrow {{
-      font-size: 8.8px;
-      font-weight: 700;
-      color: #6ee7b7;
-      letter-spacing: 0.05em;
-      margin-bottom: 3px;
-    }}
-    .p1-banner .report-title {{
-      margin: 0;
-      font-size: 16.4px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      color: #ffffff;
-      line-height: 1.24;
-      padding: 1px 4px;
-      margin-left: -4px;
-      border-radius: 5px;
-    }}
-    .p1-banner .report-title[contenteditable="true"] {{ cursor: text; }}
-    .p1-banner .report-title[contenteditable="true"]:hover {{ background: rgba(255, 255, 255, 0.1); }}
-    .p1-banner .report-title[contenteditable="true"]:focus {{
-      outline: none;
-      background: rgba(255, 255, 255, 0.14);
-      box-shadow: 0 0 0 2px #34d399;
-    }}
-    .p1-banner .page-sub {{
-      margin: 4px 0 0 0;
-      font-size: 9.4px;
-      color: #cbd5e1;
-      line-height: 1.4;
-    }}
-    .p1-banner .page-sub strong {{ color: #f8fafc; font-weight: 700; }}
-    .header-meta-dark {{
-      text-align: right;
-      font-size: 9px;
-      color: #e2e8f0;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 8px;
-      padding: 6px 9px;
-      line-height: 1.46;
-      white-space: nowrap;
-      flex: 0 0 auto;
-    }}
-    .header-meta-dark strong {{ color: #ffffff; font-size: 9.6px; }}
-
-    /* Page 2 · Page 3 통일된 에디토리얼 헤더 */
-    .page-header {{
-      border-top: 3px solid var(--navy);
-      border-bottom: 1px solid var(--border-strong);
-      padding: 7px 0 7px 0;
-      margin-bottom: 10px;
+    /* 공통 화이트 헤더 + 2px #1e3a8a 구분선 */
+    .sfe-header {{
+      border-bottom: 2px solid #1e3a8a;
+      padding-bottom: 6px;
+      margin-bottom: 5px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
       gap: 12px;
     }}
-    .eyebrow {{
-      font-size: 8.9px;
+    .sfe-header-left {{
+      flex: 1 1 auto;
+      min-width: 0;
+    }}
+    .sfe-eyebrow {{
+      font-size: 9.2px;
       font-weight: 700;
-      color: var(--emerald-dark);
-      letter-spacing: 0.05em;
+      color: #1e3a8a;
+      letter-spacing: 0.01em;
       margin-bottom: 2px;
     }}
-    .page-title {{
+    .sfe-title {{
       margin: 0;
-      font-size: 15.6px;
+      font-size: 18.5px;
       font-weight: 800;
       letter-spacing: -0.02em;
-      color: var(--navy);
-      line-height: 1.24;
+      color: #0f172a;
+      line-height: 1.2;
+      padding: 1px 4px;
+      margin-left: -4px;
+      border-radius: 3px;
     }}
-    .page-sub {{
-      margin: 3px 0 0 0;
-      font-size: 9.6px;
-      color: var(--text-sub);
-      line-height: 1.38;
+    .sfe-title[contenteditable="true"] {{ cursor: text; }}
+    .sfe-title[contenteditable="true"]:hover {{ background: #eff6ff; }}
+    .sfe-title[contenteditable="true"]:focus {{
+      outline: none;
+      background: #eff6ff;
+      box-shadow: 0 0 0 1.5px #1e3a8a;
     }}
-    .header-meta {{
-      text-align: right;
-      font-size: 9.2px;
-      color: #334155;
-      background: var(--surface-subtle);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 5px 9px;
-      line-height: 1.46;
+    .sfe-brand {{
+      font-size: 12.2px;
+      font-weight: 800;
+      color: #1e3a8a;
+      letter-spacing: 0.04em;
       white-space: nowrap;
       flex: 0 0 auto;
+      padding-bottom: 2px;
     }}
+    .sfe-meta-line {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 8.6px;
+      color: #475569;
+      margin-bottom: 8px;
+      line-height: 1.35;
+    }}
+    .sfe-meta-line strong {{
+      color: #0f172a;
+      font-weight: 700;
+    }}
+
+    /* 공통 딥 네이비(#1e3a8a) 가로 섹션 제목 바 */
+    .sec-bar {{
+      background: #1e3a8a;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 11.5px;
+      padding: 5px 10px;
+      border-radius: 3px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      line-height: 1.25;
+      margin-bottom: 6px;
+    }}
+    .sec-meta {{
+      font-size: 9px;
+      font-weight: 500;
+      color: #dbeafe;
+      white-space: nowrap;
+    }}
+
     .page-body {{
       flex: 1 1 auto;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
+    }}
+    .sec-block {{
+      display: flex;
+      flex-direction: column;
     }}
     .page-footer {{
-      border-top: 1px solid var(--border);
+      border-top: 1px solid #cbd5e1;
       margin-top: 8px;
       padding-top: 5px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 9.2px;
-      color: var(--text-muted);
+      font-size: 8.8px;
+      color: #64748b;
     }}
     .page-num {{
       font-weight: 800;
-      color: var(--navy);
-      font-size: 10.2px;
+      color: #1e3a8a;
+      font-size: 9.8px;
       font-variant-numeric: tabular-nums;
     }}
 
-    /* Page 1 세로 스택 레이아웃 (상단 3D 배치도 + 중단 3×2 KPI 카드) */
-    .p1-top-grid {{
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 10px;
-      align-items: stretch;
-    }}
-    .plan-card {{
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      background: var(--surface);
-      display: flex;
-      flex-direction: column;
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-    }}
-    .card-cap {{
-      font-size: 10.2px;
-      font-weight: 800;
-      color: var(--navy);
-      margin-bottom: 5px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      flex: 0 0 auto;
-    }}
-    .plan-img-wrap {{
-      flex: 1 1 auto;
-      min-height: 0;
+    /* Page 1 — 1. 3D 입체 배치도 (폭 100%, 높이 ~92mm) */
+    .plan-box {{
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      padding: 5px 8px;
+      background: #ffffff;
       width: 100%;
       display: flex;
       align-items: center;
       justify-content: center;
       overflow: hidden;
     }}
-    .plan-card img {{
+    .plan-box img {{
       width: 100%;
       height: auto;
-      max-height: 350px;
+      max-height: 92mm;
       object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
+
+    /* Page 1 — 2. 시설 면적 및 구역 요약 (3열 × 2행 KPI 카드) */
     .kpi-stack {{
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
+      gap: 7px;
       align-content: stretch;
     }}
     .kpi-card {{
-      border: 1px solid var(--border);
-      border-top: 3px solid var(--navy);
-      border-radius: 10px;
-      padding: 8px 10px;
-      background: var(--surface);
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+      border: 1px solid #bfdbfe;
+      border-top: 2.5px solid #1e3a8a;
+      border-radius: 3px;
+      padding: 7px 9px;
+      background: #ffffff;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 4px;
+      gap: 3px;
     }}
-    .kpi-card.tone-navy {{ border-top-color: var(--navy); background: linear-gradient(180deg, #f8fafc 0%, #ffffff 55%); }}
-    .kpi-card.tone-teal {{ border-top-color: #0d9488; background: linear-gradient(180deg, #f0fdfa 0%, #ffffff 55%); }}
-    .kpi-card.tone-emerald {{ border-top-color: var(--emerald); background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 55%); }}
-    .kpi-card.tone-orange {{ border-top-color: var(--orange); background: linear-gradient(180deg, #fff7ed 0%, #ffffff 55%); }}
+    .kpi-card.tone-navy {{ border-top-color: #1e3a8a; background: #f8fafc; }}
+    .kpi-card.tone-teal {{ border-top-color: #0d9488; background: #ffffff; }}
+    .kpi-card.tone-emerald {{ border-top-color: #059669; background: #ffffff; }}
+    .kpi-card.tone-orange {{ border-top-color: #ea580c; background: #ffffff; }}
     .kpi-head {{
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 5px;
     }}
     .kpi-k-wrap {{
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
       min-width: 0;
     }}
     .kpi-ico {{
-      width: 13px;
-      height: 13px;
+      width: 12px;
+      height: 12px;
       flex: 0 0 auto;
-      color: var(--navy);
+      color: #1e3a8a;
     }}
     .tone-teal .kpi-ico {{ color: #0f766e; }}
-    .tone-emerald .kpi-ico {{ color: var(--emerald); }}
-    .tone-orange .kpi-ico {{ color: var(--orange); }}
+    .tone-emerald .kpi-ico {{ color: #059669; }}
+    .tone-orange .kpi-ico {{ color: #ea580c; }}
     .kpi-k {{
-      font-size: 9.2px;
-      color: var(--text-sub);
+      font-size: 9px;
+      color: #334155;
       font-weight: 700;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }}
     .kpi-pct {{
-      font-size: 9px;
+      font-size: 8.8px;
       font-weight: 800;
-      color: var(--navy);
+      color: #1e3a8a;
       font-variant-numeric: tabular-nums;
       flex: 0 0 auto;
     }}
-    .tone-emerald .kpi-pct {{ color: var(--emerald-dark); }}
-    .tone-orange .kpi-pct {{ color: var(--orange-dark); }}
+    .tone-emerald .kpi-pct {{ color: #047857; }}
+    .tone-orange .kpi-pct {{ color: #c2410c; }}
     .tone-teal .kpi-pct {{ color: #0f766e; }}
     .kpi-v {{
-      font-size: 14.6px;
+      font-size: 14.2px;
       font-weight: 800;
       letter-spacing: -0.02em;
-      color: var(--navy);
+      color: #0f172a;
       line-height: 1.15;
       font-variant-numeric: tabular-nums;
     }}
-    .tone-emerald .kpi-v {{ color: var(--emerald-dark); }}
-    .tone-orange .kpi-v {{ color: var(--orange-dark); }}
+    .tone-emerald .kpi-v {{ color: #047857; }}
+    .tone-orange .kpi-v {{ color: #c2410c; }}
     .kpi-s {{
-      font-size: 8.8px;
-      color: var(--text-muted);
-      line-height: 1.3;
+      font-size: 8.4px;
+      color: #64748b;
+      line-height: 1.28;
     }}
     .kpi-bar-track {{
       width: 100%;
-      height: 5px;
+      height: 4.5px;
       background: #e2e8f0;
       border-radius: 999px;
       overflow: hidden;
@@ -5124,28 +5095,24 @@ def build_solar_html_report_bytes(
       height: 100%;
     }}
 
-    /* Page 1 비교표 + 인라인 가로 막대 (A4 세로 폭 최적화) */
+    /* Page 1 — 3. 구역별 치수 · 면적 · 음영 비교표 (엔지니어링 border-collapse) */
     table.rep-table {{
       width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      font-size: 9.3px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      overflow: hidden;
+      border-collapse: collapse;
+      font-size: 9px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
     }}
     table.rep-table th, table.rep-table td {{
-      border-bottom: 1px solid var(--border);
-      padding: 5.5px 6.5px;
+      border: 1px solid #cbd5e1;
+      padding: 5px 6.5px;
       text-align: left;
     }}
-    table.rep-table tr:last-child td {{ border-bottom: none; }}
     table.rep-table th {{
-      background: #f1f5f9;
-      color: var(--navy);
+      background: #eef2f9;
+      color: #1e3a8a;
       font-weight: 800;
-      border-bottom: 1.5px solid var(--border-strong);
-      font-size: 9.1px;
+      font-size: 8.9px;
       white-space: nowrap;
     }}
     table.rep-table td.num, table.rep-table th.num {{
@@ -5156,6 +5123,7 @@ def build_solar_html_report_bytes(
     table.rep-table tr.total-row td {{
       background: #f8fafc;
       font-weight: 700;
+      color: #0f172a;
     }}
     .zone-marker {{
       display: inline-block;
@@ -5174,7 +5142,7 @@ def build_solar_html_report_bytes(
     }}
     .tbl-bar-track {{
       width: 44px;
-      height: 6px;
+      height: 5.5px;
       background: #e2e8f0;
       border-radius: 999px;
       overflow: hidden;
@@ -5185,55 +5153,57 @@ def build_solar_html_report_bytes(
       border-radius: 999px;
     }}
     .tbl-bar-val {{
-      min-width: 48px;
+      min-width: 46px;
       text-align: right;
       font-weight: 700;
       white-space: nowrap;
     }}
 
     .summary-strip {{
-      background: var(--surface-subtle);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      padding: 7px 12px;
-      font-size: 10.2px;
+      margin-top: 6px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-left: 3px solid #1e3a8a;
+      border-radius: 3px;
+      padding: 6px 10px;
+      font-size: 9.2px;
       color: #1e293b;
-      line-height: 1.48;
+      line-height: 1.44;
     }}
-    .summary-strip strong {{ color: var(--navy); }}
+    .summary-strip strong {{ color: #1e3a8a; }}
 
-    /* Page 2 공통 범례 & 2x2 절기 그리드 (A4 세로 폭 최적화) */
+    /* Page 2 — 1. 하루 누적 음영 범례 (가로 1줄) */
     .legend-bar {{
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px 12px;
-      flex-wrap: wrap;
-      background: var(--surface-subtle);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 6px 11px;
-      font-size: 9.5px;
+      gap: 10px;
+      flex-wrap: nowrap;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      padding: 5px 10px;
+      font-size: 9px;
       color: #334155;
     }}
     .legend-chips {{
       display: flex;
       align-items: center;
-      gap: 11px;
-      flex-wrap: wrap;
+      gap: 10px;
+      flex-shrink: 0;
     }}
     .chip-item {{
       display: inline-flex;
       align-items: center;
       gap: 5px;
       font-weight: 700;
-      color: var(--navy);
+      color: #0f172a;
       white-space: nowrap;
     }}
     .chip-swatch {{
-      width: 14px;
-      height: 10px;
-      border-radius: 3px;
+      width: 13px;
+      height: 9px;
+      border-radius: 2px;
       border: 1px solid #334155;
       display: inline-block;
     }}
@@ -5244,13 +5214,13 @@ def build_solar_html_report_bytes(
     .colorbar-group {{
       display: flex;
       align-items: center;
-      gap: 9px;
-      flex: 1 1 280px;
-      min-width: 240px;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
     }}
     .colorbar-title {{
       font-weight: 800;
-      color: var(--navy);
+      color: #1e3a8a;
       white-space: nowrap;
     }}
     .colorbar-wrap {{
@@ -5260,7 +5230,7 @@ def build_solar_html_report_bytes(
       gap: 2px;
     }}
     .colorbar-grad {{
-      height: 9px;
+      height: 8.5px;
       border-radius: 999px;
       border: 1px solid #94a3b8;
       background: linear-gradient(90deg, #f8fafc 0%, #ccfbf1 3%, #5eead4 25%, #0d9488 50%, #0369a1 75%, #0f172a 100%);
@@ -5268,46 +5238,45 @@ def build_solar_html_report_bytes(
     .colorbar-ticks {{
       display: flex;
       justify-content: space-between;
-      font-size: 8.6px;
+      font-size: 8.2px;
       font-weight: 700;
-      color: var(--text-sub);
+      color: #475569;
       font-variant-numeric: tabular-nums;
     }}
+
+    /* Page 2 — 2. 절기별 누적 음영도 (2열 × 2행, max-height 62mm, 2줄 A/B 요약) */
     .season-grid {{
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-      flex: 1 1 auto;
+      gap: 8px;
     }}
     .season-card {{
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--surface);
-      padding: 8px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #ffffff;
+      padding: 6px 8px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 6px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+      gap: 5px;
     }}
     .season-head {{
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      flex-wrap: wrap;
-      gap: 2px 6px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 4px;
+      gap: 4px;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 3px;
     }}
     .season-name {{
-      font-size: 10.6px;
+      font-size: 10.2px;
       font-weight: 800;
-      color: var(--navy);
+      color: #1e3a8a;
       white-space: nowrap;
     }}
     .season-eph {{
-      font-size: 8.3px;
-      color: var(--text-muted);
+      font-size: 8px;
+      color: #64748b;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }}
@@ -5322,139 +5291,132 @@ def build_solar_html_report_bytes(
     .season-img-wrap img {{
       width: 100%;
       max-width: 100%;
-      max-height: 235px;
+      max-height: 62mm;
       height: auto;
       object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
     .season-chips {{
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px;
-    }}
-    .peak-chip {{
-      border-radius: 7px;
-      padding: 4px 5.5px;
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 3px;
+    }}
+    .peak-chip {{
+      border-radius: 2px;
+      padding: 3px 7px;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
       font-variant-numeric: tabular-nums;
-      min-width: 0;
-    }}
-    .peak-chip.chip-a {{
-      background: var(--emerald-soft);
-      border: 1px solid var(--emerald-border);
-    }}
-    .peak-chip.chip-b {{
-      background: var(--orange-soft);
-      border: 1px solid var(--orange-border);
-    }}
-    .chip-tag {{
-      font-size: 8px;
-      font-weight: 800;
-      letter-spacing: 0.01em;
       white-space: nowrap;
     }}
-    .tag-a {{ color: var(--emerald-dark); }}
-    .tag-b {{ color: var(--orange-dark); }}
+    .peak-chip.chip-a {{
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      border-left: 3px solid #059669;
+    }}
+    .peak-chip.chip-b {{
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      border-left: 3px solid #ea580c;
+    }}
+    .chip-tag {{
+      font-size: 8.3px;
+      font-weight: 800;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }}
+    .tag-a {{ color: #047857; }}
+    .tag-b {{ color: #c2410c; }}
     .chip-vals {{
-      display: flex;
+      display: inline-flex;
       align-items: baseline;
-      justify-content: space-between;
-      gap: 3px;
-      font-size: 8.4px;
-      color: var(--navy);
+      justify-content: flex-end;
+      gap: 7px;
+      font-size: 8.6px;
+      color: #0f172a;
       white-space: nowrap;
     }}
     .chip-time {{ font-weight: 800; white-space: nowrap; }}
-    .chip-area {{ color: #334155; font-size: 8.1px; white-space: nowrap; }}
+    .chip-area {{ color: #334155; font-size: 8.4px; white-space: nowrap; }}
     .chip-pct {{
       font-weight: 800;
-      font-size: 8.2px;
-      padding: 0 3px;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.85);
+      font-size: 8.5px;
+      padding: 0 4px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.9);
       white-space: nowrap;
     }}
-    .chip-a .chip-pct {{ color: var(--emerald-dark); }}
-    .chip-b .chip-pct {{ color: var(--orange-dark); }}
-    .chip-none {{ font-size: 8.1px; color: var(--text-muted); white-space: nowrap; }}
+    .chip-a .chip-pct {{ color: #047857; }}
+    .chip-b .chip-pct {{ color: #c2410c; }}
+    .chip-none {{ font-size: 8.3px; color: #64748b; white-space: nowrap; }}
 
-    /* Page 3 꺾은선 그래프 · 인포그래픽 연간 비교 바 · 기준 카드 (A4 세로 최적화) */
+    /* Page 3 — 1. 시간대별 음영률 그래프 (max-height: 92mm) */
     .chart-box {{
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      background: var(--surface);
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      padding: 6px 8px;
+      background: #ffffff;
       text-align: center;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
     }}
     .chart-box img {{
       width: 100%;
       max-width: 100%;
-      max-height: 332px;
+      max-height: 92mm;
       height: auto;
       object-fit: contain;
       display: block;
       margin: 0 auto;
     }}
-    .annual-infographic {{
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-      border-radius: 10px;
-      padding: 11px 14px;
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 9px;
-      align-items: center;
-      color: #ffffff;
-    }}
-    .ai-title {{
-      font-size: 11.2px;
-      font-weight: 800;
-      color: #ffffff;
-      letter-spacing: -0.01em;
-    }}
-    .ai-sub {{
-      font-size: 9.4px;
-      color: #cbd5e1;
-      margin-top: 3px;
-      line-height: 1.42;
-      font-variant-numeric: tabular-nums;
+
+    /* Page 3 — 2. 연간 비교 (09:00-15:00 평균) 단정한 요약 카드 바 */
+    .annual-summary-box {{
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }}
     .ai-tiles {{
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 9px;
+      gap: 8px;
     }}
     .ai-tile {{
       background: #ffffff;
-      border-radius: 8px;
-      padding: 8px 11px;
+      border: 1px solid #cbd5e1;
+      border-top: 2.5px solid #1e3a8a;
+      border-radius: 3px;
+      padding: 6px 9px;
       display: flex;
       flex-direction: column;
-      gap: 3px;
-      border-top: 3px solid var(--navy);
+      gap: 2px;
     }}
-    .ai-tile.tile-a {{ border-top-color: var(--emerald); }}
-    .ai-tile.tile-b {{ border-top-color: var(--orange); }}
-    .ai-tile.tile-tot {{ border-top-color: #0284c7; }}
+    .ai-tile.tile-a {{ border-top-color: #059669; }}
+    .ai-tile.tile-b {{ border-top-color: #ea580c; }}
+    .ai-tile.tile-tot {{ border-top-color: #1e3a8a; }}
     .ai-tile-k {{
-      font-size: 9.1px;
+      font-size: 8.8px;
       font-weight: 700;
-      color: var(--text-sub);
+      color: #475569;
       white-space: nowrap;
     }}
     .ai-tile-v {{
-      font-size: 18px;
+      font-size: 16.5px;
       font-weight: 800;
-      line-height: 1.1;
+      line-height: 1.12;
       letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums;
-      color: var(--navy);
+      color: #0f172a;
     }}
-    .ai-tile.tile-a .ai-tile-v {{ color: var(--emerald); }}
-    .ai-tile.tile-b .ai-tile-v {{ color: var(--orange); }}
+    .ai-tile.tile-a .ai-tile-v {{ color: #059669; }}
+    .ai-tile.tile-b .ai-tile-v {{ color: #ea580c; }}
+    .ai-tile.tile-tot .ai-tile-v {{ color: #1e3a8a; }}
     .ai-tile-bar {{
       width: 100%;
       height: 4px;
@@ -5464,46 +5426,58 @@ def build_solar_html_report_bytes(
       margin-top: 2px;
     }}
     .ai-tile-fill {{ height: 100%; border-radius: 999px; }}
-
-    .method-grid {{
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 9px;
-    }}
-    .method-card {{
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 13px;
-      background: var(--surface-subtle);
-    }}
-    .method-head {{
-      font-size: 10.6px;
-      font-weight: 800;
-      color: var(--navy);
-      border-bottom: 1px solid var(--border-strong);
-      padding-bottom: 4px;
-      margin-bottom: 6px;
-    }}
-    .method-list {{
-      margin: 0;
-      padding: 0;
-      list-style: none;
+    .annual-sub-strip {{
       display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 9.5px;
-      color: #334155;
-      line-height: 1.42;
-    }}
-    .method-list li {{
-      display: grid;
-      grid-template-columns: 98px minmax(0, 1fr);
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
-      align-items: baseline;
+      font-size: 8.8px;
+      color: #475569;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 5px;
+      font-variant-numeric: tabular-nums;
     }}
-    .method-list li strong {{
-      color: var(--navy);
+    .annual-sub-strip strong {{ color: #0f172a; }}
+
+    /* Page 3 — 3. 입력 기준과 계산 방법 2열 엔지니어링 표 (항목 | 적용 기준) */
+    table.spec-table {{
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid #cbd5e1;
+      font-size: 8.9px;
+      background: #ffffff;
+    }}
+    table.spec-table th, table.spec-table td {{
+      border: 1px solid #cbd5e1;
+      padding: 4.5px 8px;
+      text-align: left;
+      line-height: 1.38;
+      vertical-align: top;
+    }}
+    table.spec-table thead th {{
+      background: #eef2f9;
+      color: #1e3a8a;
+      font-weight: 800;
+      font-size: 8.9px;
+    }}
+    table.spec-table td.spec-k {{
+      width: 23%;
+      background: #f8fafc;
+      color: #1e3a8a;
+      font-weight: 700;
       white-space: nowrap;
+    }}
+    table.spec-table td.spec-v {{
+      width: 77%;
+      color: #0f172a;
+    }}
+    table.spec-table tr.spec-group td {{
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: 800;
+      font-size: 8.7px;
+      padding: 3.5px 8px;
     }}
 
     @media print {{
@@ -5517,11 +5491,13 @@ def build_solar_html_report_bytes(
       }}
       .report-page {{
         width: 100%;
-        height: 277mm;
         min-height: 277mm;
         max-height: 277mm;
+        height: 277mm;
+        background: #ffffff;
         margin: 0;
-        padding: 1.5mm 2mm 1.5mm 2mm;
+        padding: 14px 16px;
+        box-sizing: border-box;
         border: none;
         border-radius: 0;
         box-shadow: none;
@@ -5533,15 +5509,13 @@ def build_solar_html_report_bytes(
         page-break-after: auto;
         break-after: auto;
       }}
-      .p1-banner {{ padding: 8px 12px; margin-bottom: 7px; }}
-      .p1-banner .report-title[contenteditable="true"] {{
+      .sfe-title[contenteditable="true"] {{
         background: transparent !important;
         box-shadow: none !important;
       }}
-      .plan-card, .kpi-card, .season-card, .chart-box {{ box-shadow: none; }}
-      .plan-card img {{ width: 100%; height: auto; max-height: 92mm; object-fit: contain; }}
+      .plan-box img {{ width: 100%; height: auto; max-height: 92mm; object-fit: contain; }}
       .season-img-wrap img {{ width: 100%; height: auto; max-height: 62mm; object-fit: contain; }}
-      .chart-box img {{ width: 100%; height: auto; max-height: 88mm; object-fit: contain; }}
+      .chart-box img {{ width: 100%; height: auto; max-height: 92mm; object-fit: contain; }}
     }}
   </style>
 </head>
@@ -5550,7 +5524,7 @@ def build_solar_html_report_bytes(
   <div class="screen-toolbar no-print">
     <div class="toolbar-left">
       <div class="toolbar-title">스마트팜 온실 3D 일영 분석 리포트 · 인터랙티브 3D + A4 세로 3쪽 인쇄/PDF</div>
-      <div class="toolbar-hint">Page 1 배너 제목을 클릭하면 직접 수정할 수 있습니다 · 인쇄(Ctrl+P) 시 3D 뷰어는 자동 제외되고 A4 세로 3쪽 리포트만 출력됩니다.</div>
+      <div class="toolbar-hint">Page 1 제목을 클릭하면 직접 수정할 수 있습니다 · 인쇄(Ctrl+P) 시 3D 뷰어는 자동 제외되고 A4 세로 3쪽 엔지니어링 보고서만 출력됩니다.</div>
     </div>
     <button type="button" class="print-btn" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
   </div>
@@ -5615,40 +5589,38 @@ def build_solar_html_report_bytes(
     </section>
 
     <!-- ================================================================== -->
-    <!-- PAGE 1 / 03 : 온실 배치와 재배면적 요약                              -->
+    <!-- PAGE 1 / 03 : 온실 배치와 재배면적 요약 (A4 세로 1열 스택)           -->
     <!-- ================================================================== -->
     <section class="report-page" id="page-1">
       <div>
-        <header class="p1-banner">
-          <div style="flex:1 1 auto; min-width:0;">
-            <div class="eyebrow">SMARTFARM GREENHOUSE 3D SOLAR SHADOW REPORT · PAGE 01 / 03</div>
-            <h1 class="report-title" id="solar-report-title" contenteditable="true" spellcheck="false" title="클릭하여 리포트 제목을 직접 수정할 수 있습니다">{html.escape(title_clean)}</h1>
-            <p class="page-sub">
-              <strong>프로젝트:</strong> {html.escape(cfg.project_name)} &nbsp;·&nbsp;
-              <strong>부지 위치:</strong> 위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (UTC{tz_sign}{cfg.tz_offset:g}) &nbsp;·&nbsp;
-              <strong>장축 방위각:</strong> {cfg.axis_deg:.1f}° &nbsp;·&nbsp;
-              <strong>분석 연도:</strong> {cfg.analysis_year}년
-            </p>
+        <header class="sfe-header">
+          <div class="sfe-header-left">
+            <div class="sfe-eyebrow">3D 일영 분석 및 배치 검토</div>
+            <h1 class="sfe-title" id="solar-report-title" contenteditable="true" spellcheck="false" title="클릭하여 리포트 제목을 직접 수정할 수 있습니다">{html.escape(title_clean)}</h1>
           </div>
-          <div class="header-meta-dark">
-            <div><strong>01. 온실 배치와 재배면적 요약</strong></div>
-            <div>원본: {html.escape(source_name)}</div>
-            <div>작성일: {html.escape(generated_at)}</div>
-          </div>
+          <div class="sfe-brand">SMART FARM ENGINEERING</div>
         </header>
+        <div class="sfe-meta-line">
+          <span><strong>부지 위치:</strong> 위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (UTC{tz_sign}{cfg.tz_offset:g}) · <strong>장축 방위각:</strong> {cfg.axis_deg:.1f}° · <strong>분석 연도:</strong> {cfg.analysis_year}년</span>
+          <span>원본: {html.escape(source_name)} · 작성일: {html.escape(generated_at)}</span>
+        </div>
 
         <div class="page-body">
-          <div class="p1-top-grid">
-            <div class="plan-card">
-              <div class="card-cap">
-                <span>부지 전체 3D 입체 배치도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
-                <span style="color:#64748b;font-weight:600;font-size:9.6px;">{html.escape(layout_badge_txt)}</span>
-              </div>
-              <div class="plan-img-wrap">
-                <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />
-              </div>
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>1. 부지 전체 3D 입체 배치도 (SITE LAYOUT)</span>
+              <span class="sec-meta">{html.escape(layout_badge_txt)} · 진북 N↑</span>
             </div>
+            <div class="plan-box">
+              <img src="data:image/png;base64,{layout_b64}" alt="온실 3D 입체 배치도" />
+            </div>
+          </div>
 
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>2. 시설 면적 및 구역 요약 (AREA SUMMARY)</span>
+              <span class="sec-meta">총 시설 {site_total_m2:,.0f}㎡ · 순재배 {net_share_pct:.0f}%</span>
+            </div>
             <div class="kpi-stack">
               <div class="kpi-card tone-navy">
                 <div class="kpi-head">
@@ -5659,7 +5631,7 @@ def build_solar_html_report_bytes(
                 <div class="kpi-s">약 {_m2_to_pyeong(site_total_m2):,.1f} 평 · 순재배 {net_share_pct:.0f}% · 관리동 {mgmt_share_pct:.0f}% · 복도 {corr_share_pct:.0f}%</div>
                 <div class="kpi-bar-track">
                   <div class="kpi-bar-seg" style="width:{net_share_pct:.1f}%;background:#059669;"></div>
-                  <div class="kpi-bar-seg" style="width:{mgmt_share_pct:.1f}%;background:#0f172a;"></div>
+                  <div class="kpi-bar-seg" style="width:{mgmt_share_pct:.1f}%;background:#1e3a8a;"></div>
                   <div class="kpi-bar-seg" style="width:{corr_share_pct:.1f}%;background:#94a3b8;"></div>
                 </div>
               </div>
@@ -5693,7 +5665,7 @@ def build_solar_html_report_bytes(
                 <div class="kpi-v">{mgmt_area_m2:,.0f} ㎡</div>
                 <div class="kpi-s">약 {_m2_to_pyeong(mgmt_area_m2):,.1f} 평 · {html.escape(side_kr)} ({html.escape(align_kr)})</div>
                 <div class="kpi-bar-track">
-                  <div class="kpi-bar-fill" style="width:{mgmt_share_pct:.1f}%;background:#0f172a;"></div>
+                  <div class="kpi-bar-fill" style="width:{mgmt_share_pct:.1f}%;background:#1e3a8a;"></div>
                 </div>
               </div>
               <div class="kpi-card tone-emerald">
@@ -5721,78 +5693,84 @@ def build_solar_html_report_bytes(
             </div>
           </div>
 
-          <table class="rep-table">
-            <thead>
-              <tr>
-                <th>구분</th>
-                <th>치수 (폭 × 길이)</th>
-                <th class="num">바닥 면적 (㎡ / 평)</th>
-                <th class="num">순재배면적 (㎡)</th>
-                <th class="num">연간 하루 평균 음영 시간</th>
-                <th class="num">연간 09–15시 음영률</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="zone-marker" style="background:#059669;"></span><strong>재배구역 A (하부)</strong></td>
-                <td>{za_w:.1f} m × {za_l:.1f} m</td>
-                <td class="num">{area_a_m2:,.1f} ㎡ ({_m2_to_pyeong(area_a_m2):,.1f} 평)</td>
-                <td class="num">{area_a_m2:,.1f} ㎡</td>
-                <td class="num">
-                  <div class="tbl-bar-cell">
-                    <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_a:.1f}%;background:#059669;"></div></div>
-                    <span class="tbl-bar-val" style="color:#047857;">{ann_min_a:.1f} 분/일</span>
-                  </div>
-                </td>
-                <td class="num" style="color:#047857;font-weight:700;">{ann_core_a:.2f} %</td>
-              </tr>
-              <tr>
-                <td><span class="zone-marker" style="background:#ea580c;"></span><strong>재배구역 B (상부)</strong></td>
-                <td>{zb_w:.1f} m × {zb_l:.1f} m</td>
-                <td class="num">{area_b_m2:,.1f} ㎡ ({_m2_to_pyeong(area_b_m2):,.1f} 평)</td>
-                <td class="num">{area_b_m2:,.1f} ㎡</td>
-                <td class="num">
-                  <div class="tbl-bar-cell">
-                    <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_b:.1f}%;background:#ea580c;"></div></div>
-                    <span class="tbl-bar-val" style="color:#c2410c;">{ann_min_b:.1f} 분/일</span>
-                  </div>
-                </td>
-                <td class="num" style="color:#c2410c;font-weight:700;">{ann_core_b:.2f} %</td>
-              </tr>
-              <tr>
-                <td><span class="zone-marker" style="background:#cbd5e1;border:1px solid #94a3b8;"></span>중앙 복도 (비재배 구간)</td>
-                <td>{cfg.w_site:.1f} m × {cfg.corridor_w_m:.1f} m</td>
-                <td class="num">{corridor_m2:,.1f} ㎡ ({_m2_to_pyeong(corridor_m2):,.1f} 평)</td>
-                <td class="num">0.0 ㎡ (분석 제외)</td>
-                <td class="num">-</td>
-                <td class="num">-</td>
-              </tr>
-              <tr class="total-row">
-                <td>재배동 합계 (순재배 기준)</td>
-                <td>{cfg.w_site:.1f} m × {cfg.l_site:.1f} m</td>
-                <td class="num">{gh_total_m2:,.1f} ㎡ ({_m2_to_pyeong(gh_total_m2):,.1f} 평)</td>
-                <td class="num">{net_crop_m2:,.1f} ㎡</td>
-                <td class="num">
-                  <div class="tbl-bar-cell">
-                    <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_tot:.1f}%;background:#0f172a;"></div></div>
-                    <span class="tbl-bar-val">{ann_min_tot:.1f} 분/일</span>
-                  </div>
-                </td>
-                <td class="num">{ann_core_tot:.2f} %</td>
-              </tr>
-              <tr>
-                <td><span class="zone-marker" style="background:#0f172a;"></span>관리동 (음영 유발 구조물)</td>
-                <td>{mgmt_w_actual:.1f} m × {mgmt_l_actual:.1f} m (H={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m)</td>
-                <td class="num">{mgmt_area_m2:,.1f} ㎡ ({_m2_to_pyeong(mgmt_area_m2):,.1f} 평)</td>
-                <td class="num">-</td>
-                <td class="num">-</td>
-                <td class="num">-</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>3. 구역별 치수 · 면적 · 음영 비교 (SHADOW SUMMARY)</span>
+              <span class="sec-meta">연간 {ak['n_days']}일 기준</span>
+            </div>
+            <table class="rep-table">
+              <thead>
+                <tr>
+                  <th>구분</th>
+                  <th>치수 (폭 × 길이)</th>
+                  <th class="num">바닥 면적 (㎡ / 평)</th>
+                  <th class="num">순재배면적 (㎡)</th>
+                  <th class="num">연간 하루 평균 음영 시간</th>
+                  <th class="num">연간 09–15시 음영률</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="zone-marker" style="background:#059669;"></span><strong>재배구역 A (하부)</strong></td>
+                  <td>{za_w:.1f} m × {za_l:.1f} m</td>
+                  <td class="num">{area_a_m2:,.1f} ㎡ ({_m2_to_pyeong(area_a_m2):,.1f} 평)</td>
+                  <td class="num">{area_a_m2:,.1f} ㎡</td>
+                  <td class="num">
+                    <div class="tbl-bar-cell">
+                      <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_a:.1f}%;background:#059669;"></div></div>
+                      <span class="tbl-bar-val" style="color:#047857;">{ann_min_a:.1f} 분/일</span>
+                    </div>
+                  </td>
+                  <td class="num" style="color:#047857;font-weight:700;">{ann_core_a:.2f} %</td>
+                </tr>
+                <tr>
+                  <td><span class="zone-marker" style="background:#ea580c;"></span><strong>재배구역 B (상부)</strong></td>
+                  <td>{zb_w:.1f} m × {zb_l:.1f} m</td>
+                  <td class="num">{area_b_m2:,.1f} ㎡ ({_m2_to_pyeong(area_b_m2):,.1f} 평)</td>
+                  <td class="num">{area_b_m2:,.1f} ㎡</td>
+                  <td class="num">
+                    <div class="tbl-bar-cell">
+                      <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_b:.1f}%;background:#ea580c;"></div></div>
+                      <span class="tbl-bar-val" style="color:#c2410c;">{ann_min_b:.1f} 분/일</span>
+                    </div>
+                  </td>
+                  <td class="num" style="color:#c2410c;font-weight:700;">{ann_core_b:.2f} %</td>
+                </tr>
+                <tr>
+                  <td><span class="zone-marker" style="background:#cbd5e1;border:1px solid #94a3b8;"></span>중앙 복도 (비재배 구간)</td>
+                  <td>{cfg.w_site:.1f} m × {cfg.corridor_w_m:.1f} m</td>
+                  <td class="num">{corridor_m2:,.1f} ㎡ ({_m2_to_pyeong(corridor_m2):,.1f} 평)</td>
+                  <td class="num">0.0 ㎡ (제외)</td>
+                  <td class="num">-</td>
+                  <td class="num">-</td>
+                </tr>
+                <tr class="total-row">
+                  <td>재배동 합계 (순재배 기준)</td>
+                  <td>{cfg.w_site:.1f} m × {cfg.l_site:.1f} m</td>
+                  <td class="num">{gh_total_m2:,.1f} ㎡ ({_m2_to_pyeong(gh_total_m2):,.1f} 평)</td>
+                  <td class="num">{net_crop_m2:,.1f} ㎡</td>
+                  <td class="num">
+                    <div class="tbl-bar-cell">
+                      <div class="tbl-bar-track"><div class="tbl-bar-fill" style="width:{bar_pct_tot:.1f}%;background:#1e3a8a;"></div></div>
+                      <span class="tbl-bar-val">{ann_min_tot:.1f} 분/일</span>
+                    </div>
+                  </td>
+                  <td class="num">{ann_core_tot:.2f} %</td>
+                </tr>
+                <tr>
+                  <td><span class="zone-marker" style="background:#1e3a8a;"></span>관리동 (음영 유발 구조물)</td>
+                  <td>{mgmt_w_actual:.1f} m × {mgmt_l_actual:.1f} m (H={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m)</td>
+                  <td class="num">{mgmt_area_m2:,.1f} ㎡ ({_m2_to_pyeong(mgmt_area_m2):,.1f} 평)</td>
+                  <td class="num">-</td>
+                  <td class="num">-</td>
+                  <td class="num">-</td>
+                </tr>
+              </tbody>
+            </table>
 
-          <div class="summary-strip">
-            <strong>배치 및 구역별 음영 차이 요약:</strong> {layout_summary_txt}
+            <div class="summary-strip">
+              <strong>배치 및 구역별 음영 차이 요약:</strong> {layout_summary_txt}
+            </div>
           </div>
         </div>
       </div>
@@ -5808,45 +5786,63 @@ def build_solar_html_report_bytes(
     <!-- ================================================================== -->
     <section class="report-page" id="page-2">
       <div>
-        <header class="page-header">
-          <div>
-            <div class="eyebrow">SEASONAL CUMULATIVE SHADOW HEATMAPS · 0.5m × 0.5m GRID · PAGE 02 / 03</div>
-            <h2 class="page-title">절기별 누적 음영과 최대 음영 시각 ({cfg.analysis_year}년)</h2>
-            <p class="page-sub">춘분(03.21) · 하지(06.21) · 추분(09.23) · 동지(12.22) 0.5m 격자 5분 간격 누적 음영 분포 및 A·B 구역 최대 음영 시점 비교</p>
+        <header class="sfe-header">
+          <div class="sfe-header-left">
+            <div class="sfe-eyebrow">3D 일영 분석 · 절기별 누적 음영</div>
+            <h2 class="sfe-title">절기별 누적 음영과 최대 음영 시각 ({cfg.analysis_year}년)</h2>
           </div>
-          <div class="header-meta">
-            <div><strong>02. 절기별 누적 음영도 (2×2)</strong></div>
-            <div>최저 보정고도 필터: ≥ {cfg.limit_deg:.0f}°</div>
-          </div>
+          <div class="sfe-brand">SMART FARM ENGINEERING</div>
         </header>
+        <div class="sfe-meta-line">
+          <span>춘분(03.21) · 하지(06.21) · 추분(09.23) · 동지(12.22) · 0.5m 격자 5분 간격 누적 음영 분포 및 A·B 구역 최대 음영 시점</span>
+          <span>최저 보정고도 필터: ≥ {cfg.limit_deg:.0f}°</span>
+        </div>
 
         <div class="page-body">
-          <div class="legend-bar">
-            <div class="legend-chips">
-              <span class="chip-item"><span class="chip-swatch mgmt-hatch"></span>관리동</span>
-              <span class="chip-item"><span class="chip-swatch" style="background:#e2e8f0;border-color:#64748b;"></span>복도 (분석 제외)</span>
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>1. 하루 누적 음영 범례 (LEGEND)</span>
+              <span class="sec-meta">0.5m × 0.5m 격자 · 0 ~ 180분 이상</span>
             </div>
-            <div class="colorbar-group">
-              <span class="colorbar-title">하루 누적 음영 시간</span>
-              <div class="colorbar-wrap">
-                <div class="colorbar-grad"></div>
-                <div class="colorbar-ticks">
-                  <span>0분</span>
-                  <span>45분</span>
-                  <span>90분</span>
-                  <span>135분</span>
-                  <span>180분 이상</span>
+            <div class="legend-bar">
+              <div class="legend-chips">
+                <span class="chip-item"><span class="chip-swatch mgmt-hatch"></span>관리동</span>
+                <span class="chip-item"><span class="chip-swatch" style="background:#e2e8f0;border-color:#64748b;"></span>복도 (제외)</span>
+              </div>
+              <div class="colorbar-group">
+                <span class="colorbar-title">누적 음영 시간</span>
+                <div class="colorbar-wrap">
+                  <div class="colorbar-grad"></div>
+                  <div class="colorbar-ticks">
+                    <span>0분</span>
+                    <span>45분</span>
+                    <span>90분</span>
+                    <span>135분</span>
+                    <span>180분 이상</span>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="season-grid">
-            {''.join(season_cards_html)}
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>2. 절기별 누적 음영도 (SEASONAL HEATMAPS)</span>
+              <span class="sec-meta">4대 절기 2×2 비교</span>
+            </div>
+            <div class="season-grid">
+              {''.join(season_cards_html)}
+            </div>
           </div>
 
-          <div class="summary-strip">
-            {peak90_summary_html}
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>3. 집중 음영 시간대 요약 (PEAK 90% WINDOW)</span>
+              <span class="sec-meta">최대 음영 면적 90% 이상 구간</span>
+            </div>
+            <div class="summary-strip" style="margin-top:0;">
+              {peak90_summary_html}
+            </div>
           </div>
         </div>
       </div>
@@ -5862,72 +5858,117 @@ def build_solar_html_report_bytes(
     <!-- ================================================================== -->
     <section class="report-page" id="page-3">
       <div>
-        <header class="page-header">
-          <div>
-            <div class="eyebrow">HOURLY SHADOW RATIO &amp; METHODOLOGY · PAGE 03 / 03</div>
-            <h2 class="page-title">시간대별 음영률 그래프와 분석 기준</h2>
-            <p class="page-sub">기준일 {chart_date.isoformat()} ({html.escape(chart_date_label)}) 시간대별 A·B 구역 음영률 추이, 연간 09:00~15:00 비교 및 천문·기하 산정 기준</p>
+        <header class="sfe-header">
+          <div class="sfe-header-left">
+            <div class="sfe-eyebrow">3D 일영 분석 · 시간대별 추이 및 산정 기준</div>
+            <h2 class="sfe-title">시간대별 음영률 그래프와 분석 기준</h2>
           </div>
-          <div class="header-meta">
-            <div><strong>03. 시간대별 곡선 · 분석 기준</strong></div>
-            <div>연간 {ak['n_days']}일 시뮬레이션</div>
-          </div>
+          <div class="sfe-brand">SMART FARM ENGINEERING</div>
         </header>
+        <div class="sfe-meta-line">
+          <span>기준일 <strong>{chart_date.isoformat()} ({html.escape(chart_date_label)})</strong> 시간대별 A·B 구역 음영률 추이, 연간 09:00–15:00 비교 및 산정 기준</span>
+          <span>연간 {ak['n_days']}일 시뮬레이션</span>
+        </div>
 
         <div class="page-body">
-          <div class="chart-box">
-            <img src="data:image/png;base64,{hourly_ab_b64}" alt="시간대별 A·B 구역 음영률 꺾은선 그래프" />
-          </div>
-
-          <div class="annual-infographic">
-            <div>
-              <div class="ai-title">연간 비교 — 핵심 일조 시간대(09:00~15:00) 평균 음영률 ({cfg.analysis_year}년 {ak['n_days']}일)</div>
-              <div class="ai-sub">
-                연간 전일(일출~일몰) 평균 음영률 <strong style="color:#ffffff;">{ak['annual_daylight_avg_ratio_pct']:.2f}%</strong> ·
-                최대 음영일 <strong style="color:#fde68a;">{html.escape(ak['annual_max_ratio_day'])}</strong> ·
-                연간 최대 그림자 도달 <strong style="color:#6ee7b7;">{ak['annual_max_reach_m']:.1f}m</strong>
-              </div>
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>1. 시간대별 음영률 추이 (HOURLY SHADOW RATIO)</span>
+              <span class="sec-meta">{chart_date.isoformat()} · 10분 간격</span>
             </div>
-            <div class="ai-tiles">
-              <div class="ai-tile tile-a">
-                <span class="ai-tile-k">A 구역 (09–15시 평균)</span>
-                <span class="ai-tile-v">{ann_core_a:.2f}%</span>
-                <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_a:.1f}%;background:#059669;"></div></div>
-              </div>
-              <div class="ai-tile tile-b">
-                <span class="ai-tile-k">B 구역 (09–15시 평균)</span>
-                <span class="ai-tile-v">{ann_core_b:.2f}%</span>
-                <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_b:.1f}%;background:#ea580c;"></div></div>
-              </div>
-              <div class="ai-tile tile-tot">
-                <span class="ai-tile-k">재배동 전체 (09–15시)</span>
-                <span class="ai-tile-v">{ann_core_tot:.2f}%</span>
-                <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_tot:.1f}%;background:#0284c7;"></div></div>
-              </div>
+            <div class="chart-box">
+              <img src="data:image/png;base64,{hourly_ab_b64}" alt="시간대별 A·B 구역 음영률 꺾은선 그래프" />
             </div>
           </div>
 
-          <div class="method-grid">
-            <div class="method-card">
-              <div class="method-head">입력 기준 (부지 · 건축 제원)</div>
-              <ul class="method-list">
-                <li><strong>위치</strong>위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (표준시 UTC{tz_sign}{cfg.tz_offset:g})</li>
-                <li><strong>방위</strong>부지 장축(+X폭 방향) 방위각 {cfg.axis_deg:.1f}° (90°=동서 배치, 상단 진북 N)</li>
-                <li><strong>관리동 높이</strong>처마 {cfg.mgmt_eave_h_m:.2f}m / 최고점(용마루) {cfg.mgmt_ridge_h_m:.2f}m · {html.escape(side_kr)} {html.escape(align_kr)}</li>
-                <li><strong>지붕</strong>온실 스팬 {cfg.arch_span_m:.1f}m (측고 {cfg.arch_eave_h_m:.2f}m / 지붕고 {cfg.arch_roof_h_m:.2f}m), 관리동 박공지붕 3D 정점 투영</li>
-                <li><strong>재배구역</strong>전체 {cfg.w_site:.1f}×{cfg.l_site:.1f}m 중 중앙 복도 {cfg.corridor_w_m:.1f}m 제외 → A({area_a_m2:,.0f}㎡)·B({area_b_m2:,.0f}㎡) 분할</li>
-              </ul>
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>2. 연간 비교 (09:00–15:00 평균)</span>
+              <span class="sec-meta">{cfg.analysis_year}년 {ak['n_days']}일 기준</span>
             </div>
-            <div class="method-card">
-              <div class="method-head">계산 방법 및 적용 범위</div>
-              <ul class="method-list">
-                <li><strong>태양 위치 계산식</strong>NOAA/SPA 근사 천문 알고리즘 (율리우스일·황도경사·균시차·대기굴절 보정)</li>
-                <li><strong>시간 기준</strong>현지 표준시(UTC{tz_sign}{cfg.tz_offset:g}), 일출·일몰 기하고도 -0.833°, 보정고도 ≥ {cfg.limit_deg:.0f}° 유효 음영 집계</li>
-                <li><strong>음영 면적 산정</strong>3D 정점 지면 투영 Convex Hull + Sutherland-Hodgman 해석적 클리핑 (히트맵 0.5m 격자·5분 누적)</li>
-                <li><strong>연간·절기 집계</strong>4대 절기 10분 간격, 연간 {ak['n_days']}일 15분 간격 정량 집계 (전일 및 09:00~15:00 구간)</li>
-                <li><strong>제외 범위</strong>중앙 복도(비재배), 온실 골조·피복재 국부 차광, 운량·기상 산란 및 주변 지형/인접 건물 음영 제외</li>
-              </ul>
+            <div class="annual-summary-box">
+              <div class="ai-tiles">
+                <div class="ai-tile tile-a">
+                  <span class="ai-tile-k">A 구역 (09–15시 평균)</span>
+                  <span class="ai-tile-v">{ann_core_a:.2f}%</span>
+                  <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_a:.1f}%;background:#059669;"></div></div>
+                </div>
+                <div class="ai-tile tile-b">
+                  <span class="ai-tile-k">B 구역 (09–15시 평균)</span>
+                  <span class="ai-tile-v">{ann_core_b:.2f}%</span>
+                  <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_b:.1f}%;background:#ea580c;"></div></div>
+                </div>
+                <div class="ai-tile tile-tot">
+                  <span class="ai-tile-k">재배동 전체 (09–15시)</span>
+                  <span class="ai-tile-v">{ann_core_tot:.2f}%</span>
+                  <div class="ai-tile-bar"><div class="ai-tile-fill" style="width:{core_bar_tot:.1f}%;background:#1e3a8a;"></div></div>
+                </div>
+              </div>
+              <div class="annual-sub-strip">
+                <span>연간 전일(일출~일몰) 평균 음영률: <strong>{ak['annual_daylight_avg_ratio_pct']:.2f}%</strong></span>
+                <span>최대 음영일: <strong>{html.escape(ak['annual_max_ratio_day'])}</strong></span>
+                <span>연간 최대 그림자 도달 거리: <strong>{ak['annual_max_reach_m']:.1f} m</strong></span>
+              </div>
             </div>
+          </div>
+
+          <div class="sec-block">
+            <div class="sec-bar">
+              <span>3. 입력 기준과 계산 방법 (METHODOLOGY)</span>
+              <span class="sec-meta">NOAA/SPA · 3D 정점 투영 클리핑</span>
+            </div>
+            <table class="spec-table">
+              <thead>
+                <tr>
+                  <th>항목</th>
+                  <th>적용 기준 및 산정 방법</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="spec-group"><td colspan="2">부지 · 건축 입력 제원</td></tr>
+                <tr>
+                  <td class="spec-k">부지 위치 / 표준시</td>
+                  <td class="spec-v">위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (현지 표준시 UTC{tz_sign}{cfg.tz_offset:g})</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">부지 방위각</td>
+                  <td class="spec-v">장축(+X폭 방향) 방위각 {cfg.axis_deg:.1f}° (90° = 동서 배치, 평면 상단 진북 N↑)</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">관리동 제원 · 배치</td>
+                  <td class="spec-v">{mgmt_w_actual:.1f}m × {mgmt_l_actual:.1f}m, 처마 {cfg.mgmt_eave_h_m:.2f}m / 최고점(용마루) {cfg.mgmt_ridge_h_m:.2f}m · {html.escape(side_kr)} {html.escape(align_kr)}</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">지붕 및 구조 형상</td>
+                  <td class="spec-v">온실 스팬 {cfg.arch_span_m:.1f}m (측고 {cfg.arch_eave_h_m:.2f}m / 지붕고 {cfg.arch_roof_h_m:.2f}m), 관리동 박공지붕 3D 정점 투영</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">재배구역 분할</td>
+                  <td class="spec-v">전체 {cfg.w_site:.1f}×{cfg.l_site:.1f}m 중 중앙 복도 {cfg.corridor_w_m:.1f}m 제외 → A({area_a_m2:,.0f}㎡) · B({area_b_m2:,.0f}㎡) 분할</td>
+                </tr>
+                <tr class="spec-group"><td colspan="2">천문 · 기하 계산 방법 및 적용 범위</td></tr>
+                <tr>
+                  <td class="spec-k">태양 위치 계산식</td>
+                  <td class="spec-v">NOAA/SPA 근사 천문 알고리즘 (율리우스일 · 황도경사 · 균시차 · 대기굴절 보정)</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">시간 · 고도 필터</td>
+                  <td class="spec-v">현지 표준시(UTC{tz_sign}{cfg.tz_offset:g}), 일출·일몰 기하고도 -0.833°, 보정고도 ≥ {cfg.limit_deg:.0f}° 유효 음영 집계</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">음영 면적 산정</td>
+                  <td class="spec-v">3D 정점 지면 투영 Convex Hull + Sutherland-Hodgman 해석적 클리핑 (히트맵 0.5m 격자 · 5분 누적)</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">연간 · 절기 집계</td>
+                  <td class="spec-v">4대 절기 10분 간격, 연간 {ak['n_days']}일 15분 간격 정량 집계 (전일 및 09:00–15:00 핵심 일조 구간)</td>
+                </tr>
+                <tr>
+                  <td class="spec-k">분석 제외 범위</td>
+                  <td class="spec-v">중앙 복도(비재배), 온실 골조·피복재 국부 차광, 운량·기상 산란 및 주변 지형/인접 건물 음영 제외</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
