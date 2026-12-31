@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import html
 import io
+import json
 import math
 import re
 from typing import Any
@@ -28,12 +29,14 @@ try:
     import matplotlib
 
     matplotlib.use("Agg")
+    from matplotlib.colors import LinearSegmentedColormap
     import matplotlib.pyplot as plt
     from matplotlib.patches import Polygon as MplPolygon
     from matplotlib.patches import Rectangle as MplRectangle
 
     MPL_SOLAR_AVAILABLE = True
 except Exception:
+    LinearSegmentedColormap = None  # type: ignore[assignment]
     plt = None  # type: ignore[assignment]
     MplPolygon = None  # type: ignore[assignment]
     MplRectangle = None  # type: ignore[assignment]
@@ -927,6 +930,38 @@ def compute_instant_shadow(
     }
 
 
+def _compute_peak90_window_str(rows: list[dict[str, Any]], key: str, step_min: int) -> str:
+    """최대 음영 면적의 90% 이상 가려지는 시간대 구간 문자열을 생성합니다."""
+    if not rows:
+        return "음영 없음"
+    max_v = max(float(r.get(key, 0.0)) for r in rows)
+    if max_v <= 1e-3:
+        return "음영 없음"
+    thresh = max_v * 0.90
+    hit_mins = [float(r["minute"]) for r in rows if float(r.get(key, 0.0)) >= thresh]
+    if not hit_mins:
+        return "음영 없음"
+    runs: list[tuple[float, float]] = []
+    run_s = hit_mins[0]
+    run_e = hit_mins[0]
+    gap_lim = float(step_min) * 1.5
+    for m_v in hit_mins[1:]:
+        if m_v - run_e <= gap_lim:
+            run_e = m_v
+        else:
+            runs.append((run_s, run_e))
+            run_s = m_v
+            run_e = m_v
+    runs.append((run_s, run_e))
+    parts: list[str] = []
+    for s_m, e_m in runs:
+        if abs(e_m - s_m) < 1e-3:
+            parts.append(f"{minutes_to_hhmm(s_m)} 전후")
+        else:
+            parts.append(f"{minutes_to_hhmm(s_m)}~{minutes_to_hhmm(e_m)}")
+    return ", ".join(parts)
+
+
 def _evaluate_day_series(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
@@ -942,14 +977,30 @@ def _evaluate_day_series(
             "ephemeris": eph,
             "rows": [],
             "avg_shadow_min_per_day": 0.0,
+            "avg_shadow_min_a": 0.0,
+            "avg_shadow_min_b": 0.0,
             "daylight_avg_ratio_pct": 0.0,
+            "daylight_avg_ratio_a_pct": 0.0,
+            "daylight_avg_ratio_b_pct": 0.0,
             "core_09_15_avg_ratio_pct": 0.0,
+            "core_09_15_avg_ratio_a_pct": 0.0,
+            "core_09_15_avg_ratio_b_pct": 0.0,
             "max_ratio_pct": 0.0,
             "max_area_m2": 0.0,
             "max_reach_m": 0.0,
+            "peak_total_time_str": "-",
+            "peak_a_time_str": "-",
+            "peak_a_area_m2": 0.0,
+            "peak_a_ratio_pct": 0.0,
+            "peak_b_time_str": "-",
+            "peak_b_area_m2": 0.0,
+            "peak_b_ratio_pct": 0.0,
+            "peak90_window_str": "음영 없음",
+            "peak90_a_window_str": "음영 없음",
+            "peak90_b_window_str": "음영 없음",
         }
 
-    # 10분 등간격 (00:00~23:50 중 일출~일몰 구간)
+    # 등간격 (00:00~23:50 중 일출~일몰 구간)
     start_m = math.ceil(sr / step_min) * step_min
     end_m = math.floor(ss / step_min) * step_min
     if end_m < start_m:
@@ -960,13 +1011,26 @@ def _evaluate_day_series(
     pos = compute_solar_positions(target_date, sample_mins, cfg.lat, cfg.lon, cfg.tz_offset)
     rows: list[dict[str, Any]] = []
     tot_ratio_sum = 0.0
+    a_ratio_sum = 0.0
+    b_ratio_sum = 0.0
     tot_steps = 0
     core_ratio_sum = 0.0
+    core_a_ratio_sum = 0.0
+    core_b_ratio_sum = 0.0
     core_steps = 0
     weighted_shadow_min = 0.0
+    weighted_shadow_min_a = 0.0
+    weighted_shadow_min_b = 0.0
     max_ratio = 0.0
     max_area = 0.0
     max_reach = 0.0
+    peak_total_time = "-"
+    peak_a_time = "-"
+    peak_a_area = 0.0
+    peak_a_ratio = 0.0
+    peak_b_time = "-"
+    peak_b_area = 0.0
+    peak_b_ratio = 0.0
 
     for idx in range(len(sample_mins)):
         m_val = float(sample_mins[idx])
@@ -975,36 +1039,56 @@ def _evaluate_day_series(
         az = float(pos["az_deg"][idx])
         sh = compute_instant_shadow(cfg, geom, el_c, az)
         r_tot = float(sh["ratio_total_pct"])
+        r_a = float(sh["ratio_a_pct"])
+        r_b = float(sh["ratio_b_pct"])
         a_tot = float(sh["area_total_m2"])
+        a_a = float(sh["area_a_m2"])
+        a_b = float(sh["area_b_m2"])
         reach = float(sh["max_reach_m"])
+        t_str = minutes_to_hhmm(m_val)
 
         rows.append(
             {
                 "minute": m_val,
-                "time_str": minutes_to_hhmm(m_val),
+                "time_str": t_str,
                 "hour_float": m_val / 60.0,
                 "elev_geom_deg": round(el_g, 2),
                 "elev_corr_deg": round(el_c, 2),
                 "az_deg": round(az, 2),
-                "area_a_m2": round(sh["area_a_m2"], 2),
-                "area_b_m2": round(sh["area_b_m2"], 2),
+                "area_a_m2": round(a_a, 2),
+                "area_b_m2": round(a_b, 2),
                 "area_total_m2": round(a_tot, 2),
-                "ratio_a_pct": round(sh["ratio_a_pct"], 2),
-                "ratio_b_pct": round(sh["ratio_b_pct"], 2),
+                "ratio_a_pct": round(r_a, 2),
+                "ratio_b_pct": round(r_b, 2),
                 "ratio_total_pct": round(r_tot, 2),
                 "max_reach_m": round(reach, 2),
             }
         )
         tot_ratio_sum += r_tot
+        a_ratio_sum += r_a
+        b_ratio_sum += r_b
         tot_steps += 1
         weighted_shadow_min += (r_tot / 100.0) * float(step_min)
+        weighted_shadow_min_a += (r_a / 100.0) * float(step_min)
+        weighted_shadow_min_b += (r_b / 100.0) * float(step_min)
         if 540.0 <= m_val <= 900.0:  # 09:00 ~ 15:00
             core_ratio_sum += r_tot
+            core_a_ratio_sum += r_a
+            core_b_ratio_sum += r_b
             core_steps += 1
         if r_tot > max_ratio:
             max_ratio = r_tot
         if a_tot > max_area:
             max_area = a_tot
+            peak_total_time = t_str
+        if a_a > peak_a_area:
+            peak_a_area = a_a
+            peak_a_ratio = r_a
+            peak_a_time = t_str
+        if a_b > peak_b_area:
+            peak_b_area = a_b
+            peak_b_ratio = r_b
+            peak_b_time = t_str
         if reach > max_reach:
             max_reach = reach
 
@@ -1012,11 +1096,27 @@ def _evaluate_day_series(
         "ephemeris": eph,
         "rows": rows,
         "avg_shadow_min_per_day": weighted_shadow_min,
+        "avg_shadow_min_a": weighted_shadow_min_a,
+        "avg_shadow_min_b": weighted_shadow_min_b,
         "daylight_avg_ratio_pct": (tot_ratio_sum / tot_steps) if tot_steps > 0 else 0.0,
+        "daylight_avg_ratio_a_pct": (a_ratio_sum / tot_steps) if tot_steps > 0 else 0.0,
+        "daylight_avg_ratio_b_pct": (b_ratio_sum / tot_steps) if tot_steps > 0 else 0.0,
         "core_09_15_avg_ratio_pct": (core_ratio_sum / core_steps) if core_steps > 0 else 0.0,
+        "core_09_15_avg_ratio_a_pct": (core_a_ratio_sum / core_steps) if core_steps > 0 else 0.0,
+        "core_09_15_avg_ratio_b_pct": (core_b_ratio_sum / core_steps) if core_steps > 0 else 0.0,
         "max_ratio_pct": max_ratio,
         "max_area_m2": max_area,
         "max_reach_m": max_reach,
+        "peak_total_time_str": peak_total_time if max_area > 1e-3 else "-",
+        "peak_a_time_str": peak_a_time if peak_a_area > 1e-3 else "-",
+        "peak_a_area_m2": peak_a_area,
+        "peak_a_ratio_pct": peak_a_ratio,
+        "peak_b_time_str": peak_b_time if peak_b_area > 1e-3 else "-",
+        "peak_b_area_m2": peak_b_area,
+        "peak_b_ratio_pct": peak_b_ratio,
+        "peak90_window_str": _compute_peak90_window_str(rows, "area_total_m2", step_min),
+        "peak90_a_window_str": _compute_peak90_window_str(rows, "area_a_m2", step_min),
+        "peak90_b_window_str": _compute_peak90_window_str(rows, "area_b_m2", step_min),
     }
 
 
@@ -1187,11 +1287,23 @@ def compute_annual_365_summary(cfg_key: tuple[Any, ...], cfg: SolarSiteConfig) -
     n_days = (end_dt - start_dt).days + 1
 
     daily_rows: list[dict[str, Any]] = []
+    sum_min_a = 0.0
+    sum_min_b = 0.0
+    sum_day_a = 0.0
+    sum_day_b = 0.0
+    sum_core_a = 0.0
+    sum_core_b = 0.0
     # 연간 365일 해석적 클리핑 (15분 간격 -> 365일 전체 < 0.35초)
     for d_idx in range(n_days):
         cur_dt = start_dt + timedelta(days=d_idx)
         res = _evaluate_day_series(cfg, geom, cur_dt, step_min=15)
         eph = res["ephemeris"]
+        sum_min_a += float(res.get("avg_shadow_min_a", 0.0))
+        sum_min_b += float(res.get("avg_shadow_min_b", 0.0))
+        sum_day_a += float(res.get("daylight_avg_ratio_a_pct", 0.0))
+        sum_day_b += float(res.get("daylight_avg_ratio_b_pct", 0.0))
+        sum_core_a += float(res.get("core_09_15_avg_ratio_a_pct", 0.0))
+        sum_core_b += float(res.get("core_09_15_avg_ratio_b_pct", 0.0))
         daily_rows.append(
             {
                 "날짜": cur_dt.isoformat(),
@@ -1230,11 +1342,18 @@ def compute_annual_365_summary(cfg_key: tuple[Any, ...], cfg: SolarSiteConfig) -
         )
     monthly_df = pd.DataFrame(monthly_rows)
 
+    inv_days = 1.0 / max(1, n_days)
     annual_kpis = {
         "n_days": n_days,
         "annual_daylight_avg_ratio_pct": round(float(daily_df["하루 평균 음영률 (%)"].mean()), 2),
+        "annual_daylight_avg_ratio_a_pct": round(sum_day_a * inv_days, 2),
+        "annual_daylight_avg_ratio_b_pct": round(sum_day_b * inv_days, 2),
         "annual_core_09_15_avg_ratio_pct": round(float(daily_df["09–15시 평균 음영률 (%)"].mean()), 2),
+        "annual_core_09_15_avg_ratio_a_pct": round(sum_core_a * inv_days, 2),
+        "annual_core_09_15_avg_ratio_b_pct": round(sum_core_b * inv_days, 2),
         "annual_avg_shadow_min_per_day": round(float(daily_df["평균 음영 시간 (분/일)"].mean()), 1),
+        "annual_avg_shadow_min_a": round(sum_min_a * inv_days, 1),
+        "annual_avg_shadow_min_b": round(sum_min_b * inv_days, 1),
         "annual_max_ratio_day": str(daily_df.loc[daily_df["하루 평균 음영률 (%)"].idxmax(), "날짜"]),
         "annual_max_daylight_ratio_pct": round(float(daily_df["하루 평균 음영률 (%)"].max()), 2),
         "annual_max_reach_m": round(float(daily_df["최대 도달 거리 (m)"].max()), 1),
@@ -1445,20 +1564,23 @@ def build_solar_3d_figure(
         target_date.isoformat(), cfg.lat, cfg.lon, cfg.tz_offset
     )
     arc_pts_raw = eph.get("arc_points")
-    ax_pts, ay_pts, az_pts, arc_txt = [], [], [], []
+    ax_pts, ay_pts, az_pts, arc_txt, arc_mins = [], [], [], [], []
     if arc_pts_raw:
         for m_v, el_c, az_v in arc_pts_raw:
             vx, vy, vz = solar_vector_local(el_c, az_v, cfg.axis_deg)
             ax_pts.append(cx_site + vx * arc_r)
             ay_pts.append(cy_site + vy * arc_r)
             az_pts.append(max(0.0, vz * arc_r))
-            arc_txt.append(f"{minutes_to_hhmm(m_v)} · 고도 {el_c:.1f}° · 방위 {az_v:.1f}°")
+            arc_txt.append(f"{minutes_to_hhmm(m_v)} · 고도 {el_c:.1f}° · 방위 {az_v:.1f}° (클릭/드래그로 이동)")
+            arc_mins.append(round(float(m_v), 1))
     has_arc = len(ax_pts) >= 2
     fig.add_trace(
         go.Scatter3d(
             x=ax_pts, y=ay_pts, z=az_pts,
-            mode="lines",
-            line=dict(color="#f59e0b", width=4.0),
+            mode="lines+markers",
+            line=dict(color="#f59e0b", width=4.2),
+            marker=dict(size=3.2, color="#fbbf24", opacity=0.78),
+            customdata=arc_mins,
             text=arc_txt, hoverinfo="text",
             name=f"태양 궤적 ({target_date.isoformat()})",
             visible=has_arc, showlegend=has_arc,
@@ -1484,11 +1606,11 @@ def build_solar_3d_figure(
         go.Scatter3d(
             x=sun_pt_x, y=sun_pt_y, z=sun_pt_z,
             mode="markers+text",
-            marker=dict(size=10, color="#f59e0b", line=dict(color="#b45309", width=2)),
+            marker=dict(size=13, color="#f59e0b", line=dict(color="#b45309", width=2.5)),
             text=sun_pt_txt,
             textposition="top center",
-            textfont=dict(size=11, color="#b45309"),
-            name="현재 태양 위치",
+            textfont=dict(size=11.5, color="#b45309"),
+            name="현재 태양 위치 (드래그 가능)",
             hoverinfo="text",
             visible=has_sun, showlegend=has_sun,
         )
@@ -1953,15 +2075,636 @@ def build_annual_ephemeris_csv_bytes(annual_data: dict[str, Any]) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# 6. A4 3쪽 인쇄/PDF 대응 HTML 리포트 생성 (FEED 블루 테마 통일)
+# 6. 인터랙티브 3D 태양 드래그 뷰어 + A4 3쪽 인쇄/PDF 대응 HTML 리포트 생성
 # ---------------------------------------------------------------------------
 
+_PYEONG_DIV = 3.305785
 
-def _fig_to_b64_png(fig: Any, dpi: int = 130) -> str:
+
+def _m2_to_pyeong(area_m2: float) -> float:
+    return float(area_m2) / _PYEONG_DIV
+
+
+def _fig_to_b64_png(fig: Any, dpi: int = 150) -> str:
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="#ffffff")
     plt.close(fig)
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _get_report_shadow_cmap() -> Any:
+    """0분~45분~90분~135분~180분+ 공통 컬러바와 1:1 일치하는 누적 음영 컬러맵을 반환합니다."""
+    cmap = LinearSegmentedColormap.from_list(
+        "solar_shadow_180",
+        [
+            (0.00, "#f8fafc"),
+            (0.02, "#fef9c3"),
+            (0.25, "#fde047"),
+            (0.50, "#fb923c"),
+            (0.75, "#dc2626"),
+            (1.00, "#7f1d1d"),
+        ],
+    )
+    cmap.set_bad(color="#cbd5e1")
+    return cmap
+
+
+def _safe_json_for_script(obj: Any) -> str:
+    raw = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)
+    return raw.replace("</", "<\\/")
+
+
+@st.cache_data(show_spinner=False, max_entries=24)
+def compute_cached_solar_3d_day_payload(
+    cfg_key: tuple[Any, ...],
+    cfg: SolarSiteConfig,
+    target_date_iso: str,
+    step_min: int = 5,
+    height_px: int = 540,
+) -> dict[str, Any]:
+    """
+    선택일의 일출~일몰 3D 태양·그림자 스냅샷(step_min 간격)과 기본 Plotly 3D Figure JSON을 캐싱 생성합니다.
+    - 마우스로 태양을 직접 잡아 궤적을 따라 드래그하거나 궤적을 클릭해 60fps로 실시간 이동할 수 있습니다.
+    """
+    _ = cfg_key
+    viewer_date = date.fromisoformat(target_date_iso)
+    geom = compute_site_rectangles(cfg)
+    eph = compute_cached_day_ephemeris(target_date_iso, cfg.lat, cfg.lon, cfg.tz_offset)
+
+    sr = eph["sunrise_min"] if eph["sunrise_min"] is not None else 360.0
+    ss = eph["sunset_min"] if eph["sunset_min"] is not None else 1080.0
+    t0 = max(0, int(math.ceil(sr / float(step_min)) * step_min))
+    t1 = min(1435, int(math.floor(ss / float(step_min)) * step_min))
+    if t1 <= t0:
+        t0, t1 = 360, 1080
+    snap_mins = list(range(t0, t1 + 1, step_min))
+
+    pos_all = compute_solar_positions(
+        viewer_date, np.array(snap_mins, dtype=np.float64), cfg.lat, cfg.lon, cfg.tz_offset
+    )
+    w, l = cfg.w_site, cfg.l_site
+    cx_site, cy_site = w * 0.5, l * 0.5
+    arc_r = max(w, l) * 0.72 + 12.0
+    mx0, my0, mx1, my1 = geom["mgmt_rect"]
+    mcx, mcy = (mx0 + mx1) * 0.5, (my0 + my1) * 0.5
+    mr = cfg.mgmt_ridge_h_m
+
+    snapshots: list[dict[str, Any]] = []
+    for idx, m_val in enumerate(snap_mins):
+        el_c = float(pos_all["elev_corr"][idx])
+        az_v = float(pos_all["az_deg"][idx])
+        sh = compute_instant_shadow(cfg, geom, el_c, az_v)
+        t_str = minutes_to_hhmm(float(m_val))
+
+        def _pack_mesh(poly: list[tuple[float, float]], z_val: float, active_flag: bool) -> dict[str, Any]:
+            if active_flag and len(poly) >= 3:
+                px, py, pz, pi, pj, pk = _mesh_polygon_xy(poly, z=z_val)
+                return {
+                    "x": [round(v, 2) for v in px],
+                    "y": [round(v, 2) for v in py],
+                    "z": [round(v, 2) for v in pz],
+                    "i": pi,
+                    "j": pj,
+                    "k": pk,
+                    "visible": True,
+                }
+            return {"x": [], "y": [], "z": [], "i": [], "j": [], "k": [], "visible": False}
+
+        has_sun = el_c > 0.0
+        if has_sun:
+            svx, svy, svz = solar_vector_local(el_c, az_v, cfg.axis_deg)
+            sx = round(cx_site + svx * arc_r, 2)
+            sy = round(cy_site + svy * arc_r, 2)
+            sz = round(max(1.0, svz * arc_r), 2)
+            sun_pt = {"x": [sx], "y": [sy], "z": [sz], "text": [f"☀ {t_str} ({el_c:.1f}°)"], "visible": True}
+            sun_ray = {"x": [sx, round(mcx, 2)], "y": [sy, round(mcy, 2)], "z": [sz, round(mr, 2)], "visible": True}
+        else:
+            sx = sy = sz = 0.0
+            sun_pt = {"x": [], "y": [], "z": [], "text": [], "visible": False}
+            sun_ray = {"x": [], "y": [], "z": [], "visible": False}
+
+        snapshots.append(
+            {
+                "minute": int(m_val),
+                "time_str": t_str,
+                "elev_corr": round(el_c, 1),
+                "az_deg": round(az_v, 1),
+                "sun_xyz": [sx, sy, sz],
+                "area_total": round(float(sh["area_total_m2"]), 1),
+                "ratio_total": round(float(sh["ratio_total_pct"]), 2),
+                "area_a": round(float(sh["area_a_m2"]), 1),
+                "ratio_a": round(float(sh["ratio_a_pct"]), 2),
+                "area_b": round(float(sh["area_b_m2"]), 1),
+                "ratio_b": round(float(sh["ratio_b_pct"]), 2),
+                "max_reach": round(float(sh["max_reach_m"]), 1),
+                "title": (
+                    f"3D 태양 궤적 및 관리동 음영 ({target_date_iso} {t_str} · "
+                    f"보정고도 {el_c:.1f}° · 방위각 {az_v:.1f}°)"
+                ),
+                "shadow_full": _pack_mesh(sh["shadow_poly"], 0.06, bool(sh["active"])),
+                "shadow_a": _pack_mesh(sh["clip_a"], 0.12, bool(sh["active"])),
+                "shadow_b": _pack_mesh(sh["clip_b"], 0.12, bool(sh["active"])),
+                "sun_pt": sun_pt,
+                "sun_ray": sun_ray,
+            }
+        )
+
+    mid_idx = len(snapshots) // 2
+    mid_m = float(snapshots[mid_idx]["minute"])
+    mid_pos = compute_solar_positions(viewer_date, np.array([mid_m], dtype=np.float64), cfg.lat, cfg.lon, cfg.tz_offset)
+    mid_el = float(mid_pos["elev_corr"][0])
+    mid_az = float(mid_pos["az_deg"][0])
+    mid_sh = compute_instant_shadow(cfg, geom, mid_el, mid_az)
+    fig_3d = build_solar_3d_figure(cfg, geom, viewer_date, mid_m, mid_sh, mid_el, mid_az, day_eph=eph)
+    fig_3d.update_layout(height=height_px, margin=dict(l=0, r=0, t=36, b=0))
+
+    base_idx = 5 if geom["corridor"] is not None else 4
+    trace_indices = {
+        "shadow_full": base_idx,
+        "shadow_a": base_idx + 1,
+        "shadow_b": base_idx + 2,
+        "solar_arc": base_idx + 3,
+        "sun_pt": base_idx + 4,
+        "sun_ray": base_idx + 5,
+    }
+    return {
+        "fig_json": fig_3d.to_json(),
+        "snapshots": snapshots,
+        "trace_indices": trace_indices,
+        "sunrise_str": eph["sunrise_str"],
+        "noon_str": eph["noon_str"],
+        "sunset_str": eph["sunset_str"],
+    }
+
+
+def _find_nearest_snapshot_index(snapshots: list[dict[str, Any]], target_minute: float) -> int:
+    if not snapshots:
+        return 0
+    return min(range(len(snapshots)), key=lambda i: abs(float(snapshots[i]["minute"]) - float(target_minute)))
+
+
+def _build_solar_3d_interactive_script_js(
+    viewer_payload: dict[str, Any],
+    init_idx: int,
+    viewer_dom_id: str = "solar-3d-viewer",
+) -> str:
+    """
+    Plotly 3D 태양·음영 뷰어에서:
+    1) 마우스로 태양(☀)을 직접 선택·드래그하여 태양 궤적을 따라 실시간 이동
+    2) 황금색 태양 궤적 아크의 임의 지점을 클릭하여 즉시 이동
+    3) '태양 드래그 모드' 토글 / 시각 슬라이더 / 자동 재생(▶) / 카메라 프리셋 지원
+    을 구현하는 공용 JavaScript 코드를 반환합니다.
+    """
+    fig_json_safe = _safe_json_for_script(viewer_payload["fig_json"])
+    snaps_json_safe = _safe_json_for_script(viewer_payload["snapshots"])
+    tidx_json_safe = _safe_json_for_script(viewer_payload["trace_indices"])
+
+    return f"""
+    (function() {{
+      var viewerEl = document.getElementById("{viewer_dom_id}");
+      if (!viewerEl || typeof Plotly === "undefined") {{
+        if (viewerEl) {{
+          viewerEl.innerHTML = '<div style="padding:40px;text-align:center;color:#64748b;">오프라인 환경에서는 Plotly CDN을 불러올 수 없어 3D 인터랙티브 뷰어가 비활성화됩니다.</div>';
+        }}
+        return;
+      }}
+
+      var figSpec = {fig_json_safe};
+      var snapshots = {snaps_json_safe};
+      var tIdx = {tidx_json_safe};
+      var curIdx = {int(init_idx)};
+      if (curIdx < 0 || curIdx >= snapshots.length) curIdx = 0;
+
+      function syncSpecToSnapshot(spec, s) {{
+        if (!s || !spec || !spec.data) return;
+        function applyMesh(idx, m) {{
+          if (!spec.data[idx]) return;
+          spec.data[idx].x = m.x; spec.data[idx].y = m.y; spec.data[idx].z = m.z;
+          spec.data[idx].i = m.i; spec.data[idx].j = m.j; spec.data[idx].k = m.k;
+          spec.data[idx].visible = m.visible; spec.data[idx].showlegend = m.visible;
+        }}
+        applyMesh(tIdx.shadow_full, s.shadow_full);
+        applyMesh(tIdx.shadow_a, s.shadow_a);
+        applyMesh(tIdx.shadow_b, s.shadow_b);
+        if (spec.data[tIdx.sun_pt]) {{
+          spec.data[tIdx.sun_pt].x = s.sun_pt.x; spec.data[tIdx.sun_pt].y = s.sun_pt.y; spec.data[tIdx.sun_pt].z = s.sun_pt.z;
+          spec.data[tIdx.sun_pt].text = s.sun_pt.text;
+          spec.data[tIdx.sun_pt].visible = s.sun_pt.visible; spec.data[tIdx.sun_pt].showlegend = s.sun_pt.visible;
+        }}
+        if (spec.data[tIdx.sun_ray]) {{
+          spec.data[tIdx.sun_ray].x = s.sun_ray.x; spec.data[tIdx.sun_ray].y = s.sun_ray.y; spec.data[tIdx.sun_ray].z = s.sun_ray.z;
+          spec.data[tIdx.sun_ray].visible = s.sun_ray.visible; spec.data[tIdx.sun_ray].showlegend = s.sun_ray.visible;
+        }}
+        if (spec.layout && spec.layout.title) spec.layout.title.text = s.title;
+      }}
+      syncSpecToSnapshot(figSpec, snapshots[curIdx]);
+
+      var rangeEl = document.getElementById("solar-time-range");
+      var lblTime = document.getElementById("lbl-cur-time");
+      var mSun = document.getElementById("m-sun");
+      var mTot = document.getElementById("m-tot");
+      var mAb = document.getElementById("m-ab");
+      var mReach = document.getElementById("m-reach");
+      var dragModeBtn = document.getElementById("btn-sun-drag-mode");
+      var playBtn = document.getElementById("btn-sun-play");
+      var dragBadge = document.getElementById("sun-drag-badge");
+
+      var sunDragModeLocked = false;
+      var hoveredSolarTarget = false;
+      var isDraggingSun = false;
+      var dragStartX = 0;
+      var dragStartY = 0;
+      var dragStartIdx = 0;
+      var dragProjectedPts = null;
+      var pendingIdx = null;
+      var rafScheduled = false;
+      var playTimer = null;
+
+      function updateHud(s) {{
+        if (!s) return;
+        if (rangeEl) rangeEl.value = String(curIdx);
+        if (lblTime) lblTime.textContent = s.time_str;
+        if (mSun) mSun.textContent = s.elev_corr.toFixed(1) + "° / " + s.az_deg.toFixed(1) + "°";
+        if (mTot) mTot.textContent = s.area_total.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " ㎡ (" + s.ratio_total.toFixed(2) + "%)";
+        if (mAb) mAb.textContent = s.area_a.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " / " + s.area_b.toLocaleString("ko-KR", {{minimumFractionDigits:1, maximumFractionDigits:1}}) + " ㎡";
+        if (mReach) mReach.textContent = s.max_reach.toFixed(1) + " m";
+      }}
+
+      function flushSnapshot() {{
+        rafScheduled = false;
+        if (pendingIdx === null) return;
+        var idx = pendingIdx;
+        pendingIdx = null;
+        if (idx === curIdx || idx < 0 || idx >= snapshots.length) return;
+        curIdx = idx;
+        var s = snapshots[curIdx];
+        updateHud(s);
+
+        Plotly.restyle(viewerEl, {{
+          x: [s.shadow_full.x, s.shadow_a.x, s.shadow_b.x],
+          y: [s.shadow_full.y, s.shadow_a.y, s.shadow_b.y],
+          z: [s.shadow_full.z, s.shadow_a.z, s.shadow_b.z],
+          i: [s.shadow_full.i, s.shadow_a.i, s.shadow_b.i],
+          j: [s.shadow_full.j, s.shadow_a.j, s.shadow_b.j],
+          k: [s.shadow_full.k, s.shadow_a.k, s.shadow_b.k],
+          visible: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible],
+          showlegend: [s.shadow_full.visible, s.shadow_a.visible, s.shadow_b.visible]
+        }}, [tIdx.shadow_full, tIdx.shadow_a, tIdx.shadow_b]);
+
+        Plotly.restyle(viewerEl, {{
+          x: [s.sun_pt.x, s.sun_ray.x],
+          y: [s.sun_pt.y, s.sun_ray.y],
+          z: [s.sun_pt.z, s.sun_ray.z],
+          text: [s.sun_pt.text, []],
+          visible: [s.sun_pt.visible, s.sun_ray.visible],
+          showlegend: [s.sun_pt.visible, s.sun_ray.visible]
+        }}, [tIdx.sun_pt, tIdx.sun_ray]);
+
+        Plotly.relayout(viewerEl, {{ "title.text": s.title }});
+      }}
+
+      function requestSnapshot(idx) {{
+        idx = Math.max(0, Math.min(snapshots.length - 1, idx));
+        if (idx === curIdx && pendingIdx === null) return;
+        pendingIdx = idx;
+        if (!rafScheduled) {{
+          rafScheduled = true;
+          requestAnimationFrame(flushSnapshot);
+        }}
+      }}
+
+      function computeProjectedArcScreenCoords(startClientX, startClientY, startIndex) {{
+        var fl = viewerEl._fullLayout;
+        var sc = fl && fl.scene ? fl.scene : null;
+        var cam = (sc && sc.camera) ? sc.camera : {{ eye: {{x:1.45, y:-1.55, z:1.05}}, center: {{x:0, y:0, z:0}}, up: {{x:0, y:0, z:1}} }};
+        var eye = cam.eye || {{x:1.45, y:-1.55, z:1.05}};
+        var ctr = cam.center || {{x:0, y:0, z:0}};
+        var up = cam.up || {{x:0, y:0, z:1}};
+
+        var xr = (sc && sc.xaxis && sc.xaxis.range) ? sc.xaxis.range : [-100, 300];
+        var yr = (sc && sc.yaxis && sc.yaxis.range) ? sc.yaxis.range : [-100, 300];
+        var zr = (sc && sc.zaxis && sc.zaxis.range) ? sc.zaxis.range : [0, 200];
+        var cx = (xr[0] + xr[1]) * 0.5;
+        var cy = (yr[0] + yr[1]) * 0.5;
+        var cz = (zr[0] + zr[1]) * 0.5;
+        var span = Math.max(Math.abs(xr[1] - xr[0]), Math.abs(yr[1] - yr[0]), Math.abs(zr[1] - zr[0]), 1.0) * 0.5;
+
+        function sub(a, b) {{ return [a[0]-b[0], a[1]-b[1], a[2]-b[2]]; }}
+        function dot(a, b) {{ return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }}
+        function cross(a, b) {{ return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }}
+        function norm(a) {{
+          var l = Math.hypot(a[0], a[1], a[2]) || 1.0;
+          return [a[0]/l, a[1]/l, a[2]/l];
+        }}
+
+        var eyeV = [eye.x, eye.y, eye.z];
+        var ctrV = [ctr.x, ctr.y, ctr.z];
+        var upV = [up.x, up.y, up.z];
+        var fwd = norm(sub(ctrV, eyeV));
+        var right = norm(cross(fwd, upV));
+        if (Math.hypot(right[0], right[1], right[2]) < 1e-4) right = [1, 0, 0];
+        var camUp = norm(cross(right, fwd));
+
+        var rect = viewerEl.getBoundingClientRect();
+        var pxScale = Math.min(rect.width, rect.height) * 0.62;
+
+        function projUV(xyz) {{
+          var p = [(xyz[0] - cx) / span, (xyz[1] - cy) / span, (xyz[2] - cz) / span];
+          var rel = sub(p, eyeV);
+          var depth = Math.max(0.25, dot(rel, fwd));
+          return [dot(rel, right) / depth, dot(rel, camUp) / depth];
+        }}
+
+        var uv0 = projUV(snapshots[startIndex].sun_xyz);
+        var pts = [];
+        for (var i = 0; i < snapshots.length; i++) {{
+          var uvi = projUV(snapshots[i].sun_xyz);
+          pts.push([
+            startClientX + (uvi[0] - uv0[0]) * pxScale,
+            startClientY - (uvi[1] - uv0[1]) * pxScale
+          ]);
+        }}
+        return pts;
+      }}
+
+      function setBadge(text, active) {{
+        if (!dragBadge) return;
+        dragBadge.textContent = text;
+        dragBadge.style.background = active ? "#fef3c7" : "#f1f5f9";
+        dragBadge.style.color = active ? "#92400e" : "#475569";
+        dragBadge.style.borderColor = active ? "#f59e0b" : "#cbd5e1";
+      }}
+
+      function updateCursor() {{
+        if (isDraggingSun) {{
+          viewerEl.style.cursor = "grabbing";
+        }} else if (sunDragModeLocked || hoveredSolarTarget) {{
+          viewerEl.style.cursor = "grab";
+        }} else {{
+          viewerEl.style.cursor = "";
+        }}
+      }}
+
+      Plotly.newPlot(viewerEl, figSpec.data, figSpec.layout, {{
+        responsive: true,
+        displaylogo: false,
+        modeBarButtonsToRemove: ["toImage", "sendDataToCloud"]
+      }}).then(function() {{
+        updateHud(snapshots[curIdx]);
+
+        viewerEl.on("plotly_hover", function(ev) {{
+          if (!ev || !ev.points || !ev.points.length) return;
+          var cn = ev.points[0].curveNumber;
+          if (cn === tIdx.sun_pt || cn === tIdx.solar_arc) {{
+            hoveredSolarTarget = true;
+            updateCursor();
+            if (!isDraggingSun) {{
+              setBadge("☀ 태양/궤적 선택됨 — 누른 채 드래그 또는 클릭하여 이동", true);
+            }}
+          }}
+        }});
+
+        viewerEl.on("plotly_unhover", function() {{
+          hoveredSolarTarget = false;
+          updateCursor();
+          if (!isDraggingSun && !sunDragModeLocked) {{
+            setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
+          }}
+        }});
+
+        viewerEl.on("plotly_click", function(ev) {{
+          if (!ev || !ev.points || !ev.points.length) return;
+          var pt = ev.points[0];
+          if (pt.curveNumber === tIdx.solar_arc && pt.customdata !== undefined) {{
+            var targetMin = Number(pt.customdata);
+            var bestI = 0, bestD = 1e9;
+            for (var i = 0; i < snapshots.length; i++) {{
+              var d = Math.abs(snapshots[i].minute - targetMin);
+              if (d < bestD) {{ bestD = d; bestI = i; }}
+            }}
+            requestSnapshot(bestI);
+          }}
+        }});
+
+        viewerEl.addEventListener("pointerdown", function(e) {{
+          if (e.button !== 0) return;
+          if (!(sunDragModeLocked || hoveredSolarTarget)) return;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          if (playTimer) {{
+            clearInterval(playTimer);
+            playTimer = null;
+            if (playBtn) playBtn.textContent = "▶ 재생";
+          }}
+          isDraggingSun = true;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          dragStartIdx = curIdx;
+          dragProjectedPts = computeProjectedArcScreenCoords(dragStartX, dragStartY, dragStartIdx);
+          updateCursor();
+          setBadge("☀ 태양 이동 중 — 궤적을 따라 마우스를 움직이세요", true);
+        }}, true);
+
+        window.addEventListener("pointermove", function(e) {{
+          if (!isDraggingSun || !dragProjectedPts) return;
+          var mx = e.clientX;
+          var my = e.clientY;
+          var bestI = curIdx;
+          var bestD2 = Infinity;
+          for (var i = 0; i < dragProjectedPts.length; i++) {{
+            var dx = mx - dragProjectedPts[i][0];
+            var dy = my - dragProjectedPts[i][1];
+            var d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {{
+              bestD2 = d2;
+              bestI = i;
+            }}
+          }}
+          requestSnapshot(bestI);
+        }});
+
+        window.addEventListener("pointerup", function() {{
+          if (!isDraggingSun) return;
+          isDraggingSun = false;
+          dragProjectedPts = null;
+          updateCursor();
+          if (sunDragModeLocked) {{
+            setBadge("☀ 태양 궤적 드래그 고정 모드 — 화면을 드래그해 태양 이동", true);
+          }} else {{
+            setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
+          }}
+        }});
+      }});
+
+      window.setSolarCam = function(x, y, z) {{
+        Plotly.relayout(viewerEl, {{
+          "scene.camera": {{ eye: {{ x: x, y: y, z: z }} }}
+        }});
+      }};
+
+      if (dragModeBtn) {{
+        dragModeBtn.addEventListener("click", function() {{
+          sunDragModeLocked = !sunDragModeLocked;
+          if (sunDragModeLocked) {{
+            dragModeBtn.textContent = "☀ 태양 드래그 ON (클릭해 카메라 회전 복귀)";
+            dragModeBtn.style.background = "#f59e0b";
+            dragModeBtn.style.color = "#ffffff";
+            dragModeBtn.style.borderColor = "#d97706";
+            setBadge("☀ 태양 궤적 드래그 고정 모드 — 화면을 드래그해 태양 이동", true);
+          }} else {{
+            dragModeBtn.textContent = "☀ 태양 궤적 드래그 모드";
+            dragModeBtn.style.background = "#fffbeb";
+            dragModeBtn.style.color = "#b45309";
+            dragModeBtn.style.borderColor = "#f59e0b";
+            setBadge("태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요", false);
+          }}
+          updateCursor();
+        }});
+      }}
+
+      if (playBtn) {{
+        playBtn.addEventListener("click", function() {{
+          if (playTimer) {{
+            clearInterval(playTimer);
+            playTimer = null;
+            playBtn.textContent = "▶ 재생";
+            return;
+          }}
+          playBtn.textContent = "⏸ 정지";
+          playTimer = setInterval(function() {{
+            var nextI = (curIdx + 1) % snapshots.length;
+            requestSnapshot(nextI);
+          }}, 110);
+        }});
+      }}
+
+      if (rangeEl) {{
+        rangeEl.addEventListener("input", function() {{
+          if (playTimer) {{
+            clearInterval(playTimer);
+            playTimer = null;
+            if (playBtn) playBtn.textContent = "▶ 재생";
+          }}
+          requestSnapshot(parseInt(rangeEl.value, 10) || 0);
+        }});
+      }}
+    }})();
+    """
+
+
+def build_embedded_solar_3d_html(
+    cfg: SolarSiteConfig,
+    target_date: date,
+    selected_minute: float,
+    height_px: int = 560,
+) -> str:
+    """
+    Streamlit Tab 3 전용 인터랙티브 3D 태양·음영 뷰어 HTML을 생성합니다.
+    - 마우스로 태양(☀)을 직접 선택·드래그하거나 태양 궤적을 클릭해 60fps로 실시간 이동 가능
+    - 일출~일몰 5분 간격 스냅샷을 캐시 재사용하여 슬라이더 연동 및 렌더링 지연 최소화
+    """
+    payload = compute_cached_solar_3d_day_payload(
+        cfg.cache_key(), cfg, target_date.isoformat(), step_min=5, height_px=height_px
+    )
+    init_idx = _find_nearest_snapshot_index(payload["snapshots"], selected_minute)
+    init_snap = payload["snapshots"][init_idx]
+    max_idx = max(0, len(payload["snapshots"]) - 1)
+    viewer_js = _build_solar_3d_interactive_script_js(payload, init_idx, viewer_dom_id="solar-3d-viewer")
+
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <style>
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0; padding: 0; background: #ffffff;
+      font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+      color: #0f172a; overflow: hidden;
+    }}
+    .wrap {{
+      border: 1px solid #dbe4f0; border-radius: 10px; background: #ffffff;
+      padding: 8px 10px 8px 10px;
+    }}
+    .top-bar {{
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 8px; flex-wrap: wrap; margin-bottom: 6px;
+    }}
+    .drag-badge {{
+      font-size: 11.2px; font-weight: 700; color: #475569;
+      background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px;
+      padding: 4px 9px; transition: all 0.15s ease;
+    }}
+    .btn-group {{ display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }}
+    .ctrl-btn {{
+      padding: 4px 9px; border: 1px solid #cbd5e1; border-radius: 5px;
+      background: #f8fafc; color: #1e3a8a; font-size: 11px; font-weight: 700;
+      cursor: pointer;
+    }}
+    .ctrl-btn:hover {{ background: #eff6ff; border-color: #93c5fd; }}
+    .ctrl-btn.sun-btn {{
+      background: #fffbeb; color: #b45309; border-color: #f59e0b;
+    }}
+    .ctrl-btn.sun-btn:hover {{ background: #fef3c7; }}
+    .hud-bar {{
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      background: #f8fbff; border: 1px solid #dbeafe; border-radius: 7px;
+      padding: 6px 10px; margin-bottom: 6px;
+    }}
+    .slider-box {{
+      flex: 1 1 260px; display: flex; align-items: center; gap: 8px;
+    }}
+    .slider-box label {{
+      font-size: 11.5px; font-weight: 800; color: #1e3a8a; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }}
+    .slider-box input[type="range"] {{
+      flex: 1; accent-color: #f59e0b; cursor: pointer;
+    }}
+    .hud-metrics {{
+      display: flex; gap: 11px; flex-wrap: wrap; font-size: 11px; color: #334155;
+      font-variant-numeric: tabular-nums;
+    }}
+    .hud-metrics strong {{ color: #1e3a8a; }}
+    #solar-3d-viewer {{
+      width: 100%; height: {height_px}px;
+      border: 1px solid #e2e8f0; border-radius: 7px; background: #f8fafc;
+    }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-bar">
+      <span class="drag-badge" id="sun-drag-badge">태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요</span>
+      <div class="btn-group">
+        <button type="button" class="ctrl-btn sun-btn" id="btn-sun-drag-mode">☀ 태양 궤적 드래그 모드</button>
+        <button type="button" class="ctrl-btn" id="btn-sun-play">▶ 재생</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(1.45, -1.55, 1.05)">등각</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.01, -0.01, 2.45)">평면</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(0.0, -2.35, 0.55)">남측</button>
+        <button type="button" class="ctrl-btn" onclick="setSolarCam(2.35, 0.0, 0.55)">동측</button>
+      </div>
+    </div>
+    <div class="hud-bar">
+      <div class="slider-box">
+        <label for="solar-time-range">☀ <span id="lbl-cur-time">{html.escape(init_snap['time_str'])}</span></label>
+        <input type="range" id="solar-time-range" min="0" max="{max_idx}" step="1" value="{init_idx}" />
+      </div>
+      <div class="hud-metrics">
+        <span>고도/방위 <strong id="m-sun">{init_snap['elev_corr']:.1f}° / {init_snap['az_deg']:.1f}°</strong></span>
+        <span>전체 음영 <strong id="m-tot">{init_snap['area_total']:,.1f} ㎡ ({init_snap['ratio_total']:.2f}%)</strong></span>
+        <span>A/B <strong id="m-ab">{init_snap['area_a']:,.1f} / {init_snap['area_b']:,.1f} ㎡</strong></span>
+        <span>도달 <strong id="m-reach">{init_snap['max_reach']:.1f} m</strong></span>
+      </div>
+    </div>
+    <div id="solar-3d-viewer"></div>
+  </div>
+  <script>{viewer_js}</script>
+</body>
+</html>
+"""
 
 
 def _render_report_layout_png_b64(
@@ -1969,182 +2712,328 @@ def _render_report_layout_png_b64(
     geom: dict[str, Any],
     has_korean_font: bool,
 ) -> str:
+    """Page 1 좌측용 북방위표(N↑) 포함 부지 전체 배치 평면도 PNG(base64)를 생성합니다."""
     if not MPL_SOLAR_AVAILABLE:
         return ""
-    fig, ax = plt.subplots(figsize=(7.6, 3.8))
+    fig, ax = plt.subplots(figsize=(6.8, 4.4))
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#f8fafc")
 
-    for z_key, lbl, fc, ec in (
-        ("zone_a", _ascii_safe_label("재배구역 A (하부)", has_korean_font), "#dcfce7", "#15803d"),
-        ("zone_b", _ascii_safe_label("재배구역 B (상부)", has_korean_font), "#d1fae5", "#047857"),
+    for z_key, lbl, area_key, fc, ec in (
+        ("zone_a", _ascii_safe_label("재배구역 A (하부)", has_korean_font), "area_a", "#dcfce7", "#15803d"),
+        ("zone_b", _ascii_safe_label("재배구역 B (상부)", has_korean_font), "area_b", "#d1fae5", "#047857"),
     ):
         x0, y0, x1, y1 = geom[z_key]
-        ax.add_patch(MplRectangle((x0, y0), x1 - x0, y1 - y0, facecolor=fc, edgecolor=ec, linewidth=1.2))
+        zw, zl = x1 - x0, y1 - y0
+        ax.add_patch(MplRectangle((x0, y0), zw, zl, facecolor=fc, edgecolor=ec, linewidth=1.3))
         ax.text(
-            (x0 + x1) * 0.5, (y0 + y1) * 0.5,
-            f"{lbl}\n{geom['area_a' if z_key == 'zone_a' else 'area_b']:,.0f} m²",
-            ha="center", va="center", fontsize=8.5, color="#14532d", fontweight="bold",
+            (x0 + x1) * 0.5,
+            (y0 + y1) * 0.5,
+            f"{lbl}\n{zw:.1f} × {zl:.1f} m ({geom[area_key]:,.0f} m²)",
+            ha="center",
+            va="center",
+            fontsize=8.6,
+            color="#14532d",
+            fontweight="bold",
         )
 
     if geom["corridor"] is not None:
         cx0, cy0, cx1, cy1 = geom["corridor"]
-        ax.add_patch(MplRectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#e2e8f0", edgecolor="#64748b", linewidth=0.9))
+        ax.add_patch(
+            MplRectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#cbd5e1", edgecolor="#475569", linewidth=0.9)
+        )
         ax.text(
-            (cx0 + cx1) * 0.5, (cy0 + cy1) * 0.5,
-            f"{_ascii_safe_label('중앙 복도', has_korean_font)} ({cfg.corridor_w_m:.1f}m)",
-            ha="center", va="center", fontsize=7.5, color="#334155",
+            (cx0 + cx1) * 0.5,
+            (cy0 + cy1) * 0.5,
+            f"{_ascii_safe_label('중앙 복도', has_korean_font)} (W={cfg.corridor_w_m:.1f}m)",
+            ha="center",
+            va="center",
+            fontsize=7.6,
+            color="#1e293b",
+            fontweight="bold",
         )
 
     mx0, my0, mx1, my1 = geom["mgmt_rect"]
-    ax.add_patch(MplRectangle((mx0, my0), mx1 - mx0, my1 - my0, facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=1.4, alpha=0.9))
+    mw_box, ml_box = mx1 - mx0, my1 - my0
+    ax.add_patch(
+        MplRectangle((mx0, my0), mw_box, ml_box, facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=1.5, alpha=0.94)
+    )
+    r0, r1 = geom["ridge_pts"]
+    ax.plot([r0[0], r1[0]], [r0[1], r1[1]], color="#93c5fd", linestyle="--", linewidth=1.1)
     ax.text(
-        (mx0 + mx1) * 0.5, (my0 + my1) * 0.5,
-        f"{_ascii_safe_label('관리동', has_korean_font)}\n{cfg.mgmt_width_m:.0f}×{cfg.mgmt_length_m:.0f}m\nH={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m",
-        ha="center", va="center", fontsize=7.8, color="#ffffff", fontweight="bold",
+        (mx0 + mx1) * 0.5,
+        (my0 + my1) * 0.5,
+        f"{_ascii_safe_label('관리동', has_korean_font)}\n{mw_box:.1f}×{ml_box:.1f}m\nH={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m",
+        ha="center",
+        va="center",
+        fontsize=7.8,
+        color="#ffffff",
+        fontweight="bold",
     )
 
-    # 진북 화살표
     nx_u, ny_u = _north_unit_local(cfg.axis_deg)
-    pad = max(cfg.w_site, cfg.l_site) * 0.12
     all_x0, all_x1 = min(0.0, mx0), max(cfg.w_site, mx1)
     all_y0, all_y1 = min(0.0, my0), max(cfg.l_site, my1)
-    nbx, nby = all_x1 + pad * 0.45, all_y1 - pad * 0.45
+    span_ref = max(all_x1 - all_x0, all_y1 - all_y0, 20.0)
+    pad = span_ref * 0.11
+    nbx = all_x1 + pad * 0.55
+    nby = all_y1 - pad * 0.70
+    arr_len = pad * 0.78
     ax.annotate(
-        "N", xy=(nbx + nx_u * pad * 0.55, nby + ny_u * pad * 0.55), xytext=(nbx, nby),
-        arrowprops=dict(arrowstyle="->", color="#1e3a8a", lw=1.8),
-        fontsize=9, fontweight="bold", color="#1e3a8a", ha="center", va="center",
+        "",
+        xy=(nbx + nx_u * arr_len, nby + ny_u * arr_len),
+        xytext=(nbx, nby),
+        arrowprops=dict(arrowstyle="-|>", color="#1e3a8a", lw=2.2, mutation_scale=13),
+    )
+    ax.text(
+        nbx + nx_u * (arr_len + pad * 0.22),
+        nby + ny_u * (arr_len + pad * 0.22),
+        "N",
+        fontsize=10.5,
+        fontweight="bold",
+        color="#1e3a8a",
+        ha="center",
+        va="center",
+    )
+    ax.text(
+        nbx,
+        nby - pad * 0.28,
+        f"Axis {cfg.axis_deg:.0f}°",
+        fontsize=7.2,
+        color="#475569",
+        ha="center",
+        va="top",
     )
 
-    ax.set_xlim(all_x0 - pad * 0.4, all_x1 + pad * 1.1)
-    ax.set_ylim(all_y0 - pad * 0.4, all_y1 + pad * 0.4)
+    ax.set_xlim(all_x0 - pad * 0.45, all_x1 + pad * 1.25)
+    ax.set_ylim(all_y0 - pad * 0.45, all_y1 + pad * 0.55)
     ax.set_aspect("equal", adjustable="box")
-    ax.set_xlabel(_ascii_safe_label("동서 방향 X (m)", has_korean_font), fontsize=8.5, color="#334155")
-    ax.set_ylabel(_ascii_safe_label("남북 방향 Y (m)", has_korean_font), fontsize=8.5, color="#334155")
-    ax.set_title(
-        f"{_ascii_safe_label('부지 배치 평면 개요', has_korean_font)} (W={cfg.w_site:.1f}m × L={cfg.l_site:.1f}m · Axis {cfg.axis_deg:.0f}°)",
-        fontsize=9.5, fontweight="bold", color="#0f172a", pad=8,
-    )
+    ax.set_xlabel(_ascii_safe_label("X 방향 (폭, m)", has_korean_font), fontsize=8.2, color="#334155")
+    ax.set_ylabel(_ascii_safe_label("Y 방향 (길이, m)", has_korean_font), fontsize=8.2, color="#334155")
     ax.grid(True, linestyle="--", alpha=0.35, color="#94a3b8")
-    ax.tick_params(labelsize=7.5)
-    return _fig_to_b64_png(fig, dpi=135)
+    ax.tick_params(labelsize=7.5, colors="#334155")
+    for sp_name in ("top", "right"):
+        ax.spines[sp_name].set_color("#cbd5e1")
+    return _fig_to_b64_png(fig, dpi=150)
 
 
-def _render_report_4season_heatmaps_png_b64(
+def _render_single_season_heatmap_png_b64(
     cfg: SolarSiteConfig,
     geom: dict[str, Any],
+    hm: dict[str, Any],
     has_korean_font: bool,
 ) -> str:
-    """리포트 2쪽용 절기별(춘분·하지·추분·동지) 누적 음영도 4장 2×2 그리드 PNG를 생성합니다."""
+    """Page 2의 2×2 절기 카드용 개별 0.5m 격자 누적 음영 히트맵 PNG(0~180분+ 고정 스케일)를 생성합니다."""
     if not MPL_SOLAR_AVAILABLE:
         return ""
-    hmaps: list[tuple[str, dict[str, Any]]] = []
-    global_max = 60.0
-    for _k, s_lbl, mo, dy in SEASON_PRESETS:
-        dt = date(cfg.analysis_year, mo, dy)
-        hm = compute_daily_heatmap_grid(cfg.cache_key(), cfg, dt.isoformat(), grid_step_m=0.5, time_step_min=5)
-        hmaps.append((s_lbl, hm))
-        global_max = max(global_max, float(hm["max_shadow_min"]))
-
-    fig, axes = plt.subplots(2, 2, figsize=(8.8, 7.6), constrained_layout=True)
+    cmap = _get_report_shadow_cmap()
+    fig, ax = plt.subplots(figsize=(4.6, 2.35))
     fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#f8fafc")
+
     mx0, my0, mx1, my1 = geom["mgmt_rect"]
-    pad = max(cfg.w_site, cfg.l_site) * 0.05
-    im_ref = None
+    all_x0, all_x1 = min(0.0, mx0), max(cfg.w_site, mx1)
+    all_y0, all_y1 = min(0.0, my0), max(cfg.l_site, my1)
+    pad = max(all_x1 - all_x0, all_y1 - all_y0, 20.0) * 0.04
 
-    for idx, (s_lbl, hm) in enumerate(hmaps):
-        ax = axes[idx // 2][idx % 2]
-        ax.set_facecolor("#f8fafc")
-        im_ref = ax.imshow(
-            hm["z_min"],
-            origin="lower",
-            extent=[0.0, cfg.w_site, 0.0, cfg.l_site],
-            vmin=0.0,
-            vmax=global_max,
-            cmap="YlOrRd",
-            aspect="equal",
+    ax.imshow(
+        hm["z_min"],
+        origin="lower",
+        extent=[0.0, cfg.w_site, 0.0, cfg.l_site],
+        vmin=0.0,
+        vmax=180.0,
+        cmap=cmap,
+        aspect="equal",
+        interpolation="nearest",
+    )
+    ax.add_patch(MplRectangle((0.0, 0.0), cfg.w_site, cfg.l_site, fill=False, edgecolor="#0f172a", linewidth=1.0))
+    if geom["corridor"] is not None:
+        cx0, cy0, cx1, cy1 = geom["corridor"]
+        ax.add_patch(
+            MplRectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#cbd5e1", edgecolor="#64748b", linewidth=0.55)
         )
-        ax.add_patch(MplRectangle((0.0, 0.0), cfg.w_site, cfg.l_site, fill=False, edgecolor="#0f172a", linewidth=1.0))
-        if geom["corridor"] is not None:
-            cx0, cy0, cx1, cy1 = geom["corridor"]
-            ax.add_patch(MplRectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#e2e8f0", edgecolor="#64748b", linewidth=0.6))
-        ax.add_patch(MplRectangle((mx0, my0), mx1 - mx0, my1 - my0, facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=1.0, alpha=0.9))
-        ax.set_xlim(min(0.0, mx0) - pad, max(cfg.w_site, mx1) + pad)
-        ax.set_ylim(min(0.0, my0) - pad, max(cfg.l_site, my1) + pad)
-        ax.set_title(
-            f"{_ascii_safe_label(s_lbl, has_korean_font)} · max {hm['max_shadow_min']:.0f} {_ascii_safe_label('분/일', has_korean_font)} (avg {hm['mean_shadow_min']:.1f})",
-            fontsize=9.0, fontweight="bold", color="#0f172a", pad=5,
+    ax.add_patch(
+        MplRectangle((mx0, my0), mx1 - mx0, my1 - my0, facecolor="#1e3a8a", edgecolor="#0f172a", linewidth=1.0, alpha=0.94)
+    )
+
+    for z_key, short_lbl in (("zone_a", "A"), ("zone_b", "B")):
+        zx0, zy0, zx1, zy1 = geom[z_key]
+        ax.text(
+            (zx0 + zx1) * 0.5,
+            (zy0 + zy1) * 0.5,
+            short_lbl,
+            ha="center",
+            va="center",
+            fontsize=8.5,
+            fontweight="bold",
+            color="#0f172a",
+            bbox=dict(boxstyle="round,pad=0.16", facecolor="#ffffff", edgecolor="#cbd5e1", alpha=0.78),
         )
-        ax.tick_params(labelsize=7.0)
 
-    if im_ref is not None:
-        cbar = fig.colorbar(im_ref, ax=axes, orientation="horizontal", fraction=0.035, pad=0.03)
-        cbar.set_label(_ascii_safe_label("누적 음영 시간 (분/일)", has_korean_font), fontsize=8.5, color="#1e3a8a")
-        cbar.ax.tick_params(labelsize=7.5)
+    ax.set_xlim(all_x0 - pad, all_x1 + pad)
+    ax.set_ylim(all_y0 - pad, all_y1 + pad)
+    ax.tick_params(labelsize=6.8, colors="#475569", length=2.5)
+    for sp_name in ("top", "right"):
+        ax.spines[sp_name].set_color("#cbd5e1")
+    _ = has_korean_font
+    return _fig_to_b64_png(fig, dpi=145)
 
-    return _fig_to_b64_png(fig, dpi=135)
 
-
-def _render_report_curves_png_b64(
-    seasonal_data: dict[str, Any],
-    annual_data: dict[str, Any],
+def _render_report_hourly_ab_png_b64(
+    day_series: dict[str, Any],
+    target_date: date,
+    target_label: str,
     has_korean_font: bool,
 ) -> str:
-    """리포트 3쪽용 절기별 시간대 음영률 그래프 + 월별 연간 추이 그래프 2단 PNG를 생성합니다."""
+    """
+    Page 3 상단용 선택일(기본 하지) 시간대별 음영률(%) 꺾은선 그래프 PNG를 생성합니다.
+    - A 구역 / B 구역 구분 표시
+    - 최대 음영 시각 · 06:00 · 09:00 · 12:00 · 15:00 핵심 포인트 라벨 표시
+    """
     if not MPL_SOLAR_AVAILABLE:
         return ""
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8.4, 5.8), constrained_layout=True)
+    rows = day_series.get("rows") or []
+    fig, ax = plt.subplots(figsize=(9.6, 3.15))
     fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#ffffff")
 
-    colors = {
-        "vernal": "#16a34a",
-        "summer": "#0284c7",
-        "autumnal": "#d97706",
-        "winter": "#dc2626",
-    }
-    ax1.axvspan(9.0, 15.0, color="#dbeafe", alpha=0.5)
-    for s_key, _lbl, _m, _d in SEASON_PRESETS:
-        entry = seasonal_data["series_map"][s_key]
-        rows = entry["result"]["rows"]
-        if not rows:
-            continue
-        ax1.plot(
-            [r["hour_float"] for r in rows],
-            [r["ratio_total_pct"] for r in rows],
-            label=_ascii_safe_label(entry["label"], has_korean_font),
-            color=colors.get(s_key, "#1e3a8a"),
-            linewidth=2.0,
+    ax.axvspan(9.0, 15.0, color="#dbeafe", alpha=0.45, zorder=0)
+    ax.axvline(6.0, color="#cbd5e1", linestyle=":", linewidth=1.0, zorder=1)
+    ax.axvline(9.0, color="#93c5fd", linestyle="--", linewidth=1.0, zorder=1)
+    ax.axvline(15.0, color="#93c5fd", linestyle="--", linewidth=1.0, zorder=1)
+
+    if not rows:
+        ax.text(
+            0.5, 0.5,
+            _ascii_safe_label("표시할 주간 태양 고도 데이터가 없습니다.", has_korean_font),
+            transform=ax.transAxes, ha="center", va="center", fontsize=10, color="#64748b",
         )
-    ax1.set_title(_ascii_safe_label("시간대별 음영률 비교 (%)", has_korean_font), fontsize=10, fontweight="bold", color="#0f172a")
-    ax1.set_xlabel(_ascii_safe_label("시각 (시)", has_korean_font), fontsize=8.5)
-    ax1.set_ylabel(_ascii_safe_label("음영률 (%)", has_korean_font), fontsize=8.5)
-    ax1.set_xlim(4.5, 20.5)
-    ax1.set_ylim(bottom=0.0)
-    ax1.grid(True, linestyle="--", alpha=0.35)
-    ax1.legend(loc="upper right", fontsize=8.0, frameon=True)
-    ax1.tick_params(labelsize=7.8)
+        return _fig_to_b64_png(fig, dpi=150)
 
-    mdf: pd.DataFrame = annual_data["monthly_df"]
-    x_mo = np.arange(len(mdf))
-    w_bar = 0.36
-    ax2.bar(
-        x_mo - w_bar * 0.5, mdf["하루 평균 음영률 (%)"], width=w_bar,
-        color="#1e3a8a", alpha=0.88, label=_ascii_safe_label("일출~일몰 평균", has_korean_font),
-    )
-    ax2.bar(
-        x_mo + w_bar * 0.5, mdf["09–15시 평균 음영률 (%)"], width=w_bar,
-        color="#38bdf8", alpha=0.92, label=_ascii_safe_label("09–15시 평균", has_korean_font),
-    )
-    ax2.set_xticks(x_mo)
-    ax2.set_xticklabels([f"{m}{_ascii_safe_label('월', has_korean_font)}" for m in mdf["월번호"]], fontsize=8.0)
-    ax2.set_title(_ascii_safe_label("월별 평균 음영률 추이 (%)", has_korean_font), fontsize=10, fontweight="bold", color="#0f172a")
-    ax2.set_ylabel(_ascii_safe_label("음영률 (%)", has_korean_font), fontsize=8.5)
-    ax2.set_ylim(bottom=0.0)
-    ax2.grid(True, axis="y", linestyle="--", alpha=0.35)
-    ax2.legend(loc="upper right", fontsize=8.0, frameon=True)
-    ax2.tick_params(labelsize=7.8)
+    hrs = [float(r["hour_float"]) for r in rows]
+    ra = [float(r["ratio_a_pct"]) for r in rows]
+    rb = [float(r["ratio_b_pct"]) for r in rows]
+    max_y = max(max(ra, default=0.0), max(rb, default=0.0))
+    y_top = max(5.0, max_y * 1.32)
 
-    return _fig_to_b64_png(fig, dpi=135)
+    lbl_a = _ascii_safe_label("A 구역 (하부)", has_korean_font)
+    lbl_b = _ascii_safe_label("B 구역 (상부)", has_korean_font)
+    ax.plot(hrs, ra, color="#1d4ed8", linewidth=2.3, label=lbl_a, zorder=3)
+    ax.fill_between(hrs, ra, color="#1d4ed8", alpha=0.08, zorder=2)
+    ax.plot(hrs, rb, color="#ea580c", linewidth=2.3, linestyle="--", label=lbl_b, zorder=3)
+    ax.fill_between(hrs, rb, color="#ea580c", alpha=0.07, zorder=2)
+
+    ax.text(
+        12.0,
+        y_top * 0.94,
+        _ascii_safe_label("핵심 일조 구간 (09:00 ~ 15:00)", has_korean_font),
+        ha="center",
+        va="top",
+        fontsize=8.0,
+        color="#1e3a8a",
+        fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#eff6ff", edgecolor="#bfdbfe", alpha=0.92),
+    )
+
+    annotated_xs: list[float] = []
+
+    def _place_callout(x_pt: float, y_pt: float, txt: str, col: str, y_off_pts: float) -> None:
+        ax.scatter([x_pt], [y_pt], color=col, s=30, zorder=5, edgecolors="#ffffff", linewidths=0.9)
+        ax.annotate(
+            txt,
+            xy=(x_pt, y_pt),
+            xytext=(0, y_off_pts),
+            textcoords="offset points",
+            ha="center",
+            va="bottom" if y_off_pts >= 0 else "top",
+            fontsize=7.3,
+            fontweight="bold",
+            color=col,
+            bbox=dict(boxstyle="round,pad=0.2", facecolor="#ffffff", edgecolor=col, linewidth=0.8, alpha=0.94),
+            arrowprops=dict(arrowstyle="-", color=col, lw=0.8),
+            zorder=6,
+        )
+
+    if max_y > 1e-3:
+        idx_pa = max(range(len(rows)), key=lambda i: ra[i])
+        idx_pb = max(range(len(rows)), key=lambda i: rb[i])
+        if ra[idx_pa] > 1e-3:
+            _place_callout(
+                hrs[idx_pa],
+                ra[idx_pa],
+                f"{_ascii_safe_label('A 최대', has_korean_font)} {rows[idx_pa]['time_str']} ({ra[idx_pa]:.1f}%)",
+                "#1d4ed8",
+                16,
+            )
+            annotated_xs.append(hrs[idx_pa])
+        if rb[idx_pb] > 1e-3:
+            y_off_b = (
+                34
+                if (annotated_xs and abs(hrs[idx_pb] - annotated_xs[0]) < 1.1 and abs(rb[idx_pb] - ra[idx_pa]) < y_top * 0.22)
+                else 16
+            )
+            _place_callout(
+                hrs[idx_pb],
+                rb[idx_pb],
+                f"{_ascii_safe_label('B 최대', has_korean_font)} {rows[idx_pb]['time_str']} ({rb[idx_pb]:.1f}%)",
+                "#ea580c",
+                y_off_b,
+            )
+            annotated_xs.append(hrs[idx_pb])
+
+        for ref_h, ref_lbl in ((6.0, "06:00"), (9.0, "09:00"), (12.0, "12:00"), (15.0, "15:00")):
+            nearest_i = min(range(len(rows)), key=lambda i: abs(hrs[i] - ref_h))
+            if abs(hrs[nearest_i] - ref_h) > 0.35:
+                continue
+            if any(abs(hrs[nearest_i] - ax_x) < 0.65 for ax_x in annotated_xs):
+                continue
+            va, vb = ra[nearest_i], rb[nearest_i]
+            top_v = max(va, vb)
+            if ref_h in (6.0, 9.0) or top_v >= 0.5:
+                _place_callout(
+                    hrs[nearest_i],
+                    top_v,
+                    f"{ref_lbl}\nA {va:.1f}% / B {vb:.1f}%",
+                    "#334155",
+                    13,
+                )
+                annotated_xs.append(hrs[nearest_i])
+    else:
+        ax.text(
+            0.5,
+            0.48,
+            _ascii_safe_label("선택일 전 시간대 재배구역 음영 미발생 (0.0%)", has_korean_font),
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=9.5,
+            fontweight="bold",
+            color="#15803d",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="#f0fdf4", edgecolor="#86efac"),
+        )
+
+    x_min = max(4.0, math.floor(min(hrs) - 0.5))
+    x_max = min(21.0, math.ceil(max(hrs) + 0.5))
+    ax.set_xlim(x_min, x_max)
+    ax.set_ylim(0.0, y_top)
+    tick_hours = [h for h in range(int(x_min), int(x_max) + 1) if h % 2 == 0 or h in (6, 9, 12, 15, 18)]
+    ax.set_xticks(sorted(set(tick_hours)))
+    ax.set_xticklabels([f"{h:02d}:00" for h in sorted(set(tick_hours))], fontsize=8.0)
+    ax.set_ylabel(_ascii_safe_label("음영률 (%)", has_korean_font), fontsize=8.6, color="#334155")
+    ax.set_xlabel(_ascii_safe_label("현지 시각", has_korean_font), fontsize=8.4, color="#334155")
+    ax.set_title(
+        f"{_ascii_safe_label(target_label, has_korean_font)} ({target_date.isoformat()}) — {_ascii_safe_label('시간대별 A·B 구역 음영률 변화 (%)', has_korean_font)}",
+        fontsize=9.8,
+        fontweight="bold",
+        color="#0f172a",
+        pad=8,
+    )
+    ax.grid(True, linestyle="--", alpha=0.35, color="#cbd5e1")
+    ax.legend(loc="upper left", fontsize=8.2, frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1")
+    ax.tick_params(labelsize=8.0, colors="#334155")
+    for sp_name in ("top", "right"):
+        ax.spines[sp_name].set_color("#cbd5e1")
+    return _fig_to_b64_png(fig, dpi=150)
 
 
 def build_solar_html_report_bytes(
@@ -2154,269 +3043,1121 @@ def build_solar_html_report_bytes(
     seasonal_data: dict[str, Any],
     annual_data: dict[str, Any],
     has_korean_font: bool = True,
+    selected_date: date | None = None,
+    selected_time_str: str | None = None,
 ) -> bytes:
     """
-    A4 3쪽 인쇄/PDF 대응 3D 일영 분석 리포트 HTML 바이트를 생성합니다.
-    - 1쪽: 헤더(편집 가능 제목) + 배치 평면 개요 + 면적 제원표 + 4절기·연간 365일 요약표
-    - 2쪽: 절기별(춘분·하지·추분·동지) 0.5m 격자 누적 음영도 4장
-    - 3쪽: 시간대별 음영률 비교 및 월별 추이 그래프 + 천문·음영 계산 기준
+    브라우저 전용 인터랙티브 3D 뷰어(.no-print) + A4 3쪽 가로 인쇄/PDF 대응 리포트 HTML 바이트를 생성합니다.
+    - 화면 전용: Plotly 3D 온실·관리동·태양 궤적·실시간 그림자 뷰어 (마우스 회전·확대·호버·태양 드래그·시각 슬라이더)
+    - Page 1 (01/03): 온실 배치와 재배면적 요약 (배치 평면도 N↑ + 면적 KPI 카드 + 구역 비교표 + 배치 요약)
+    - Page 2 (02/03): 절기별 누적 음영과 최대 음영 시각 (공통 0~180분+ 범례 + 2×2 0.5m 히트맵 + A/B 최대 음영 + 90% 시간대 요약)
+    - Page 3 (03/03): 시간대별 음영률 그래프(A/B 구분·핵심 라벨) + 연간 비교(09~15시) + 입력 기준과 계산 방법 2열 그리드
     """
     geom = compute_site_rectangles(cfg)
     kst = timezone(timedelta(hours=9))
-    generated_at = datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S (KST)")
+    generated_at = datetime.now(kst).strftime("%Y-%m-%d %H:%M (KST)")
     title_clean = str(report_title or "").strip() or cfg.project_name or "3D 일영 분석 리포트"
+    tz_sign = "+" if cfg.tz_offset >= 0 else ""
 
+    summer_dt = date(cfg.analysis_year, 6, 21)
+    chart_date = selected_date if isinstance(selected_date, date) else summer_dt
+    season_label_by_md = {(mo, dy): s_lbl for _k, s_lbl, mo, dy in SEASON_PRESETS}
+    chart_date_label = season_label_by_md.get((chart_date.month, chart_date.day), f"선택일 {chart_date.strftime('%m.%d')}")
+
+    init_min = 600.0
+    if selected_time_str and ":" in str(selected_time_str):
+        try:
+            hh_v, mm_v = map(int, str(selected_time_str).strip().split(":"))
+            init_min = float(hh_v * 60 + mm_v)
+        except Exception:
+            init_min = 600.0
+
+    # 0) 브라우저 전용 3D 인터랙티브 뷰어 페이로드 (10분 간격 스냅샷 + 태양 드래그/클릭 이동 지원)
+    viewer_payload = compute_cached_solar_3d_day_payload(
+        cfg.cache_key(), cfg, chart_date.isoformat(), step_min=10, height_px=520
+    )
+    init_snap_idx = _find_nearest_snapshot_index(viewer_payload["snapshots"], init_min)
+    init_snap = viewer_payload["snapshots"][init_snap_idx]
+    max_snap_idx = max(0, len(viewer_payload["snapshots"]) - 1)
+    viewer_script_js = _build_solar_3d_interactive_script_js(
+        viewer_payload, init_snap_idx, viewer_dom_id="solar-3d-viewer"
+    )
+
+    # 1) Page 1 배치 평면도 PNG & 면적/연간 구역 통계
     layout_b64 = _render_report_layout_png_b64(cfg, geom, has_korean_font)
-    hmap4_b64 = _render_report_4season_heatmaps_png_b64(cfg, geom, has_korean_font)
-    curves_b64 = _render_report_curves_png_b64(seasonal_data, annual_data, has_korean_font)
-
-    season_df: pd.DataFrame = seasonal_data["table_df"]
     ak = annual_data["annual_kpis"]
+    gh_total_m2 = float(cfg.w_site * cfg.l_site)
+    area_a_m2 = float(geom["area_a"])
+    area_b_m2 = float(geom["area_b"])
+    net_crop_m2 = float(geom["area_total"])
+    corridor_m2 = max(0.0, gh_total_m2 - net_crop_m2)
+    mx0, my0, mx1, my1 = geom["mgmt_rect"]
+    mgmt_w_actual = abs(mx1 - mx0)
+    mgmt_l_actual = abs(my1 - my0)
+    mgmt_area_m2 = mgmt_w_actual * mgmt_l_actual
+    site_total_m2 = gh_total_m2 + mgmt_area_m2
 
-    season_rows_html = []
-    for _, row in season_df.iterrows():
-        season_rows_html.append(
-            "<tr>"
-            f"<td><strong>{html.escape(str(row['절기']))}</strong></td>"
-            f"<td>{html.escape(str(row['일출']))} / {html.escape(str(row['남중']))} / {html.escape(str(row['일몰']))}</td>"
-            f"<td class='num'>{row['남중 보정고도 (°)']:.1f}°</td>"
-            f"<td class='num'>{row['평균 음영 시간 (분/일)']:.1f} 분</td>"
-            f"<td class='num'>{row['하루 평균 음영률 (%)']:.2f}%</td>"
-            f"<td class='num'><strong>{row['09–15시 평균 음영률 (%)']:.2f}%</strong></td>"
-            f"<td class='num'>{row['최대 음영 면적 (㎡)']:,.1f} ㎡ ({row['최대 음영률 (%)']:.2f}%)</td>"
-            f"<td class='num'>{row['최대 도달 거리 (m)']:.1f} m</td>"
-            "</tr>"
+    za_x0, za_y0, za_x1, za_y1 = geom["zone_a"]
+    zb_x0, zb_y0, zb_x1, zb_y1 = geom["zone_b"]
+    za_w, za_l = za_x1 - za_x0, za_y1 - za_y0
+    zb_w, zb_l = zb_x1 - zb_x0, zb_y1 - zb_y0
+
+    ann_min_a = float(ak.get("annual_avg_shadow_min_a", ak["annual_avg_shadow_min_per_day"]))
+    ann_min_b = float(ak.get("annual_avg_shadow_min_b", ak["annual_avg_shadow_min_per_day"]))
+    ann_min_tot = float(ak["annual_avg_shadow_min_per_day"])
+    ann_core_a = float(ak.get("annual_core_09_15_avg_ratio_a_pct", ak["annual_core_09_15_avg_ratio_pct"]))
+    ann_core_b = float(ak.get("annual_core_09_15_avg_ratio_b_pct", ak["annual_core_09_15_avg_ratio_pct"]))
+    ann_core_tot = float(ak["annual_core_09_15_avg_ratio_pct"])
+
+    side_kr = MGMT_SIDE_KR.get(cfg.mgmt_side, cfg.mgmt_side)
+    align_kr = MGMT_ALIGN_KR.get(cfg.mgmt_align, cfg.mgmt_align)
+
+    diff_min = abs(ann_min_a - ann_min_b)
+    if ann_min_tot < 0.5:
+        layout_summary_txt = (
+            f"관리동이 재배동의 <strong>{html.escape(side_kr)}</strong> ({html.escape(align_kr)})에 배치되어 있어 "
+            f"연간 하루 평균 음영 시간이 <strong>{ann_min_tot:.1f}분/일</strong>(09~15시 평균 {ann_core_tot:.2f}%)로 매우 적으며, "
+            f"A·B 두 재배구역 모두 일조 간섭이 사실상 없는 유리한 배치입니다."
+        )
+    elif diff_min < 1.0:
+        layout_summary_txt = (
+            f"관리동({html.escape(side_kr)} · {html.escape(align_kr)})에 의한 연간 하루 평균 음영 시간은 "
+            f"A 구역 <strong>{ann_min_a:.1f}분/일</strong>, B 구역 <strong>{ann_min_b:.1f}분/일</strong>로 "
+            f"두 구역 간 음영 편차가 {diff_min:.1f}분 이내로 비교적 균등하게 분포합니다."
+        )
+    else:
+        heavier = "A 구역(하부)" if ann_min_a > ann_min_b else "B 구역(상부)"
+        lighter = "B 구역(상부)" if ann_min_a > ann_min_b else "A 구역(하부)"
+        h_val = max(ann_min_a, ann_min_b)
+        l_val = min(ann_min_a, ann_min_b)
+        layout_summary_txt = (
+            f"관리동이 <strong>{html.escape(side_kr)}</strong> ({html.escape(align_kr)})에 위치함에 따라 "
+            f"관리동 인접 측인 <strong>{heavier}</strong>의 연간 하루 평균 음영 시간이 <strong>{h_val:.1f}분/일</strong>로, "
+            f"<strong>{lighter}</strong>({l_val:.1f}분/일) 대비 하루 평균 <strong>{diff_min:.1f}분</strong> 더 많은 음영 영향을 받습니다."
         )
 
-    tz_sign = "+" if cfg.tz_offset >= 0 else ""
+    # 2) Page 2 절기별 4장 0.5m 격자 누적 음영 히트맵 & A/B 최대 음영·90% 시간대 요약
+    season_cards_html: list[str] = []
+    peak90_clauses: list[str] = []
+    short_season_names = {
+        "vernal": "춘분 (03.21)",
+        "summer": "하지 (06.21)",
+        "autumnal": "추분 (09.23)",
+        "winter": "동지 (12.22)",
+    }
+
+    for s_key, s_lbl, mo, dy in SEASON_PRESETS:
+        dt_s = date(cfg.analysis_year, mo, dy)
+        s_title = short_season_names.get(s_key, s_lbl)
+        hm = compute_daily_heatmap_grid(cfg.cache_key(), cfg, dt_s.isoformat(), grid_step_m=0.5, time_step_min=5)
+        hm_b64 = _render_single_season_heatmap_png_b64(cfg, geom, hm, has_korean_font)
+
+        s_entry = seasonal_data["series_map"][s_key]["result"]
+        eph_s = s_entry["ephemeris"]
+        pa_t = str(s_entry.get("peak_a_time_str", "-"))
+        pa_area = float(s_entry.get("peak_a_area_m2", 0.0))
+        pa_ratio = float(s_entry.get("peak_a_ratio_pct", 0.0))
+        pb_t = str(s_entry.get("peak_b_time_str", "-"))
+        pb_area = float(s_entry.get("peak_b_area_m2", 0.0))
+        pb_ratio = float(s_entry.get("peak_b_ratio_pct", 0.0))
+        p90_str = str(s_entry.get("peak90_window_str", "음영 없음"))
+
+        pa_text = (
+            f"<strong>{html.escape(pa_t)}</strong> · {pa_area:,.1f} ㎡ ({pa_ratio:.2f}%)"
+            if pa_area > 1e-3
+            else "음영 없음 (0.0 ㎡ / 0.00%)"
+        )
+        pb_text = (
+            f"<strong>{html.escape(pb_t)}</strong> · {pb_area:,.1f} ㎡ ({pb_ratio:.2f}%)"
+            if pb_area > 1e-3
+            else "음영 없음 (0.0 ㎡ / 0.00%)"
+        )
+        peak90_clauses.append(f"<strong>{html.escape(s_title)}</strong> {html.escape(p90_str)}")
+
+        season_cards_html.append(
+            f"""
+            <div class="season-card">
+              <div class="season-head">
+                <span class="season-name">{html.escape(s_title)}</span>
+                <span class="season-eph">일출 {html.escape(eph_s['sunrise_str'])} · 남중 {html.escape(eph_s['noon_str'])} ({eph_s['max_elev_corr']:.1f}°) · 일몰 {html.escape(eph_s['sunset_str'])}</span>
+              </div>
+              <div class="season-img-wrap">
+                <img src="data:image/png;base64,{hm_b64}" alt="{html.escape(s_title)} 누적 음영 히트맵" />
+              </div>
+              <div class="season-stats">
+                <div class="stat-row"><span class="dot-a"></span><span class="stat-lbl">A 구역 최대 음영</span><span class="stat-val">{pa_text}</span></div>
+                <div class="stat-row"><span class="dot-b"></span><span class="stat-lbl">B 구역 최대 음영</span><span class="stat-val">{pb_text}</span></div>
+              </div>
+            </div>
+            """
+        )
+
+    peak90_summary_html = (
+        "<strong>최대 음영 면적의 90% 이상 가려지는 집중 음영 시간대:</strong> "
+        + " &nbsp;|&nbsp; ".join(peak90_clauses)
+        + " &nbsp;(일일 음영 면적이 최대치의 90% 이상 유지되는 구간 기준)"
+    )
+
+    # 3) Page 3 선택일(기본 하지) 시간대별 음영률(%) 그래프
+    chart_day_series = compute_cached_day_series(cfg.cache_key(), cfg, chart_date.isoformat(), step_min=10)
+    hourly_ab_b64 = _render_report_hourly_ab_png_b64(chart_day_series, chart_date, chart_date_label, has_korean_font)
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{html.escape(title_clean)} — 3D 일영 분석 리포트</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <style>
     @page {{
-      size: A4 portrait;
-      margin: 11mm 10mm 11mm 10mm;
+      size: A4 landscape;
+      margin: 8mm 9mm 8mm 9mm;
     }}
     * {{ box-sizing: border-box; }}
     body {{
-      margin: 0; padding: 0;
-      background: #eef2f7; color: #0f172a;
+      margin: 0;
+      padding: 0;
+      background: #e9eff7;
+      color: #0f172a;
       font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-      font-size: 12.5px; line-height: 1.5;
-      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+      font-size: 11.5px;
+      line-height: 1.42;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }}
-    .page-shell {{
-      max-width: 980px; margin: 18px auto 34px auto; padding: 24px 26px;
-      background: #ffffff; border: 1px solid #dbe4f0; border-radius: 10px;
-      box-shadow: 0 4px 18px rgba(30, 58, 138, 0.06);
+
+    /* 상단 화면 전용 툴바 */
+    .screen-toolbar {{
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 10px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.22);
     }}
-    .cover-header {{
-      border-top: 3.5px solid #1e3a8a; border-bottom: 1.5px solid #1e3a8a;
-      padding: 14px 2px 14px 2px; margin-bottom: 14px;
+    .toolbar-left {{
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }}
-    .cover-top {{
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap;
+    .toolbar-title {{
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffffff;
     }}
-    .cover-eyebrow {{
-      font-size: 11px; font-weight: 700; color: #1d4ed8; margin-bottom: 4px;
-    }}
-    .cover-title {{
-      margin: 0; font-size: 21px; font-weight: 800; color: #0f172a;
-      border-left: 4px solid #1e3a8a; padding-left: 10px; line-height: 1.25;
-      cursor: text; border-radius: 3px;
-    }}
-    .cover-title:hover {{ background: #f8fbff; }}
-    .cover-title:focus {{ outline: none; background: #eff6ff; box-shadow: 0 0 0 2px #93c5fd; }}
-    .cover-sub {{ margin: 6px 0 0 0; font-size: 11.5px; color: #475569; }}
-    .meta-box {{
-      background: #f8fbff; border: 1px solid #cbd5e1; border-radius: 6px;
-      padding: 7px 11px; font-size: 11px; color: #334155; text-align: right; line-height: 1.55;
+    .toolbar-hint {{
+      font-size: 11px;
+      color: #cbd5e1;
     }}
     .print-btn {{
-      margin-top: 7px; width: 100%; padding: 7px 12px; border: none; border-radius: 6px;
-      background: #1e3a8a; color: #ffffff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+      padding: 8px 18px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
     }}
     .print-btn:hover {{ background: #1d4ed8; }}
-    .kpi-grid {{
-      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 12px;
+
+    .doc-container {{
+      max-width: 1140px;
+      margin: 18px auto 36px auto;
+      padding: 0 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
     }}
-    .kpi-box {{
-      border: 1px solid #bfdbfe; border-top: 2.5px solid #1e3a8a; border-radius: 6px;
-      padding: 8px 10px; background: #f8fbff;
+
+    /* 화면 전용 인터랙티브 3D 섹션 */
+    .screen-3d-section {{
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-top: 4px solid #1e3a8a;
+      border-radius: 10px;
+      padding: 14px 18px 16px 18px;
+      box-shadow: 0 6px 20px rgba(30, 58, 138, 0.08);
     }}
-    .kpi-k {{ font-size: 10.5px; color: #475569; font-weight: 600; }}
-    .kpi-v {{ font-size: 15px; font-weight: 800; color: #1e3a8a; margin: 2px 0; }}
-    .kpi-s {{ font-size: 10px; color: #64748b; line-height: 1.35; }}
-    .sec-head {{
-      background: #1e3a8a; color: #ffffff; padding: 6px 11px; border-radius: 5px;
-      font-size: 12.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center;
-      margin: 14px 0 8px 0;
+    .viewer-top {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
     }}
-    .sec-tag {{ font-size: 10px; color: #dbeafe; font-weight: 600; letter-spacing: 0.03em; }}
-    .img-box {{
-      border: 1px solid #dbe4f0; border-radius: 6px; padding: 6px; background: #ffffff; text-align: center;
+    .viewer-heading {{
+      font-size: 14.5px;
+      font-weight: 800;
+      color: #0f172a;
     }}
-    .img-box img {{ max-width: 100%; height: auto; display: block; margin: 0 auto; }}
-    table {{
-      width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px;
+    .viewer-sub {{
+      font-size: 11.2px;
+      color: #475569;
+      margin-top: 2px;
     }}
-    th, td {{
-      border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left;
+    .cam-btns {{
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
     }}
-    th {{
-      background: #eff6ff; color: #1e3a8a; font-weight: 700;
+    .cam-btn {{
+      padding: 5px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      background: #f8fafc;
+      color: #1e3a8a;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
     }}
-    td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-    .note-box {{
-      background: #f8fbff; border: 1px solid #bfdbfe; border-left: 3.5px solid #1e3a8a;
-      border-radius: 6px; padding: 9px 12px; font-size: 11px; color: #334155; margin-top: 10px; line-height: 1.55;
+    .cam-btn:hover {{ background: #eff6ff; border-color: #93c5fd; }}
+    .cam-btn.sun-btn {{
+      background: #fffbeb;
+      color: #b45309;
+      border-color: #f59e0b;
     }}
-    .page-break {{ page-break-before: always; break-before: page; margin-top: 22px; }}
+    .cam-btn.sun-btn:hover {{ background: #fef3c7; }}
+    .drag-badge {{
+      display: inline-block;
+      margin-bottom: 8px;
+      font-size: 11.2px;
+      font-weight: 700;
+      color: #475569;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 4px 10px;
+    }}
+    .viewer-controls {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 7px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+    }}
+    .slider-wrap {{
+      flex: 1 1 340px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }}
+    .slider-wrap label {{
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #1e3a8a;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }}
+    .slider-wrap input[type="range"] {{
+      flex: 1;
+      accent-color: #f59e0b;
+      cursor: pointer;
+    }}
+    .live-metrics {{
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 11.2px;
+      color: #334155;
+      font-variant-numeric: tabular-nums;
+    }}
+    .live-metrics strong {{ color: #1e3a8a; }}
+    #solar-3d-viewer {{
+      width: 100%;
+      height: 520px;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      background: #f8fafc;
+    }}
+
+    /* A4 가로 3쪽 정적 리포트 페이지 */
+    .report-page {{
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 18px 22px 14px 22px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+      min-height: 750px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }}
+    .page-header {{
+      border-top: 3.5px solid #1e3a8a;
+      border-bottom: 1.5px solid #1e3a8a;
+      padding: 8px 0 8px 0;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 14px;
+    }}
+    .eyebrow {{
+      font-size: 9.8px;
+      font-weight: 700;
+      color: #1d4ed8;
+      letter-spacing: 0.02em;
+      margin-bottom: 2px;
+    }}
+    .report-title {{
+      margin: 0;
+      font-size: 18.5px;
+      font-weight: 800;
+      color: #0f172a;
+      border-left: 4px solid #1e3a8a;
+      padding-left: 9px;
+      line-height: 1.2;
+      border-radius: 3px;
+    }}
+    .report-title[contenteditable="true"] {{ cursor: text; }}
+    .report-title[contenteditable="true"]:hover {{ background: #f8fbff; }}
+    .report-title[contenteditable="true"]:focus {{
+      outline: none;
+      background: #eff6ff;
+      box-shadow: 0 0 0 2px #93c5fd;
+    }}
+    .page-sub {{
+      margin: 3px 0 0 0;
+      font-size: 10.4px;
+      color: #475569;
+    }}
+    .header-meta {{
+      text-align: right;
+      font-size: 10px;
+      color: #334155;
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 6px;
+      padding: 5px 10px;
+      line-height: 1.48;
+      white-space: nowrap;
+    }}
+    .page-body {{
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }}
+    .page-footer {{
+      border-top: 1px solid #cbd5e1;
+      margin-top: 8px;
+      padding-top: 5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 9.6px;
+      color: #64748b;
+    }}
+    .page-num {{
+      font-weight: 800;
+      color: #1e3a8a;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    /* Page 1 레이아웃 */
+    .p1-top-grid {{
+      display: grid;
+      grid-template-columns: 1.32fr 1fr;
+      gap: 12px;
+      align-items: stretch;
+    }}
+    .plan-card {{
+      border: 1px solid #dbe4f0;
+      border-radius: 6px;
+      padding: 7px 9px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }}
+    .card-cap {{
+      font-size: 10.4px;
+      font-weight: 700;
+      color: #1e3a8a;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }}
+    .plan-card img {{
+      width: 100%;
+      max-height: 295px;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto;
+    }}
+    .kpi-stack {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+      align-content: stretch;
+    }}
+    .kpi-card {{
+      border: 1px solid #bfdbfe;
+      border-top: 2.5px solid #1e3a8a;
+      border-radius: 6px;
+      padding: 7px 9px;
+      background: #f8fbff;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }}
+    .kpi-card.accent {{
+      background: #eff6ff;
+      border-color: #93c5fd;
+    }}
+    .kpi-k {{ font-size: 9.8px; color: #475569; font-weight: 700; }}
+    .kpi-v {{ font-size: 14.5px; font-weight: 800; color: #1e3a8a; margin: 2px 0; font-variant-numeric: tabular-nums; }}
+    .kpi-s {{ font-size: 9.5px; color: #475569; line-height: 1.32; }}
+
+    table.rep-table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.2px;
+    }}
+    table.rep-table th, table.rep-table td {{
+      border: 1px solid #cbd5e1;
+      padding: 4.5px 7px;
+      text-align: left;
+    }}
+    table.rep-table th {{
+      background: #eff6ff;
+      color: #1e3a8a;
+      font-weight: 700;
+    }}
+    table.rep-table td.num, table.rep-table th.num {{
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }}
+    table.rep-table tr.total-row td {{
+      background: #f8fbff;
+      font-weight: 700;
+    }}
+
+    .summary-strip {{
+      background: #f8fbff;
+      border: 1px solid #bfdbfe;
+      border-left: 4px solid #1e3a8a;
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 10.4px;
+      color: #1e293b;
+      line-height: 1.48;
+    }}
+
+    /* Page 2 공통 범례 & 2x2 절기 그리드 */
+    .legend-bar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 10px;
+      color: #334155;
+    }}
+    .legend-chips {{
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }}
+    .chip-item {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 700;
+      color: #1e293b;
+    }}
+    .chip-swatch {{
+      width: 14px;
+      height: 11px;
+      border-radius: 2px;
+      border: 1px solid #334155;
+      display: inline-block;
+    }}
+    .colorbar-group {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1 1 380px;
+      max-width: 520px;
+    }}
+    .colorbar-title {{
+      font-weight: 700;
+      color: #1e3a8a;
+      white-space: nowrap;
+    }}
+    .colorbar-wrap {{
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }}
+    .colorbar-grad {{
+      height: 10px;
+      border-radius: 3px;
+      border: 1px solid #94a3b8;
+      background: linear-gradient(90deg, #f8fafc 0%, #fef9c3 3%, #fde047 25%, #fb923c 50%, #dc2626 75%, #7f1d1d 100%);
+    }}
+    .colorbar-ticks {{
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
+      font-weight: 700;
+      color: #475569;
+      font-variant-numeric: tabular-nums;
+    }}
+    .season-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+      flex: 1 1 auto;
+    }}
+    .season-card {{
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+    }}
+    .season-head {{
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 3px;
+    }}
+    .season-name {{
+      font-size: 11px;
+      font-weight: 800;
+      color: #1e3a8a;
+    }}
+    .season-eph {{
+      font-size: 9.2px;
+      color: #475569;
+      font-variant-numeric: tabular-nums;
+    }}
+    .season-img-wrap {{
+      text-align: center;
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .season-img-wrap img {{
+      max-width: 100%;
+      max-height: 170px;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }}
+    .season-stats {{
+      background: #f8fbff;
+      border: 1px solid #dbeafe;
+      border-radius: 4px;
+      padding: 4px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 9.6px;
+    }}
+    .stat-row {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+    }}
+    .dot-a, .dot-b {{
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: 0 0 auto;
+    }}
+    .dot-a {{ background: #1d4ed8; }}
+    .dot-b {{ background: #ea580c; }}
+    .stat-lbl {{
+      font-weight: 700;
+      color: #334155;
+      min-width: 92px;
+    }}
+    .stat-val {{ color: #0f172a; }}
+
+    /* Page 3 꺾은선 그래프 · 연간 비교 · 2열 기준 그리드 */
+    .chart-box {{
+      border: 1px solid #dbe4f0;
+      border-radius: 6px;
+      padding: 6px 8px;
+      background: #ffffff;
+      text-align: center;
+    }}
+    .chart-box img {{
+      max-width: 100%;
+      max-height: 245px;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }}
+    .annual-compare-box {{
+      background: #eff6ff;
+      border: 1px solid #93c5fd;
+      border-left: 4px solid #1e3a8a;
+      border-radius: 6px;
+      padding: 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }}
+    .ac-title {{
+      font-size: 11px;
+      font-weight: 800;
+      color: #1e3a8a;
+    }}
+    .ac-sub {{
+      font-size: 9.6px;
+      color: #475569;
+    }}
+    .ac-metrics {{
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }}
+    .ac-pill {{
+      background: #ffffff;
+      border: 1px solid #bfdbfe;
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 10.2px;
+      color: #334155;
+      font-variant-numeric: tabular-nums;
+    }}
+    .ac-pill strong {{
+      color: #1e3a8a;
+      font-size: 11.8px;
+      margin-left: 4px;
+    }}
+    .method-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }}
+    .method-card {{
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 8px 11px;
+      background: #f8fafc;
+    }}
+    .method-head {{
+      font-size: 10.6px;
+      font-weight: 800;
+      color: #1e3a8a;
+      border-bottom: 1px solid #dbeafe;
+      padding-bottom: 3px;
+      margin-bottom: 5px;
+    }}
+    .method-list {{
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 3.5px;
+      font-size: 9.6px;
+      color: #334155;
+    }}
+    .method-list li strong {{
+      color: #0f172a;
+      display: inline-block;
+      min-width: 96px;
+    }}
+
     @media print {{
-      body {{ background: #ffffff; font-size: 10.5px; }}
-      .page-shell {{
-        max-width: none; margin: 0; padding: 0; border: none; border-radius: 0; box-shadow: none;
-      }}
+      body {{ background: #ffffff; margin: 0; padding: 0; }}
       .no-print {{ display: none !important; }}
-      .cover-title {{ background: transparent !important; box-shadow: none !important; }}
-      .page-break {{ margin-top: 0; }}
+      .doc-container {{
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        gap: 0;
+      }}
+      .report-page {{
+        width: 100%;
+        height: 193mm;
+        min-height: 193mm;
+        max-height: 193mm;
+        margin: 0;
+        padding: 4mm 5mm 3mm 5mm;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        overflow: hidden;
+        page-break-after: always;
+        break-after: page;
+      }}
+      .report-page:last-of-type {{
+        page-break-after: auto;
+        break-after: auto;
+      }}
+      .report-title[contenteditable="true"] {{
+        background: transparent !important;
+        box-shadow: none !important;
+      }}
+      .plan-card img {{ max-height: 82mm; }}
+      .season-img-wrap img {{ max-height: 44mm; }}
+      .chart-box img {{ max-height: 66mm; }}
     }}
   </style>
 </head>
 <body>
-  <div class="page-shell">
-    <!-- 1쪽: 배치·면적·연간 요약 -->
-    <header class="cover-header">
-      <div class="cover-top">
-        <div style="flex:1 1 480px;">
-          <div class="cover-eyebrow">스마트팜 온실 3D 일영(태양 음영) 정량 분석 리포트 · NOAA/SPA Astronomical Model</div>
-          <h1 class="cover-title" id="solar-report-title" contenteditable="true" spellcheck="false" title="클릭하여 리포트 제목을 직접 수정할 수 있습니다">{html.escape(title_clean)}</h1>
-          <p class="cover-sub">
-            좌표: 위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (UTC{tz_sign}{cfg.tz_offset:g}) &nbsp;·&nbsp;
-            장축 방위각: {cfg.axis_deg:.1f}° &nbsp;·&nbsp;
-            최저 보정고도: {cfg.limit_deg:.0f}° &nbsp;·&nbsp;
-            분석 연도: {cfg.analysis_year}년 &nbsp;·&nbsp;
-            원본: {html.escape(source_name)}
-          </p>
-        </div>
-        <div style="min-width:210px;">
-          <div class="meta-box">
-            <div>검토 항목: <strong>관리동 3D 일영 영향 분석</strong></div>
-            <div>격자 해상도: <strong>0.5m × 0.5m</strong></div>
-            <div>생성 일시: {html.escape(generated_at)}</div>
-          </div>
-          <button type="button" class="print-btn no-print" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
-        </div>
-      </div>
-
-      <div class="kpi-grid">
-        <div class="kpi-box">
-          <div class="kpi-k">재배구역 순면적 (복도 제외)</div>
-          <div class="kpi-v">{geom['area_total']:,.0f} ㎡</div>
-          <div class="kpi-s">구역 A {geom['area_a']:,.0f}㎡ · 구역 B {geom['area_b']:,.0f}㎡<br/>중앙 복도 폭 {cfg.corridor_w_m:.1f}m 제외</div>
-        </div>
-        <div class="kpi-box">
-          <div class="kpi-k">관리동 배치 및 높이</div>
-          <div class="kpi-v">{html.escape(MGMT_SIDE_KR.get(cfg.mgmt_side, cfg.mgmt_side))}</div>
-          <div class="kpi-s">규모 {cfg.mgmt_width_m:.1f}×{cfg.mgmt_length_m:.1f}m ({html.escape(MGMT_ALIGN_KR.get(cfg.mgmt_align, cfg.mgmt_align))})<br/>처마 {cfg.mgmt_eave_h_m:.1f}m / 최고 {cfg.mgmt_ridge_h_m:.1f}m</div>
-        </div>
-        <div class="kpi-box">
-          <div class="kpi-k">연간 일출~일몰 평균 음영률</div>
-          <div class="kpi-v">{ak['annual_daylight_avg_ratio_pct']:.2f} %</div>
-          <div class="kpi-s">연간 평균 음영 시간 {ak['annual_avg_shadow_min_per_day']:.1f} 분/일<br/>최대 음영일: {html.escape(ak['annual_max_ratio_day'])} ({ak['annual_max_daylight_ratio_pct']:.2f}%)</div>
-        </div>
-        <div class="kpi-box">
-          <div class="kpi-k">연간 09–15시 평균 음영률</div>
-          <div class="kpi-v">{ak['annual_core_09_15_avg_ratio_pct']:.2f} %</div>
-          <div class="kpi-s">핵심 광합성 시간대 기준<br/>연간 최대 도달 거리: {ak['annual_max_reach_m']:.1f} m</div>
-        </div>
-      </div>
-    </header>
-
-    <div class="sec-head">
-      <span>1. 부지 배치 평면 개요 (재배구역 A·B 및 관리동)</span>
-      <span class="sec-tag">SITE LAYOUT &amp; AREA SUMMARY</span>
+  <!-- 화면 전용 상단 툴바 -->
+  <div class="screen-toolbar no-print">
+    <div class="toolbar-left">
+      <div class="toolbar-title">스마트팜 온실 3D 일영 분석 리포트 · 인터랙티브 3D + A4 3쪽 인쇄/PDF</div>
+      <div class="toolbar-hint">Page 1 제목을 클릭하면 직접 수정할 수 있습니다 · 인쇄(Ctrl+P) 시 3D 뷰어는 자동 제외되고 A4 가로 3쪽 리포트만 출력됩니다.</div>
     </div>
-    <div class="img-box">
-      <img src="data:image/png;base64,{layout_b64}" alt="부지 배치 평면 개요" />
-    </div>
-
-    <div class="sec-head">
-      <span>2. 4절기(춘분·하지·추분·동지) 일영 정량 비교 요약 ({cfg.analysis_year}년)</span>
-      <span class="sec-tag">SEASONAL SOLAR SHADOW SUMMARY</span>
-    </div>
-    <table>
-      <thead>
-        <tr>
-          <th>절기</th>
-          <th>일출 / 남중 / 일몰</th>
-          <th class="num">남중 고도</th>
-          <th class="num">평균 음영 시간</th>
-          <th class="num">하루 평균 음영률</th>
-          <th class="num">09–15시 음영률</th>
-          <th class="num">최대 음영 면적 (음영률)</th>
-          <th class="num">최대 도달 거리</th>
-        </tr>
-      </thead>
-      <tbody>
-        {''.join(season_rows_html)}
-      </tbody>
-    </table>
-
-    <!-- 2쪽: 절기별 누적 음영도 4장 -->
-    <div class="page-break">
-      <div class="sec-head" style="margin-top:0;">
-        <span>3. 절기별 하루 누적 음영 히트맵 4종 (0.5m 정밀 격자 · 중앙 복도 제외)</span>
-        <span class="sec-tag">SEASONAL CUMULATIVE HEATMAPS · 0.5m GRID</span>
-      </div>
-      <div class="img-box">
-        <img src="data:image/png;base64,{hmap4_b64}" alt="절기별 누적 음영도 4장" />
-      </div>
-      <div class="note-box">
-        <strong>해석 안내:</strong> 각 패널은 0.5m × 0.5m 격자 셀별 하루 누적 음영 지속 시간(분/일)을 동일 컬러 스케일로 비교한 결과입니다.
-        중앙 복도(폭 {cfg.corridor_w_m:.1f}m)는 비재배 구간으로 마스킹하여 제외하였으며, 재배구역 A(하부)와 재배구역 B(상부)의 순작물 면적만을 대상으로 집계합니다.
-      </div>
-    </div>
-
-    <!-- 3쪽: 시간대별 음영률 그래프 및 계산 기준 -->
-    <div class="page-break">
-      <div class="sec-head" style="margin-top:0;">
-        <span>4. 절기별 시간대 음영률 비교 및 연간 월별 추이 ({cfg.analysis_year}년 365일)</span>
-        <span class="sec-tag">HOURLY CURVES &amp; ANNUAL TREND</span>
-      </div>
-      <div class="img-box">
-        <img src="data:image/png;base64,{curves_b64}" alt="시간대별 음영률 및 월별 추이 그래프" />
-      </div>
-
-      <div class="sec-head">
-        <span>5. 천문 궤도 및 음영 계산 기준 (Calculation Basis)</span>
-        <span class="sec-tag">NOAA/SPA METHODOLOGY</span>
-      </div>
-      <div class="note-box">
-        <strong>① 태양 위치 계산:</strong> 외부 API 없이 NOAA/SPA 근사 천문 알고리즘(Meeus 율리우스일·황도경사·균시차·진태양시·시간각)으로 분 단위 태양 기하 고도와 방위각을 산출하고, NOAA 표준 구간별 대기 굴절 보정식을 적용합니다.<br/>
-        <strong>② 일출·일몰 및 최저 고도 필터:</strong> 일출·일몰은 NOAA 표준 기하 고도 -0.833° 기준으로 산출하며, 극저고도 무한 그림자 왜곡을 방지하기 위해 설정된 최저 보정 고도(<strong>{cfg.limit_deg:.0f}°</strong>) 이상 구간만 유효 음영으로 집계합니다.<br/>
-        <strong>③ 3D 투영 및 면적 산정:</strong> 관리동 박공지붕·처마·바닥 3D 정점을 지면(Z=0)으로 평행 투영한 2D 볼록껍질(Convex Hull)을 생성하고, Sutherland-Hodgman 해석적 다각형 클리핑으로 중앙 복도를 제외한 재배구역 A·B의 음영 면적(㎡)·음영률(%)·최대 도달 거리(m)를 계산합니다.<br/>
-        <strong>④ 격자 누적 분석 및 유의사항:</strong> 하루 누적 음영 히트맵은 0.5m 격자·5분 간격으로 집계됩니다. 본 결과는 온실 골조 부재 자체의 국부 차광과 구름·주변 지형/인접 건물 음영은 제외한 <strong>관리동 건축물 단독 음영 영향 검토용</strong> 개념설계 자료입니다.
-      </div>
-    </div>
+    <button type="button" class="print-btn" onclick="window.print()">인쇄 / PDF 저장 (Ctrl+P)</button>
   </div>
+
+  <div class="doc-container">
+    <!-- 화면(브라우저) 전용: 인터랙티브 3D 일영 뷰어 -->
+    <section class="screen-3d-section no-print">
+      <div class="viewer-top">
+        <div>
+          <div class="viewer-heading">인터랙티브 3D 일영 뷰어 (브라우저 전용 · 마우스 회전 · 확대 · 호버 · 태양 드래그)</div>
+          <div class="viewer-sub">
+            기준일: <strong>{chart_date.isoformat()} ({html.escape(chart_date_label)})</strong> ·
+            일출 {html.escape(viewer_payload['sunrise_str'])} / 남중 {html.escape(viewer_payload['noon_str'])} / 일몰 {html.escape(viewer_payload['sunset_str'])} ·
+            관리동 {html.escape(side_kr)} ({cfg.mgmt_width_m:.1f}×{cfg.mgmt_length_m:.1f}m, H={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m)
+          </div>
+        </div>
+        <div class="cam-btns">
+          <button type="button" class="cam-btn sun-btn" id="btn-sun-drag-mode">☀ 태양 궤적 드래그 모드</button>
+          <button type="button" class="cam-btn" id="btn-sun-play">▶ 재생</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(1.45, -1.55, 1.05)">등각 뷰</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(0.01, -0.01, 2.45)">상단 평면</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(0.0, -2.35, 0.55)">남측 정면</button>
+          <button type="button" class="cam-btn" onclick="setSolarCam(2.35, 0.0, 0.55)">동측 측면</button>
+        </div>
+      </div>
+
+      <span class="drag-badge" id="sun-drag-badge">태양(☀)을 잡아 궤적을 따라 드래그하거나 궤적을 클릭하세요</span>
+
+      <div class="viewer-controls">
+        <div class="slider-wrap">
+          <label for="solar-time-range">시각 이동 (<span id="lbl-cur-time">{html.escape(init_snap['time_str'])}</span>)</label>
+          <input type="range" id="solar-time-range" min="0" max="{max_snap_idx}" step="1" value="{init_snap_idx}" />
+        </div>
+        <div class="live-metrics" id="solar-live-metrics">
+          <span>태양 고도/방위: <strong id="m-sun">{init_snap['elev_corr']:.1f}° / {init_snap['az_deg']:.1f}°</strong></span>
+          <span>전체 음영: <strong id="m-tot">{init_snap['area_total']:,.1f} ㎡ ({init_snap['ratio_total']:.2f}%)</strong></span>
+          <span>A/B 구역: <strong id="m-ab">{init_snap['area_a']:,.1f} / {init_snap['area_b']:,.1f} ㎡</strong></span>
+          <span>최대 도달: <strong id="m-reach">{init_snap['max_reach']:.1f} m</strong></span>
+        </div>
+      </div>
+
+      <div id="solar-3d-viewer"></div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- PAGE 1 / 03 : 온실 배치와 재배면적 요약                              -->
+    <!-- ================================================================== -->
+    <section class="report-page" id="page-1">
+      <div>
+        <header class="page-header">
+          <div style="flex:1 1 auto;">
+            <div class="eyebrow">SMARTFARM GREENHOUSE 3D SOLAR SHADOW REPORT · PAGE 01 / 03</div>
+            <h1 class="report-title" id="solar-report-title" contenteditable="true" spellcheck="false" title="클릭하여 리포트 제목을 직접 수정할 수 있습니다">{html.escape(title_clean)}</h1>
+            <p class="page-sub">
+              <strong>프로젝트:</strong> {html.escape(cfg.project_name)} &nbsp;·&nbsp;
+              <strong>부지 위치:</strong> 위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (UTC{tz_sign}{cfg.tz_offset:g}) &nbsp;·&nbsp;
+              <strong>장축 방위각:</strong> {cfg.axis_deg:.1f}° &nbsp;·&nbsp;
+              <strong>분석 연도:</strong> {cfg.analysis_year}년
+            </p>
+          </div>
+          <div class="header-meta">
+            <div><strong>1. 온실 배치와 재배면적 요약</strong></div>
+            <div>원본: {html.escape(source_name)}</div>
+            <div>작성일: {html.escape(generated_at)}</div>
+          </div>
+        </header>
+
+        <div class="page-body">
+          <div class="p1-top-grid">
+            <div class="plan-card">
+              <div class="card-cap">
+                <span>부지 전체 배치 평면도 (재배구역 A·B · 중앙 복도 · 관리동 · 진북 N↑)</span>
+                <span style="color:#64748b;font-weight:600;">1:1 비율</span>
+              </div>
+              <img src="data:image/png;base64,{layout_b64}" alt="온실 배치 평면도" />
+            </div>
+
+            <div class="kpi-stack">
+              <div class="kpi-card accent">
+                <div class="kpi-k">총 시설 면적 (재배동 + 관리동)</div>
+                <div class="kpi-v">{site_total_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(site_total_m2):,.1f} 평 · 스팬 {cfg.arch_span_m:.1f}m</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-k">재배동 전체 면적 (W × L)</div>
+                <div class="kpi-v">{gh_total_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(gh_total_m2):,.1f} 평 · {cfg.w_site:.1f}m × {cfg.l_site:.1f}m</div>
+              </div>
+              <div class="kpi-card accent">
+                <div class="kpi-k">순재배면적 (중앙 복도 제외)</div>
+                <div class="kpi-v">{net_crop_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(net_crop_m2):,.1f} 평 · 복도 {corridor_m2:,.0f}㎡ 제외</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-k">관리동 면적 · 배치</div>
+                <div class="kpi-v">{mgmt_area_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(mgmt_area_m2):,.1f} 평 · {html.escape(side_kr)} ({html.escape(align_kr)})</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-k">재배구역 A (하부) 면적</div>
+                <div class="kpi-v">{area_a_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(area_a_m2):,.1f} 평 · {za_w:.1f}m × {za_l:.1f}m</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-k">재배구역 B (상부) 면적</div>
+                <div class="kpi-v">{area_b_m2:,.0f} ㎡</div>
+                <div class="kpi-s">약 {_m2_to_pyeong(area_b_m2):,.1f} 평 · {zb_w:.1f}m × {zb_l:.1f}m</div>
+              </div>
+            </div>
+          </div>
+
+          <table class="rep-table">
+            <thead>
+              <tr>
+                <th>구분</th>
+                <th>치수 (폭 × 길이)</th>
+                <th class="num">바닥 면적 (㎡ / 평)</th>
+                <th class="num">순재배면적 (㎡)</th>
+                <th class="num">연간 하루 평균 음영 시간</th>
+                <th class="num">연간 09–15시 음영률</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>재배구역 A (하부)</strong></td>
+                <td>{za_w:.1f} m × {za_l:.1f} m</td>
+                <td class="num">{area_a_m2:,.1f} ㎡ ({_m2_to_pyeong(area_a_m2):,.1f} 평)</td>
+                <td class="num">{area_a_m2:,.1f} ㎡</td>
+                <td class="num"><strong>{ann_min_a:.1f} 분/일</strong></td>
+                <td class="num">{ann_core_a:.2f} %</td>
+              </tr>
+              <tr>
+                <td><strong>재배구역 B (상부)</strong></td>
+                <td>{zb_w:.1f} m × {zb_l:.1f} m</td>
+                <td class="num">{area_b_m2:,.1f} ㎡ ({_m2_to_pyeong(area_b_m2):,.1f} 평)</td>
+                <td class="num">{area_b_m2:,.1f} ㎡</td>
+                <td class="num"><strong>{ann_min_b:.1f} 분/일</strong></td>
+                <td class="num">{ann_core_b:.2f} %</td>
+              </tr>
+              <tr>
+                <td>중앙 복도 (비재배 구간)</td>
+                <td>{cfg.w_site:.1f} m × {cfg.corridor_w_m:.1f} m</td>
+                <td class="num">{corridor_m2:,.1f} ㎡ ({_m2_to_pyeong(corridor_m2):,.1f} 평)</td>
+                <td class="num">0.0 ㎡ (분석 제외)</td>
+                <td class="num">-</td>
+                <td class="num">-</td>
+              </tr>
+              <tr class="total-row">
+                <td>재배동 합계 (순재배 기준)</td>
+                <td>{cfg.w_site:.1f} m × {cfg.l_site:.1f} m</td>
+                <td class="num">{gh_total_m2:,.1f} ㎡ ({_m2_to_pyeong(gh_total_m2):,.1f} 평)</td>
+                <td class="num">{net_crop_m2:,.1f} ㎡</td>
+                <td class="num">{ann_min_tot:.1f} 분/일</td>
+                <td class="num">{ann_core_tot:.2f} %</td>
+              </tr>
+              <tr>
+                <td>관리동 (음영 유발 구조물)</td>
+                <td>{mgmt_w_actual:.1f} m × {mgmt_l_actual:.1f} m (H={cfg.mgmt_eave_h_m:.1f}~{cfg.mgmt_ridge_h_m:.1f}m)</td>
+                <td class="num">{mgmt_area_m2:,.1f} ㎡ ({_m2_to_pyeong(mgmt_area_m2):,.1f} 평)</td>
+                <td class="num">-</td>
+                <td class="num">-</td>
+                <td class="num">-</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="summary-strip">
+            <strong>배치 및 구역별 음영 차이 요약:</strong> {layout_summary_txt}
+          </div>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        <span class="running-title-sync">{html.escape(title_clean)} · {html.escape(cfg.project_name)} ({cfg.analysis_year}년)</span>
+        <span class="page-num">01 / 03</span>
+      </footer>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- PAGE 2 / 03 : 절기별 누적 음영과 최대 음영 시각 (2×2 그리드)         -->
+    <!-- ================================================================== -->
+    <section class="report-page" id="page-2">
+      <div>
+        <header class="page-header">
+          <div>
+            <div class="eyebrow">SEASONAL CUMULATIVE SHADOW HEATMAPS · 0.5m × 0.5m GRID · PAGE 02 / 03</div>
+            <h2 class="report-title" style="font-size:16.5px;">절기별 누적 음영과 최대 음영 시각 ({cfg.analysis_year}년)</h2>
+            <p class="page-sub">춘분(03.21) · 하지(06.21) · 추분(09.23) · 동지(12.22) 0.5m 격자 5분 간격 누적 음영 분포 및 A·B 구역 최대 음영 시점 비교</p>
+          </div>
+          <div class="header-meta">
+            <div><strong>2. 절기별 누적 음영도 (2×2)</strong></div>
+            <div>최저 보정고도 필터: ≥ {cfg.limit_deg:.0f}°</div>
+          </div>
+        </header>
+
+        <div class="page-body">
+          <div class="legend-bar">
+            <div class="legend-chips">
+              <span class="chip-item"><span class="chip-swatch" style="background:#1e3a8a;"></span>관리동</span>
+              <span class="chip-item"><span class="chip-swatch" style="background:#cbd5e1;"></span>복도 (분석 제외)</span>
+            </div>
+            <div class="colorbar-group">
+              <span class="colorbar-title">하루 누적 음영 시간</span>
+              <div class="colorbar-wrap">
+                <div class="colorbar-grad"></div>
+                <div class="colorbar-ticks">
+                  <span>0분</span>
+                  <span>45분</span>
+                  <span>90분</span>
+                  <span>135분</span>
+                  <span>180분 이상</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="season-grid">
+            {''.join(season_cards_html)}
+          </div>
+
+          <div class="summary-strip">
+            {peak90_summary_html}
+          </div>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        <span class="running-title-sync">{html.escape(title_clean)} · {html.escape(cfg.project_name)} ({cfg.analysis_year}년)</span>
+        <span class="page-num">02 / 03</span>
+      </footer>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- PAGE 3 / 03 : 시간대별 음영률 그래프와 분석 기준                     -->
+    <!-- ================================================================== -->
+    <section class="report-page" id="page-3">
+      <div>
+        <header class="page-header">
+          <div>
+            <div class="eyebrow">HOURLY SHADOW RATIO &amp; METHODOLOGY · PAGE 03 / 03</div>
+            <h2 class="report-title" style="font-size:16.5px;">시간대별 음영률 그래프와 분석 기준</h2>
+            <p class="page-sub">기준일 {chart_date.isoformat()} ({html.escape(chart_date_label)}) 시간대별 A·B 구역 음영률 추이, 연간 09:00~15:00 비교 및 천문·기하 산정 기준</p>
+          </div>
+          <div class="header-meta">
+            <div><strong>3. 시간대별 곡선 · 분석 기준</strong></div>
+            <div>연간 {ak['n_days']}일 시뮬레이션</div>
+          </div>
+        </header>
+
+        <div class="page-body">
+          <div class="chart-box">
+            <img src="data:image/png;base64,{hourly_ab_b64}" alt="시간대별 A·B 구역 음영률 꺾은선 그래프" />
+          </div>
+
+          <div class="annual-compare-box">
+            <div>
+              <div class="ac-title">연간 비교 — 핵심 일조 시간대(09:00~15:00) 평균 음영률 ({cfg.analysis_year}년 {ak['n_days']}일 기준)</div>
+              <div class="ac-sub">연간 전일(일출~일몰) 평균 음영률 {ak['annual_daylight_avg_ratio_pct']:.2f}% · 최대 음영일 {html.escape(ak['annual_max_ratio_day'])} · 연간 최대 그림자 도달 거리 {ak['annual_max_reach_m']:.1f}m</div>
+            </div>
+            <div class="ac-metrics">
+              <div class="ac-pill">A 구역 (09–15시)<strong>{ann_core_a:.2f}%</strong></div>
+              <div class="ac-pill">B 구역 (09–15시)<strong>{ann_core_b:.2f}%</strong></div>
+              <div class="ac-pill">재배동 전체 (09–15시)<strong>{ann_core_tot:.2f}%</strong></div>
+            </div>
+          </div>
+
+          <div class="method-grid">
+            <div class="method-card">
+              <div class="method-head">입력 기준 (부지 · 건축 제원)</div>
+              <ul class="method-list">
+                <li><strong>위치</strong>위도 {cfg.lat:.4f}°, 경도 {cfg.lon:.4f}° (표준시 UTC{tz_sign}{cfg.tz_offset:g})</li>
+                <li><strong>방위</strong>부지 장축(+X폭 방향) 방위각 {cfg.axis_deg:.1f}° (90°=동서 배치, 상단 진북 N)</li>
+                <li><strong>관리동 높이</strong>처마 {cfg.mgmt_eave_h_m:.2f}m / 최고점(용마루) {cfg.mgmt_ridge_h_m:.2f}m · {html.escape(side_kr)} {html.escape(align_kr)}</li>
+                <li><strong>지붕</strong>온실 스팬 {cfg.arch_span_m:.1f}m (측고 {cfg.arch_eave_h_m:.2f}m / 지붕고 {cfg.arch_roof_h_m:.2f}m), 관리동 박공지붕 3D 정점 투영</li>
+                <li><strong>재배구역</strong>전체 {cfg.w_site:.1f}×{cfg.l_site:.1f}m 중 중앙 복도 {cfg.corridor_w_m:.1f}m 제외 → A({area_a_m2:,.0f}㎡)·B({area_b_m2:,.0f}㎡) 분할</li>
+              </ul>
+            </div>
+            <div class="method-card">
+              <div class="method-head">계산 방법 및 적용 범위</div>
+              <ul class="method-list">
+                <li><strong>태양 위치 계산식</strong>NOAA/SPA 근사 천문 알고리즘 (율리우스일·황도경사·균시차·대기굴절 보정)</li>
+                <li><strong>시간 기준</strong>현지 표준시(UTC{tz_sign}{cfg.tz_offset:g}), 일출·일몰 기하고도 -0.833°, 보정고도 ≥ {cfg.limit_deg:.0f}° 유효 음영 집계</li>
+                <li><strong>음영 면적 산정</strong>3D 정점 지면 투영 Convex Hull + Sutherland-Hodgman 해석적 클리핑 (히트맵 0.5m 격자·5분 누적)</li>
+                <li><strong>연간·절기 집계</strong>4대 절기 10분 간격, 연간 {ak['n_days']}일 15분 간격 정량 집계 (전일 및 09:00~15:00 구간)</li>
+                <li><strong>제외 범위</strong>중앙 복도(비재배), 온실 골조·피복재 국부 차광, 운량·기상 산란 및 주변 지형/인접 건물 음영 제외</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        <span class="running-title-sync">{html.escape(title_clean)} · {html.escape(cfg.project_name)} ({cfg.analysis_year}년)</span>
+        <span class="page-num">03 / 03</span>
+      </footer>
+    </section>
+  </div>
+
   <script>
     (function() {{
-      var el = document.getElementById("solar-report-title");
-      if (!el) return;
-      el.addEventListener("keydown", function(ev) {{
-        if (ev.key === "Enter") {{ ev.preventDefault(); el.blur(); }}
-      }});
-      el.addEventListener("input", function() {{
-        var t = (el.textContent || "").trim();
-        document.title = (t || "3D 일영 분석 리포트") + " — 3D 일영 분석 리포트";
-      }});
+      var titleEl = document.getElementById("solar-report-title");
+      var suffixProject = {json.dumps(f" · {cfg.project_name} ({cfg.analysis_year}년)", ensure_ascii=False)};
+      if (titleEl) {{
+        titleEl.addEventListener("keydown", function(ev) {{
+          if (ev.key === "Enter") {{ ev.preventDefault(); titleEl.blur(); }}
+        }});
+        titleEl.addEventListener("input", function() {{
+          var t = (titleEl.textContent || "").trim() || "3D 일영 분석 리포트";
+          document.title = t + " — 3D 일영 분석 리포트";
+          var syncs = document.querySelectorAll(".running-title-sync");
+          for (var i = 0; i < syncs.length; i++) {{
+            syncs[i].textContent = t + suffixProject;
+          }}
+        }});
+      }}
     }})();
+    {viewer_script_js}
   </script>
 </body>
 </html>
 """
     return doc_html.encode("utf-8")
+

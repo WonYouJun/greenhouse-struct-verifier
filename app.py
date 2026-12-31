@@ -49,6 +49,7 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as st_components
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -12914,12 +12915,12 @@ def _render_solar_time_interactive_block(
 
     st.write("")
 
-    # 4. 선택 표시 모드 메인 시각화 (3종 전환 · 안정 key로 WebGL 캔버스 재사용)
+    # 4. 선택 표시 모드 메인 시각화 (3D는 태양 직접 드래그·궤적 클릭 지원 인터랙티브 뷰어)
     if view_mode == "3D (태양 궤적 + 그림자)":
-        fig_main = _solar_mod.build_solar_3d_figure(
-            cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now, day_eph=day_eph
+        solar_3d_html = _solar_mod.build_embedded_solar_3d_html(
+            cfg, selected_date, selected_minute, height_px=560
         )
-        st.plotly_chart(fig_main, width="stretch", key="solar_plotly_3d_scene")
+        st_components.html(solar_3d_html, height=685, scrolling=False)
     elif view_mode == "평면 그림자":
         fig_main = _solar_mod.build_solar_plan_figure(
             cfg, geom, selected_date, selected_minute, instant_shadow, elev_corr_now, az_now
@@ -12992,7 +12993,7 @@ def _render_solar_shadow_tab() -> None:
         st.session_state["solar_mgmt_eave_h"] = float(defaults["mgmt_eave_h_m"])
         st.session_state["solar_mgmt_ridge_h"] = float(defaults["mgmt_ridge_h_m"])
         st.session_state["solar_analysis_year"] = 2027
-        st.session_state["solar_selected_date"] = date(2027, 12, 22)
+        st.session_state["solar_selected_date"] = date(2027, 6, 21)
         st.session_state["solar_selected_time_str"] = "10:00"
         st.session_state["solar_report_title"] = f"{defaults['project_name']} 3D 일영 분석 리포트"
 
@@ -13241,6 +13242,7 @@ def _render_solar_shadow_tab() -> None:
 
         solar_report_cache_key = (
             cfg.cache_key(),
+            selected_date.isoformat(),
             str(solar_rep_title).strip(),
             str(a000_source_name),
             has_kr_font,
@@ -13256,6 +13258,8 @@ def _render_solar_shadow_tab() -> None:
                 seasonal_data=seasonal_data,
                 annual_data=annual_data,
                 has_korean_font=has_kr_font,
+                selected_date=selected_date,
+                selected_time_str=str(st.session_state.get("solar_selected_time_str", "10:00")),
             )
             st.session_state["_solar_html_report_cache"] = {
                 "key": solar_report_cache_key,
@@ -13271,7 +13275,7 @@ def _render_solar_shadow_tab() -> None:
                 type="primary",
                 width="stretch",
                 key="btn_solar_html_report_download",
-                help="A4 3쪽 인쇄/PDF 대응 리포트 (1쪽 배치·면적·연간 요약, 2쪽 절기별 누적 음영도 4장, 3쪽 시간대별 음영률 그래프·계산 기준)",
+                help="웹 브라우저 전용 인터랙티브 3D 일영 뷰어(태양 드래그·회전·확대) + A4 가로 3쪽 인쇄/PDF 리포트 (1쪽 배치·면적 요약, 2쪽 절기별 누적 음영도 4장, 3쪽 시간대별 음영률·연간 비교·계산 기준)",
             )
 
         c_exp1, c_exp2 = st.columns(2)
